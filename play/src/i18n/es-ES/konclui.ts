@@ -258,8 +258,7 @@ const konclui: DeepPartial<Translation["konclui"]> = {
             video: "Video",
             videoQuality: "Your camera's quality",
             videoQualityHint: "Low saves bandwidth; High needs a good connection",
-            videoQualityCapped:
-                "Reducida por ahora: tu conexión es débil. Se mantiene tu elección: selecciónala de nuevo para intentarlo ahora.",
+            videoQualityCapped: "Reducida por ahora: tu conexión es débil. Se mantiene tu elección.",
             videoQualityTryNow: "Intentarlo ahora",
             qualityLow: "Low",
             qualityRecommended: "Recommended",

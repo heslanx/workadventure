@@ -48,7 +48,8 @@
         onchange(option.value);
     }
 
-    // The chosen option, when choosing it again is heard: it acts, so it carries the note that says how.
+    // The chosen option, when choosing it again is heard: it acts, so it carries the note, which says the state it acts
+    // on (for the camera quality: lowered for now, the choice kept).
     function chosenAgain(index: number): boolean {
         return onreselect !== undefined && index === checkedIndex && options[index]?.unavailable === undefined;
     }
