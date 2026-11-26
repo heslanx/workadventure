@@ -634,11 +634,13 @@ reason:
   keeps the saved choice selected under the cap and passes `onreselect` to the choice only while the cap is on; it calls
   `requestUplinkCapClear` (`UplinkCap.ts`), and the detector, which listens, clears the cap as it does for a change of
   the saved quality. The saved quality stays as it was. Outside a cap, choosing the selected quality again does nothing,
-  here and in every other choice of the preferences. The note under the choice says how to go back.
-  The same pane shows a small button, "Try now", under the note, only while the cap is on. It puts the focus on the
-  chosen option and calls `requestUplinkCapClear`, with the same reason `manual`. The note is a polite live region
-  (`aria-live="polite"`, `aria-atomic="true"`), so its new text is announced by design; it has not been heard in a
-  screen reader yet (T-341 in [`docs/TODO.md`](../../TODO.md)).
+  here and in every other choice of the preferences.
+  The same pane shows a small button, "Try now", under the note, only while the cap is on. The button says what to do:
+  it puts the focus on the chosen option and calls `requestUplinkCapClear`, with the same reason `manual`. The note
+  itself only says that the camera is lowered for now and that the choice is kept; it does not say how to take the cap
+  off. Choosing the selected quality again still works, as a shortcut that nothing on the screen explains. The note is
+  a polite live region (`aria-live="polite"`, `aria-atomic="true"`), so its new text is announced by design; it has not
+  been heard in a screen reader yet (T-341 in [`docs/TODO.md`](../../TODO.md)).
 
 Either way the detector starts over, as after a change of the quality: on a link that is still weak the cap can come
 back after the warm-up and the window (45 samples), at level 0, with the toast again. There is no quiet period after a
