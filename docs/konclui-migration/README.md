@@ -31,3 +31,5 @@ The [release preparation record](release.md) separates local implementation, loc
 The [performance verification contract](performance.md) defines variant identities, correctness gates, measurements and the bounded optimization search. Its evidence remains open.
 
 The [engineering decisions of 2026-11-18](decisions.md) (C1-C5 and entry-screen copy) record each decision with its evidence, open hypotheses, first slice and reversal.
+
+The [Design, UI and UX guidelines](ui-ux-guidelines.md) hold the authoritative interaction, accessibility (WCAG 2.2 AA), microcopy, visual polish, motion, performance budget, and PR gate rules.

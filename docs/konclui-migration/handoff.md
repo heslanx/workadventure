@@ -1,5 +1,15 @@
 # Native migration handoff
 
+## Office panels and in-room avatar editing
+
+The QA room on November 27 served `main-Be7XVoru.js`. At one pixel inside the upper-left corner of the open People panel, the browser hit the game scene below the panel’s 16 px radius. The shared panel now paints the frame colour under its rail-side corners and clips its content separately. Switching People and Chat animates the incoming content only and respects reduced motion. The camera strip defaults to 15% height for new preferences; its visible grip is 28 × 3 CSS pixels and its pointer target is 70 × 45. The chat composer uses a flat field and exposes the actions available to the current conversation.
+
+Office settings, shortcuts, help and credits route through native preferences. The avatar editor keeps the scene alive, previews preset and layered choices as drafts, and applies server-validated textures to the existing player. The frontend and pusher for this slice must run together for live changes to be acknowledged. The protobuf schema and protocol identity are unchanged. Camera and microphone capture are outside this UI check.
+
+The final production frontend is `assets/main-CW3rcoym.js` (SHA-256 `13a966ced1d995c05e4c8c29b8ce15fb0951aa3b4203f19f204e222937b562a3`, protocol `479dcc31`). The compiled interactive fixture is `.audit/ui-preview/preview.html`. It uses the production panel, composer, camera grip and avatar editor with local fixtures. Focused checks passed for panel motion and entry (46), composer and actions (13), camera layout and grip (4), and native preferences (27). The final integrated rerun passed all 60 tests in eight suites (some overlap the focused counts). The back type check and the browser-test lint and formatting checks passed. The full frontend type and Svelte checks and the multi-file frontend lint run were interrupted under host contention. Docker socket access was denied in this session, so the QA page still served the earlier frontend when inspected.
+
+From `tests/`, point `KONCLUI_OFFICE_URL` and `PLAY_URL` at the isolated QA room and origin and run `npx playwright test tests/office_panel.spec.ts tests/office_avatar.spec.ts --project=chromium --workers=1`. The corner test samples a 16 × 16 screenshot over a bright canvas in both People and Chat. The avatar test examines actual Phaser sprite keys after cancelling and applying, on the owner, a current observer and a late observer. The runner could not launch the required Chromium binary here. These browser checks and the final pixel comparison remain open.
+
 ## Objective and authorized workspace
 
 Deliver the complete native Konclui product on official WorkAdventure v1.34.5 with standalone runtime, preserved visual identity, local verification, scale evidence, and prepared release inputs. On 2026-11-12 the user authorized granular commits, PR creation, review, merge, and database changes required by this migration. Technical completion gates remain mandatory; unrelated repository/data changes remain outside scope.
@@ -72,3 +82,9 @@ Initial frozen C passed49tests,typecheck,Svelte and production build. A refined 
 The baseline workflow/evidence is committed as `3173d8762`. Independent refined review found F1 (People/chat navigation, fixed), F2 (seat image load listeners on cancellation/failure), F3 (thin-wall state after scripted tile replacement). Worker `native_lifecycle_fixes` owns the two engine corrections/tests; runtime worker holds final freeze until READY. The candidate browser harness is prepared and must wait for CANDIDATE_READY on8094. No PR/push/merge has occurred yet.
 
 F2/F3 implementation is now written with15 new regression cases. Pending-source tests total64. Final formatted snapshot `candidate-refined-20261112-format` contains28 Play files with fingerprint `69a6584418fe049c3097a1e34dc22b57c225bf8ac82c35a7fe0a2b445a1860df`; runtime worker executes checks under session77867 in retained container944909036a1060e5f7bd38d744b5529cf9eda4a28fa302858d8b7a8effeef1a0. Do not activate the earlier `candidate-refined-20261112` artifact: it passed build but failed its formatting gate. Fresh independent source recheck is active. Candidate browser worker awaits explicit CANDIDATE_READY and must receive final label.
+
+## Engine review 2026-11-27
+
+The worktree at `17f35a2d8` contains the hidden-name, horizontal movement depth and WebRTC recovery changes. The served QA baseline passed one GPU window per light mode. Candidate browser timing, the connected staircase and a live media recovery test require an isolated deployment with the matching protocol. [Measurements, upstream decisions, package checks and reproduction](../PERFORMANCE.md#engine-review-2026-11-27).
+
+The isolated macOS builds now share protocol `479dcc31`. Look up both entry hashes before a browser comparison. The candidate batches visible name placements on the next render. The acceptance launcher retains invalid attempts, and the P2P recovery test requires incoming audio and video bytes on both peers. [Candidate identity and verification](evidence/visible-names-20261127.json).

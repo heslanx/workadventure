@@ -1,0 +1,191 @@
+{
+  "baseCommit": "17f35a2d828ef2b6b20499b425908268ac2e5e0a",
+  "buildNode": "24.18.0",
+  "targetMap": "konclui-office-next/office.wam",
+  "builds": {
+    "A": {
+      "publicDirectory": ".audit/konclui-runtime/review-20261127-visible/front-A",
+      "entry": "assets/main-CZLm0cXS.js",
+      "entrySHA256": "052543c5ee95ccd7f3c89dd875d22cb0e22d0e559c740e7003b19283f9317554",
+      "protocol": "479dcc31",
+      "fileCount": 1564,
+      "manifestSHA256": "805635bcbcfedf51d1e7e38b5648efa6b31f89e5e2798b4f82d8682167c75da4"
+    },
+    "B": {
+      "publicDirectory": ".audit/konclui-runtime/review-20261127-visible/front-B",
+      "entry": "assets/main-kp_OUGyy.js",
+      "entrySHA256": "6f96a488d6da8b525d93442d786d9bef689ec65cf906e367cd11ee20c6a4e900",
+      "protocol": "479dcc31",
+      "fileCount": 1564,
+      "manifestSHA256": "bff4b51dbcc7e9a2164d1821c1ca53bd450980678184ff15cb9dbda53679ec1f"
+    }
+  },
+  "productionOverlay": {
+    "play/src/front/Phaser/Components/UsernameDisplay.ts": "407b064747ac85fb1075a3d2d6f9462f3f2bebd6e5d798190330814d89c4e204",
+    "play/src/front/Phaser/Entity/Character.ts": "4c53cff7bb2dd2cacc4b6237ca6e33db3df3489e8b973787bd298fe76be67ad1",
+    "play/src/front/Phaser/Game/UsernameDomLayer.ts": "3afec81a95ef6466bfda5d829853e1c082a34d22fb4dc01adc4bf9d677f9fe12",
+    "play/src/front/WebRtc/RemotePeer.ts": "7850a3cdcdab43cbcee3dda671d104ab4029b6f76d95e794324c7d5ef1dc2e60"
+  },
+  "protocolAttempts": [
+    {
+      "requested": 1,
+      "accepted": 0,
+      "reasons": [
+        "process 0 (bots 0..0): 0 of 1 sessions accepted",
+        "process 0 (bots 0..0): 1 sessions rejected",
+        "process 0 (bots 0..0): generator-bound, event-loop lag p99 26.93 ms"
+      ],
+      "receivedFrames": 0,
+      "generator": {
+        "cpuUserMs": 44.7,
+        "cpuSystemMs": 11.3,
+        "cpuPercentOfOneCore": 1.1,
+        "rssPeakBytes": 97124352,
+        "rssEndBytes": 84246528,
+        "eventLoopLagMs": {
+          "resolutionMs": 10,
+          "p50": 1.75,
+          "p95": 7.32,
+          "p99": 26.93,
+          "max": 184.38
+        }
+      },
+      "errors": {},
+      "rejections": {
+        "fetch failed": 1
+      }
+    },
+    {
+      "requested": 1,
+      "accepted": 0,
+      "reasons": [
+        "process 0 (bots 0..0): 0 of 1 sessions accepted",
+        "process 0 (bots 0..0): 1 sessions rejected",
+        "process 0 (bots 0..0): generator-bound, event-loop lag p99 13.1 ms"
+      ],
+      "receivedFrames": 0,
+      "generator": {
+        "cpuUserMs": 53.3,
+        "cpuSystemMs": 11,
+        "cpuPercentOfOneCore": 1.3,
+        "rssPeakBytes": 101597184,
+        "rssEndBytes": 80609280,
+        "eventLoopLagMs": {
+          "resolutionMs": 10,
+          "p50": 1.58,
+          "p95": 8.6,
+          "p99": 13.1,
+          "max": 454.52
+        }
+      },
+      "errors": {},
+      "rejections": {
+        "fetch failed": 1
+      }
+    }
+  ],
+  "qaObserved": {
+    "entry": "assets/main-DpedKrx2.js",
+    "protocol": "479dcc31",
+    "online": 1,
+    "candidateServed": false
+  },
+  "gate1Replay": {
+    "input": "engine-review-20261127.json",
+    "newBrowserWindows": 0,
+    "frameIntervalP95Ms": {
+      "day": 17.6,
+      "dusk": 21.8,
+      "night": 21.7
+    },
+    "osDroppedPresentations": null
+  },
+  "media": {
+    "liveVerified": false,
+    "tracksMeasured": 0,
+    "test": "webrtc_reconnection.spec.ts – unilateral unintentional destroy",
+    "assertions": "inbound RTP bytes for audio and video must increase on both participants before and after peer replacement",
+    "browserAttempts": [
+      "Playwright Chromium 1255 headless shell absent",
+      "Installed Chrome terminated with SIGABRT before navigation"
+    ]
+  },
+  "visibleWalkers": {
+    "walkers": 80,
+    "framesPerRun": 24,
+    "movesPerWalkerPerFrame": 2,
+    "coordinateAssertionsPerRun": 1920,
+    "fixture": "UsernameDisplay.test.ts / uses one render listener for 80 visible walkers",
+    "peakRenderListeners": [
+      {
+        "pair": 1,
+        "A": 80,
+        "B": 1
+      },
+      {
+        "pair": 2,
+        "A": 80,
+        "B": 1
+      },
+      {
+        "pair": 3,
+        "A": 80,
+        "B": 1
+      },
+      {
+        "pair": 4,
+        "A": 80,
+        "B": 1
+      },
+      {
+        "pair": 5,
+        "A": 80,
+        "B": 1
+      }
+    ],
+    "A": "previous working tree for UsernameDisplay and UsernameDomLayer (same visible-listener behavior as base commit)",
+    "B": "current working tree",
+    "timingMeasured": false,
+    "inputSourceSHA256": {
+      "play/src/front/Phaser/Components/UsernameDisplay.ts": "85e02ce12432af0b7bb11cd6e36ecaafadc464830b070c8f1a5f80c06dbbaace",
+      "play/src/front/Phaser/Game/UsernameDomLayer.ts": "18ee4733bbd4266a606902e1e501cb55d0b3af2c1f59fb279d9931c1dcfeefa1"
+    }
+  },
+  "tests": {
+    "playFocused": {
+      "files": 6,
+      "passed": 47
+    },
+    "playGateSerialRecheck": {
+      "files": 8,
+      "passed": 89
+    },
+    "playGate": {
+      "passed": 5862,
+      "failed": 34,
+      "skipped": 17,
+      "failureContext": "29 HTTP assertions in the restricted environment. Other failing files or timed out hooks passed on the serial 89-test recheck. The full gate also reported errors in existing Preferences, WalkNotice and EntryScene edits."
+    },
+    "benchmark": {
+      "passed": 561,
+      "failed": 28,
+      "skipped": 7,
+      "failureContext": "28 socket tests fail at listen EPERM on 127.0.0.1. Both recovered and persistently invalid generator fixture runs were exercised using the real merger."
+    },
+    "isolatedPlay": {
+      "typecheckExit": 0,
+      "svelteErrors": 0,
+      "svelteWarnings": 0
+    },
+    "focusedBenchAndTooling": {
+      "gate1EntryAndPercentilesAndRetries": 9,
+      "benchmarkTypecheckExit": 0,
+      "gate1TypesExit": 0,
+      "frameProbeESLintExit": 0,
+      "changedE2EESLintExit": 0,
+      "packageE2EPrettierExit": 0,
+      "packageE2EESLintErrors": 17,
+      "packageE2EESLintWarnings": 43
+    }
+  }
+}

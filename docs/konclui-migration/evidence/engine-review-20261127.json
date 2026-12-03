@@ -1,0 +1,885 @@
+{
+  "date": "2026-11-27",
+  "served": {
+    "label": "r3-baseline-17f35a2d8",
+    "sourceMode": "commit",
+    "commit": "17f35a2d828ef2b6b20499b425908268ac2e5e0a",
+    "sourceFingerprint": "7463ea2020f4ff464b27ab289eb633d2a8150e69a51ba0df9074923ed8b82f60",
+    "protocol": "479dcc31",
+    "node": "v24.22.2",
+    "bundle": "assets/main-DpedKrx2.js",
+    "bundleSHA256": "c5965f7ead5d1536ee283b8585bd4b55c809eeda89f1d5c7f9e0d33b8251adcc",
+    "map": "/map-storage/konclui-office-next/office.tmj",
+    "mapSHA256": "0d7cb721e1870f6850923985030e5d295ea1f49d3244a8491d45a023144dcc8f"
+  },
+  "localBuild": {
+    "sourceMode": "working directory including existing local edits",
+    "protocol": "dev",
+    "entry": "assets/main-_uUK4EY_.js",
+    "entrySHA256": "2e696fc854ef77dbafbbd88016178d0f777b490442e67d258fe62e870023a59c",
+    "files": 1558,
+    "served": false
+  },
+  "browser": {
+    "userAgent": "Chrome/158.0.0.0 (in-app Chromium, macOS)",
+    "viewport": [
+      1986,
+      1092
+    ],
+    "devicePixelRatio": 1,
+    "flags": {
+      "konclui.e2e.bench": "1",
+      "konclui.fx.rim": "1",
+      "avatarDetailBudget": true,
+      "avatarZeroWork": true,
+      "avatarBake": true
+    },
+    "zoom": "entry default, sizeBenchToViewport",
+    "hostLoadAverage": [
+      13.73,
+      11.54,
+      9.56
+    ],
+    "otherActivity": "Shared machine and QA room. A second participant was seen around the capture. Exact join and leave times and per-process load were not sampled."
+  },
+  "gate1": {
+    "method": "CDP via in-app browser, production e2eHooks, 2 s night settling, alternating camera pan (480,120) for 3000 ms per leg, one 300-frame capture per mode. No contention canary or shading-off control.",
+    "measurement": {
+      "renderer": {
+        "activeFilters": [
+          "KfxPostShaded"
+        ],
+        "width": 1920,
+        "height": 1080,
+        "normalMapLoaded": true,
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)"
+      },
+      "setup": {
+        "context": "webgl2",
+        "flags": {}
+      },
+      "crowd": {
+        "requested": 999,
+        "inScene": 999,
+        "layersPerRecipe": {
+          "min": 4,
+          "max": 6
+        },
+        "groups": {
+          "glass": 250,
+          "lights": 250,
+          "borders": 250,
+          "spread": 249
+        },
+        "fallbackGroups": [],
+        "recipes": 48,
+        "moveIntervalMs": 200
+      },
+      "captures": [
+        {
+          "mode": "day",
+          "nightLevel": 0,
+          "night": {
+            "hour": 12,
+            "level": 0,
+            "nightOn": false
+          },
+          "renderer": {
+            "activeFilters": [
+              "KfxPostShaded"
+            ],
+            "width": 1920,
+            "height": 1080,
+            "normalMapLoaded": true,
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)"
+          },
+          "bench": {
+            "frames": 300,
+            "renderedFrames": 300,
+            "postFilterFrames": 300,
+            "postFilterShare": 1,
+            "gpuTimer": "webgl2",
+            "gpuSamples": 300,
+            "gpuDroppedFrames": 0,
+            "avgGpuMs": 1.9668269799999996,
+            "p95GpuMs": 3.499416,
+            "p99GpuMs": 4.616375,
+            "maxGpuMs": 5.324375,
+            "gpuMs": {
+              "avg": 1.9668269799999996,
+              "p50": 1.770375,
+              "p95": 3.499416,
+              "p99": 4.616375,
+              "max": 5.324375
+            },
+            "avgFrameMs": 16.665666666666656,
+            "p99FrameMs": 17.69999999999709,
+            "maxFrameMs": 23.40000000000873,
+            "frameMs": {
+              "avg": 16.665666666666656,
+              "p50": 16.69999999999709,
+              "p95": 17.60000000000582,
+              "p99": 17.69999999999709,
+              "max": 23.40000000000873
+            },
+            "workMs": {
+              "avg": 4.6673333331942555,
+              "p50": 4.5,
+              "p95": 6.0999999940395355,
+              "p99": 7.5,
+              "max": 11.600000008940697
+            },
+            "activeFullAvatars": 80,
+            "activeDotAvatars": 161,
+            "culledAvatars": 759,
+            "bakedAvatarTextures": 29,
+            "allocations": 0,
+            "largeUploads": 0,
+            "fullMapUploads": 0,
+            "largestUploadBytes": 0,
+            "mirrorUploadBytesPerSec": 0,
+            "drawCalls": {
+              "avg": 60.28333333333333,
+              "p50": 61,
+              "p95": 67,
+              "p99": 68,
+              "max": 69
+            },
+            "shading": {
+              "bakes": 0,
+              "slices": 0,
+              "uploads": 0,
+              "uploadedBytes": 0,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 18
+            },
+            "shadingSinceNight": {
+              "bakes": 0,
+              "slices": 0,
+              "uploads": 0,
+              "uploadedBytes": 0,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 18
+            }
+          }
+        },
+        {
+          "mode": "dusk",
+          "nightLevel": 0.85,
+          "night": {
+            "hour": 17.85,
+            "level": 0.85,
+            "nightOn": false
+          },
+          "renderer": {
+            "activeFilters": [
+              "KfxPostShaded"
+            ],
+            "width": 1920,
+            "height": 1080,
+            "normalMapLoaded": true,
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)"
+          },
+          "bench": {
+            "frames": 300,
+            "renderedFrames": 300,
+            "postFilterFrames": 300,
+            "postFilterShare": 1,
+            "gpuTimer": "webgl2",
+            "gpuSamples": 300,
+            "gpuDroppedFrames": 0,
+            "avgGpuMs": 4.03747131,
+            "p95GpuMs": 7.435374,
+            "p99GpuMs": 8.447708,
+            "maxGpuMs": 11.496249,
+            "gpuMs": {
+              "avg": 4.03747131,
+              "p50": 3.499874,
+              "p95": 7.435374,
+              "p99": 8.447708,
+              "max": 11.496249
+            },
+            "avgFrameMs": 16.634666666666696,
+            "p99FrameMs": 25.29999999998836,
+            "maxFrameMs": 26.39999999999418,
+            "frameMs": {
+              "avg": 16.634666666666696,
+              "p50": 16.59999999999127,
+              "p95": 21.80000000000291,
+              "p99": 25.29999999998836,
+              "max": 26.39999999999418
+            },
+            "workMs": {
+              "avg": 6.517666666756074,
+              "p50": 6.0999999940395355,
+              "p95": 8.599999994039536,
+              "p99": 10.700000002980232,
+              "max": 14.599999994039536
+            },
+            "activeFullAvatars": 80,
+            "activeDotAvatars": 161,
+            "culledAvatars": 759,
+            "bakedAvatarTextures": 29,
+            "allocations": 0,
+            "largeUploads": 0,
+            "fullMapUploads": 0,
+            "largestUploadBytes": 0,
+            "mirrorUploadBytesPerSec": 0,
+            "drawCalls": {
+              "avg": 61.28666666666667,
+              "p50": 62,
+              "p95": 66,
+              "p99": 67,
+              "max": 68
+            },
+            "shading": {
+              "bakes": 0,
+              "slices": 0,
+              "uploads": 0,
+              "uploadedBytes": 0,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 20
+            },
+            "shadingSinceNight": {
+              "bakes": 1,
+              "slices": 18,
+              "uploads": 1,
+              "uploadedBytes": 19726336,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 20
+            }
+          }
+        },
+        {
+          "mode": "night",
+          "nightLevel": 1,
+          "night": {
+            "hour": 19.3,
+            "level": 1,
+            "nightOn": true
+          },
+          "renderer": {
+            "activeFilters": [
+              "KfxPostShaded"
+            ],
+            "width": 1920,
+            "height": 1080,
+            "normalMapLoaded": true,
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)"
+          },
+          "bench": {
+            "frames": 300,
+            "renderedFrames": 300,
+            "postFilterFrames": 300,
+            "postFilterShare": 1,
+            "gpuTimer": "webgl2",
+            "gpuSamples": 300,
+            "gpuDroppedFrames": 0,
+            "avgGpuMs": 3.9726217033333335,
+            "p95GpuMs": 6.546791,
+            "p99GpuMs": 7.683749,
+            "maxGpuMs": 9.1125,
+            "gpuMs": {
+              "avg": 3.9726217033333335,
+              "p50": 3.447374,
+              "p95": 6.546791,
+              "p99": 7.683749,
+              "max": 9.1125
+            },
+            "avgFrameMs": 16.61399999999999,
+            "p99FrameMs": 23.89999999999418,
+            "maxFrameMs": 29.09999999999127,
+            "frameMs": {
+              "avg": 16.61399999999999,
+              "p50": 16.60000000000582,
+              "p95": 21.70000000001164,
+              "p99": 23.89999999999418,
+              "max": 29.09999999999127
+            },
+            "workMs": {
+              "avg": 5.881999999880791,
+              "p50": 5.5,
+              "p95": 7.900000005960464,
+              "p99": 11.699999988079073,
+              "max": 17.799999997019768
+            },
+            "activeFullAvatars": 80,
+            "activeDotAvatars": 168,
+            "culledAvatars": 752,
+            "bakedAvatarTextures": 29,
+            "allocations": 0,
+            "largeUploads": 0,
+            "fullMapUploads": 0,
+            "largestUploadBytes": 0,
+            "mirrorUploadBytesPerSec": 0,
+            "drawCalls": {
+              "avg": 59.44,
+              "p50": 60,
+              "p95": 64,
+              "p99": 66,
+              "max": 67
+            },
+            "shading": {
+              "bakes": 0,
+              "slices": 0,
+              "uploads": 0,
+              "uploadedBytes": 0,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 18
+            },
+            "shadingSinceNight": {
+              "bakes": 1,
+              "slices": 18,
+              "uploads": 1,
+              "uploadedBytes": 19726336,
+              "levelChanges": 0,
+              "level": 2,
+              "marked": 18
+            }
+          }
+        }
+      ]
+    },
+    "verdict": {
+      "context": "webgl2",
+      "status": "pass",
+      "exitCode": 0,
+      "invalid": [],
+      "criteria": [
+        {
+          "mode": "day",
+          "name": "avgGpuMs",
+          "limit": 11,
+          "actual": 1.9668269799999996,
+          "pass": true
+        },
+        {
+          "mode": "day",
+          "name": "p99GpuMs",
+          "limit": 15.5,
+          "actual": 4.616375,
+          "pass": true
+        },
+        {
+          "mode": "day",
+          "name": "maxGpuMs",
+          "limit": 16.7,
+          "actual": 5.324375,
+          "pass": true
+        },
+        {
+          "mode": "day",
+          "name": "fullMapUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        },
+        {
+          "mode": "day",
+          "name": "largeUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        },
+        {
+          "mode": "dusk",
+          "name": "avgGpuMs",
+          "limit": 11,
+          "actual": 4.03747131,
+          "pass": true
+        },
+        {
+          "mode": "dusk",
+          "name": "p99GpuMs",
+          "limit": 15.5,
+          "actual": 8.447708,
+          "pass": true
+        },
+        {
+          "mode": "dusk",
+          "name": "maxGpuMs",
+          "limit": 16.7,
+          "actual": 11.496249,
+          "pass": true
+        },
+        {
+          "mode": "dusk",
+          "name": "fullMapUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        },
+        {
+          "mode": "dusk",
+          "name": "largeUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        },
+        {
+          "mode": "night",
+          "name": "avgGpuMs",
+          "limit": 11,
+          "actual": 3.9726217033333335,
+          "pass": true
+        },
+        {
+          "mode": "night",
+          "name": "p99GpuMs",
+          "limit": 15.5,
+          "actual": 7.683749,
+          "pass": true
+        },
+        {
+          "mode": "night",
+          "name": "maxGpuMs",
+          "limit": 16.7,
+          "actual": 9.1125,
+          "pass": true
+        },
+        {
+          "mode": "night",
+          "name": "fullMapUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        },
+        {
+          "mode": "night",
+          "name": "largeUploads",
+          "limit": 0,
+          "actual": 0,
+          "pass": true
+        }
+      ],
+      "flags": []
+    }
+  },
+  "nightCpuProfile": {
+    "durationMs": 10126.849,
+    "samples": 6358,
+    "panLegMs": 3000,
+    "sampledSelfMs": {
+      "applyTransform": 186.579,
+      "updatePlayerDepth": 110.547,
+      "updatePosition": 109.744,
+      "getVisibleChildren": 108.466,
+      "garbage collector": 107.308
+    },
+    "source": "GameManager-BicqLypP.js for label placement, phaser.esm-Bw8q2Mix.js for display list"
+  },
+  "protocolAttempt": {
+    "schemaVersion": 4,
+    "notice": "Headless protocol bots: this certifies neither client rendering nor audio/video performance.",
+    "startedAt": "2026-11-27T10:04:33.442Z",
+    "wallSeconds": 5.001,
+    "stopReason": "completed",
+    "config": {
+      "pusherUrl": "http://konclui-qa.localhost:8094",
+      "wsUrl": "http://konclui-qa.localhost:8094",
+      "roomUrls": [
+        "http://konclui-qa.localhost:8094/~/konclui-office-next/office.wam"
+      ],
+      "sessions": 1,
+      "rampSeconds": 0,
+      "durationSeconds": 5,
+      "moveHz": 5,
+      "joinTimeoutSeconds": 30,
+      "closeTimeoutSeconds": 5,
+      "auth": "anonymous",
+      "apiVersion": "479dcc31",
+      "characterTextureId": "male1",
+      "namePrefix": "bot",
+      "disconnectFraction": 0,
+      "disconnectAtSeconds": 2.5,
+      "probeObservers": 1,
+      "minAccepted": 1,
+      "output": "../.audit/konclui-runtime/review-20261127-engine/load1-pinned.json",
+      "viewport": "bot",
+      "pattern": "ellipse",
+      "movingFraction": 1,
+      "worldSpaceWatchFraction": 0,
+      "worldSpaceMemberFraction": 0,
+      "indexOffset": 0,
+      "steadyWindowSeconds": 0,
+      "metricsUrls": []
+    },
+    "sessions": {
+      "requested": 1,
+      "started": 1,
+      "neverStarted": 0,
+      "accepted": 0,
+      "acceptedAtStop": 0,
+      "rejected": 1,
+      "abortedBeforeJoin": 0,
+      "unexpectedCloses": 0,
+      "uniqueUserIds": 0
+    },
+    "earlyLeave": {
+      "planned": 0,
+      "fired": false,
+      "stateAtLeave": {}
+    },
+    "sockets": {
+      "opened": 0,
+      "openPeak": 0,
+      "openAtStop": 0,
+      "closed": 0
+    },
+    "joinLatencyMs": {
+      "count": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "rooms": [
+      {
+        "roomUrl": "http://konclui-qa.localhost:8094/~/konclui-office-next/office.wam",
+        "started": 1,
+        "accepted": 0,
+        "rejected": 1,
+        "uniqueUserIds": 0
+      }
+    ],
+    "sent": {},
+    "received": {
+      "frames": 0,
+      "bytes": 0,
+      "eventsByType": {},
+      "wholeRun": {
+        "frames": 0,
+        "bytes": 0
+      }
+    },
+    "window": {
+      "enabled": false,
+      "seconds": 0,
+      "startsAtSeconds": 0,
+      "endsAtSeconds": 5.001,
+      "measuredSeconds": 5.001
+    },
+    "scenario": {
+      "viewport": "bot",
+      "pattern": "ellipse",
+      "movingFraction": 1,
+      "walkers": 1,
+      "indexOffset": 0,
+      "firstPathIndex": 0,
+      "lastPathIndex": 0
+    },
+    "traffic": {
+      "measuredSeconds": 5.001,
+      "frames": 0,
+      "bytes": 0,
+      "overheadBytes": 0,
+      "bytesPerSecond": 0,
+      "kbitPerSecondPerSession": null,
+      "byType": {}
+    },
+    "worldSpace": {
+      "spaceName": "allWorldUser",
+      "membersPlanned": 0,
+      "membersJoined": 0,
+      "watchersPlanned": 0,
+      "watchersSubscribed": 0,
+      "joinLatencyMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "max": null
+      },
+      "joinErrors": {},
+      "measuredSeconds": 5.001,
+      "frames": 0,
+      "records": 0,
+      "bytes": 0,
+      "byType": {}
+    },
+    "knownPeers": {
+      "sessions": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "metrics": [],
+    "moveProbe": {
+      "observers": 1,
+      "moveLatencyMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null
+      },
+      "delivery": {
+        "expected": 0,
+        "received": 0,
+        "ratio": null
+      },
+      "outsideExpectation": 0,
+      "unmatched": 0
+    },
+    "rejections": {
+      "fetch failed": 1
+    },
+    "errors": {},
+    "closeCodes": {},
+    "generator": {
+      "cpuUserMs": 38.7,
+      "cpuSystemMs": 7.3,
+      "cpuPercentOfOneCore": 0.9,
+      "rssPeakBytes": 102268928,
+      "rssEndBytes": 102268928,
+      "eventLoopLagMs": {
+        "resolutionMs": 10,
+        "p50": 1.04,
+        "p95": 1.4,
+        "p99": 5.61,
+        "max": 13.59
+      }
+    },
+    "cleanup": {
+      "openSockets": 0,
+      "activeTimers": 0
+    },
+    "reconciled": true
+  },
+  "reentry": {
+    "guest": "TesteQA",
+    "seenRosterCounts": [
+      1,
+      2
+    ],
+    "movementLabelXYBefore": [
+      1387,
+      1678
+    ],
+    "movementLabelXYAfter": [
+      1488,
+      1686
+    ],
+    "microphone": false,
+    "camera": false
+  },
+  "displayPresentationDrops": null,
+  "initialWorkingTreeSHA256": {
+    "docs/konclui-migration/ui-quality-program.md": "fd84af3f57e35f45b82ab14799e41d8a6b8a31a2d9de0e157bf33e757c156002",
+    "play/src/front/Components/UI/ErrorScreen.test.ts": "e8836d042880c2bb0e7aab71b0993357ff936d69fbf13866564bfaeaa6588983",
+    "play/src/front/Components/Woka/WokaScenesRecovery.test.ts": "018caeb676402837f021d77085b503b4678707e0cf41d62a79900dabd24638e2",
+    "play/src/front/Konclui/Preferences/components/PrefLabels.test.ts": "317e46b86b3ecb522784a6014ce1b2786fd81864908458e35bb5bc0bdceb6c13",
+    "play/src/front/Konclui/Preferences/components/PrefNote.svelte": "a85405e74bc57b84e8b746731cbacbcd2f350045733900ac0cfae637b92d66c5",
+    "play/src/front/Konclui/Preferences/components/touchTargets.test.ts": "31e1898a4059d7d44ec595988910e018ceec725e5c5ea61a8ea18d0dc1faffb4",
+    "play/src/front/Konclui/Preferences/stores/shortcutUndo.test.ts": "90da717a9ff00760d008333bb65a86c4289c1a548983bf8f2f0d26936c52d5eb",
+    "play/src/front/Konclui/Preferences/stores/shortcutUndo.ts": "00eec904df101d7e06898f12c5b874bcc439383970c9ad7b6f2c974fc8497819",
+    "play/src/front/Konclui/Presence/components/fullNames.test.ts": "0be5ad6abd2530e22dd47a05535d1076bbea46e2f24d93daa961f20a1f6dfcea",
+    "play/src/front/Konclui/Presence/phaser/presenceActions.test.ts": "10fe9244c5f1ae77364efad1619ad187ca31d1bd362f83756f19777b81a20ca7",
+    "play/src/front/Konclui/Presence/stores/worldRosterRetry.test.ts": "0658bba085595969f0d622631da20de885af68935c546c25af1e5ca48c6a0c8a",
+    "play/src/front/Konclui/Shell/components/FrameRail.test.ts": "1d44b79e1e0ac9b36b5c725115ed261acf487446e5a34341e2f3ab13a21c8a86",
+    "play/src/front/Konclui/Shell/stores/chatUnreadStore.test.ts": "d84e1dd42026d8e3b9edf4c7981015c3eb5216208a6a4994891bed9f610e292b",
+    "play/src/front/Konclui/Shell/stores/chatUnreadStore.ts": "385c89b6fefcf4583a25b2e60bd71c6fa898562ffd4297be034ee8a6574d890d",
+    "play/src/front/Notification/NotificationManager.test.ts": "02350137555a62ea177d3238ffd89b83257a44b1ed369805b2fc2104fd052da7",
+    "play/src/front/Phaser/Login/EntryScene.test.ts": "ed517b4096f9bc70b8331eadeca7972ce14823dd378c98295d0a7f4ea8534428",
+    "docs/TODO.md": "1d45af022e8419f0e16098206a049aeab27db07be9e21ed7532d2b10f1b71a49",
+    "play/src/front/Components/UI/ErrorScreen.svelte": "5a33c66b81ae4a66279f83f0b9a1e67e9ada1df1e4c67f19e6c2fe9939cff594",
+    "play/src/front/Components/Woka/WokaCustomizeScene.svelte": "d3723882694b46ccd52ea32014705591d30ea954690e55d70da872addc731ea3",
+    "play/src/front/Components/Woka/WokaSelectScene.svelte": "28ad6893a1c90f4552b911b1ab504bf515019d2df7478bca359d5e5f38cd48fa",
+    "play/src/front/Konclui/Preferences/components/PrefChoice.svelte": "5b5b5fc24d98e00934bd5f5d009a1c9156133266e862e64281fab03a928186b4",
+    "play/src/front/Konclui/Preferences/components/PrefSelect.svelte": "ce41e65800801174d66fa0bc68aca9576d4079dc0c8f635c2b368da5e935185a",
+    "play/src/front/Konclui/Preferences/components/PrefSlider.svelte": "2a75891c885e27ff9e79bf99d5c1b4b40d464317d8de5522591757163c2bbd85",
+    "play/src/front/Konclui/Preferences/components/PrefToggle.svelte": "8033390cfb3abf93c4c9681cc1553796a1d30f20f2a2c44100db14e296cab6d1",
+    "play/src/front/Konclui/Preferences/components/PreferencesDialog.svelte": "1cbed5131869d2ab7484dd9fec5d4d69f7adc8490061ff684e4b88f83169ed38",
+    "play/src/front/Konclui/Preferences/components/ShortcutsPane.svelte": "be5b17ea9c75480af6b2fc3c1eb47269c6009957213868c93f2457f4382abc4b",
+    "play/src/front/Konclui/Preferences/components/ShortcutsPane.test.ts": "a19d4bb58c6a5c77f4561645d43e1b1ed3352a167976f61bf6eda582c03752d9",
+    "play/src/front/Konclui/Presence/components/PeoplePanel.svelte": "2174168cc85178be4a3cf3f609aa9963c1f2faa0cb305b210ff0390126b20d6b",
+    "play/src/front/Konclui/Presence/components/PeoplePanel.test.ts": "d463d4bb38142c5d36c74fef394770d20045a76101c6395f6c3cbc2bbebae43e",
+    "play/src/front/Konclui/Presence/components/PersonRow.svelte": "a0767163ff2ae944d1243a6242dca6ae18e161aa802e64895a5a707502d8a47e",
+    "play/src/front/Konclui/Presence/components/PlaceChip.svelte": "af32cf404c406f6dff2bf97147b2782b68e88f2adc52bcceb4b35d6a48ac839d",
+    "play/src/front/Konclui/Presence/components/WalkNotice.svelte": "817399166acaf651c5ed4a3dbd1f05e6b78f268fbd2a1084f36304d6379f60c5",
+    "play/src/front/Konclui/Presence/components/presenceTexts.test.ts": "3f91f564a8e41b2490d9e535a178cfa95d5aa28d4185409a060c70000c0d1f42",
+    "play/src/front/Konclui/Presence/phaser/presenceActions.ts": "36ddab8f945ee8142f339491f52607aace4ee599bb632096abe35100a6e344e1",
+    "play/src/front/Konclui/Presence/stores/presenceCommands.test.ts": "37798f21e9738cb66e65e0897fc786353e82fdae25ed3e8051f4bcc03156d580",
+    "play/src/front/Konclui/Presence/stores/presenceCommands.ts": "2495f98896a6707916e5e018f5d77d04f5e41e5b7a10ebc49107e86057067e8a",
+    "play/src/front/Konclui/Presence/stores/worldRoster.ts": "272a0641810163e32b038551ce6e6599f6fd1ca5d86f4381d877ade5c9f49e32",
+    "play/src/front/Konclui/Shell/components/Frame.svelte": "0a9d320f34672bce33c69b48614aa12fc00e331c5a8aea35f10a840d1c66b910",
+    "play/src/front/Konclui/Shell/components/FrameBounds.test.ts": "11d17cc32cb7c3e1beada5460f42b04ca254dcc444ce00b3c99ade8ee03d9ca1",
+    "play/src/front/Konclui/Shell/components/FramePanelMotion.test.ts": "546aa39cca84bc58c535dd580d7ba66591611b06af1299d019a56440eaeac675",
+    "play/src/front/Konclui/Shell/components/FramePeople.test.ts": "43d77380dbdfaccbcbf9032e32298428100f0dfb28a61b99b4cdbf4588a8a62c",
+    "play/src/front/Konclui/Shell/components/FramePhone.test.ts": "4a3a4afe3f4c01ab44d8e580d3c2c7f3691f0d154ffa0423e907ea79b667993f",
+    "play/src/front/Konclui/Shell/domain/gameViewport.ts": "a656131c26ef5c6f5a686930626dabec0331b3e1b309acfe73c7f81d1af6028f",
+    "play/src/front/Konclui/Shell/domain/sidePanel.test.ts": "8776eb4d98dbb175e25a4f1cf8e982fb64998a792b0df509228e6d227485ce32",
+    "play/src/front/Konclui/Shell/domain/sidePanel.ts": "c5624a7376df76c30dca33ffdf9cec8641aca42c5583871394bbaeca871560c1",
+    "play/src/front/Notification/BubbleNotification.ts": "8456549ce016245206ff2314c30cffab8dda25215fba93f7c9966250031e1518",
+    "play/src/front/Notification/Notification.ts": "84bcc74d3ca78066d64c44a3388ba375af1dd33bffe1266951f3a012f898cedf",
+    "play/src/front/Notification/NotificationManager.ts": "520385eaeaf2fe0f2cb6ad14911967f3a52c08f79444aeab521a34ddb6d610dc",
+    "play/src/front/Phaser/Login/EntryScene.ts": "19f3c1b7c02310c4eea57edc9e1312d4ee8eb44884ba4c34c8449c45913f2631",
+    "play/src/i18n/ar-SA/konclui.ts": "57635a156d4d710c32541e5b759fc577da5adba47ca5f3ddb31126b3dd2033d5",
+    "play/src/i18n/ar-SA/woka.ts": "b3ceba7f117bf469d83f3f4e8ac52b04a81bd27be1f176b7d11ab30057801f0c",
+    "play/src/i18n/ca-ES/konclui.ts": "f1ca3771f97b7fbc2894a7de5d120f231028d942467c3c2d852acdfa42736570",
+    "play/src/i18n/ca-ES/woka.ts": "f8675755b6db43447ac50088ce4fd7ebc2cb64572baedf30b9b7f136809abefd",
+    "play/src/i18n/de-DE/konclui.ts": "2d42e4978f9ed2f602fd7a9031f7b89285216a46b2b20e106bd3a3ecc914f7a3",
+    "play/src/i18n/de-DE/woka.ts": "e79ecaa0e01216d58f50e96f7b35311214c804b6e13453ad3c4f169b42cf616b",
+    "play/src/i18n/dsb-DE/konclui.ts": "9433c38ee280c2cca835b7f9704fd21e151e5278492715bf3388a240df53f1e9",
+    "play/src/i18n/dsb-DE/woka.ts": "b9c6f6a9684c1b2e4c32580d02adb2615906b419c9ac4878b65c8a83c1bf99e4",
+    "play/src/i18n/en-US/konclui.ts": "bef27b1e3c378faed5f3b7a165874e97464d4b46a971fad4aeb7709745136b03",
+    "play/src/i18n/en-US/woka.ts": "8586e8683f01daee99862c31dddba5f137591caadbae1eeab53c81294243c0a9",
+    "play/src/i18n/es-ES/konclui.ts": "742b91ebb1b8b6ba5ff3de2e9c98e2ffb626e518a54738ccf088c5ae4fe3ecb9",
+    "play/src/i18n/es-ES/woka.ts": "1aa5cbb8a118e6f156a83a7863aba61fb64782e8dc273526ca0147a8df4409e9",
+    "play/src/i18n/fr-FR/konclui.ts": "0bb204e50bb1492e9d11d6a3c760d9edd52e4a0a8b737197f0cdb49fa1f9a5e7",
+    "play/src/i18n/fr-FR/woka.ts": "20c04e10dbcfd10bcee9beddd4f78a10e57427bb2ed70aaae9692633fb973155",
+    "play/src/i18n/hsb-DE/konclui.ts": "d492ba08a465baafb3db08b91c4346c8d16c66b73d3195b4fb65cd08ce75099a",
+    "play/src/i18n/hsb-DE/woka.ts": "5ae4930dafae649546a3d8b689bf86c2a7a3fb7e7d9510662f7161f8d2559881",
+    "play/src/i18n/it-IT/konclui.ts": "8ff11b783377fb9f29ebcc4ba477d8ee0d0d6289e8c600fe2cb79711c77de654",
+    "play/src/i18n/it-IT/woka.ts": "b0b7b53633415fb69dcac6a64a7ec2dad69c6ebe0f6769dbd57606849d3f849b",
+    "play/src/i18n/ja-JP/konclui.ts": "944ff181d00021f0ef8aa627a7a1a5a4e1fa9738c08850c4406df97eedddf58a",
+    "play/src/i18n/ja-JP/woka.ts": "b5a7195b6c3701a03e01b3712a8b5834c5c266f418a6759089e76219146644a0",
+    "play/src/i18n/ko-KR/konclui.ts": "a07d3f689e820a42928a954c383710670f8afc91be74c26d9d6298863a5d02a1",
+    "play/src/i18n/ko-KR/woka.ts": "bcf891156e85c17afb4ff8cb0f1134b785b16b2a84c9aee06cf00a7b591054d8",
+    "play/src/i18n/nl-NL/konclui.ts": "eba2f6a8628311fbfc97169c4a5e196c52dc4bce5e1d715318adcd06a46417c1",
+    "play/src/i18n/nl-NL/woka.ts": "db976d34e5ed0f73b63ee24028c2a1c61b5c212c973b6423232275a2d0b643d6",
+    "play/src/i18n/pt-BR/konclui.ts": "52604040f9310d03316dfbda10c9101e0e18f025cdb49b4b8de76ccfe3889afd",
+    "play/src/i18n/pt-BR/woka.ts": "bfea789be62e7c1c4f109048b37d6e644bde4a7f7bd5fe16d85dfa994689e9ff",
+    "play/src/i18n/th-TH/konclui.ts": "131b71a532518a90775320c28ea0413cf2690414c2262bffd54ebfc5a32e3865",
+    "play/src/i18n/th-TH/woka.ts": "86c27c9646a30caf08aeea6108b32adaafc33e559a69c5906baa5e507bc6d6ad",
+    "play/src/i18n/vi-VN/konclui.ts": "3a44c31d47c19d4ec81708aa505d7bebf7166d89a4734d92e6253a747410906f",
+    "play/src/i18n/vi-VN/woka.ts": "681db4f4b9d11689f47027bf14603c45e49196f88fd6e7e4bf6d9067df905742",
+    "play/src/i18n/zh-CN/konclui.ts": "f02f14ac8cd23d5444b126666cc830303e8613a9cb8d2276bc811550f949e657",
+    "play/src/i18n/zh-CN/woka.ts": "a74a21643853148d121a582726bcec38683909e319595f22cd6757cdae599b02",
+    "play/src/i18n/zh-TW/konclui.ts": "55397c1bcea3aaf397059432063b0fffe2d8d7d21f4e46a067a3bacf04cec6f7",
+    "play/src/i18n/zh-TW/woka.ts": "e3854695a076ba5aa135faf4698cbae22534dce83a2b0620addb6faa6e338bc5"
+  },
+  "reviewedPlayFilesSHA256": {
+    "play/src/front/Phaser/Components/UsernameDisplay.ts": "85e02ce12432af0b7bb11cd6e36ecaafadc464830b070c8f1a5f80c06dbbaace",
+    "play/src/front/Phaser/Entity/Character.ts": "4c53cff7bb2dd2cacc4b6237ca6e33db3df3489e8b973787bd298fe76be67ad1",
+    "play/src/front/Phaser/Game/UsernameDomLayer.ts": "18ee4733bbd4266a606902e1e501cb55d0b3af2c1f59fb279d9931c1dcfeefa1",
+    "play/src/front/WebRtc/RemotePeer.ts": "7850a3cdcdab43cbcee3dda671d104ab4029b6f76d95e794324c7d5ef1dc2e60",
+    "play/src/front/WebRtc/RemotePeer.destroyedPeerGuard.test.ts": "da5c72cee7efc0bb45445ccab0c609b1dd4c45e926c68d5500b39d0b45af85ba",
+    "play/tests/front/Phaser/Components/UsernameDisplay.test.ts": "741cc370afbe3ae9c1d17fab0f8fd072124c7e9a33e6da4799c0093a8c660ffb",
+    "play/tests/front/Phaser/Entity/RemotePlayerNameCulling.test.ts": "4b0be4f4c89bcd8169225d47caa182a58d50bbe022a4af41edbb080c23a10508",
+    "play/tests/front/Phaser/Game/AvatarDetailCost.test.ts": "1252ded1e55b0646f77f9b3830e01c6646fdcf6c4102764fa92b87f4944fc1a7"
+  },
+  "operationCounts": {
+    "fixture": "AvatarDetailCost.test.ts, whole-map zoom, 1000 horizontally moving remote avatars, 3 warmup + 24 measured frames, jsdom",
+    "A": "17f35a2d8",
+    "B": "working tree identified by reviewedPlayFilesSHA256",
+    "pairs": [
+      {
+        "pair": 1,
+        "A": {
+          "nameTagWrites": 80,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 27000
+        },
+        "B": {
+          "nameTagWrites": 0,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 0
+        }
+      },
+      {
+        "pair": 2,
+        "A": {
+          "nameTagWrites": 80,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 27000
+        },
+        "B": {
+          "nameTagWrites": 0,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 0
+        }
+      },
+      {
+        "pair": 3,
+        "A": {
+          "nameTagWrites": 80,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 27000
+        },
+        "B": {
+          "nameTagWrites": 0,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 0
+        }
+      },
+      {
+        "pair": 4,
+        "A": {
+          "nameTagWrites": 80,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 27000
+        },
+        "B": {
+          "nameTagWrites": 0,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 0
+        }
+      },
+      {
+        "pair": 5,
+        "A": {
+          "nameTagWrites": 80,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 27000
+        },
+        "B": {
+          "nameTagWrites": 0,
+          "objectsRendered": 240,
+          "dotsMoved": 920,
+          "animationPlays": 164,
+          "depthCallsAcross27Frames": 0
+        }
+      }
+    ],
+    "vitestConfigs": {
+      "A": "import { execFileSync } from \"node:child_process\";\nimport { readFileSync } from \"node:fs\";\nimport { relative } from \"node:path\";\nimport baseConfig from \"../../../play/vite.config\";\n\nconst files = new Set([\n    \"src/front/Phaser/Entity/Character.ts\",\n    \"src/front/Phaser/Game/UsernameDomLayer.ts\",\n    \"src/front/Phaser/Components/UsernameDisplay.ts\",\n    \"tests/front/Phaser/Game/AvatarDetailCost.test.ts\",\n]);\nexport default (env) => {\n    const config = baseConfig(env);\n    config.cacheDir = \"../.audit/konclui-runtime/review-20261127-engine/vite-A\";\n    config.test = {...config.test, experimental: {...config.test?.experimental, fsModuleCache: false}};\n    config.plugins.unshift({\n        name: \"engine-review-arm-A\",\n        enforce: \"pre\",\n        load(id) {\n            const file = relative(process.cwd(), id);\n            if (!files.has(file)) return;\n            let source = true\n                ? execFileSync(\"git\", [\"show\", \"17f35a2d8:play/\" + file], { encoding: \"utf8\" })\n                : readFileSync(id, \"utf8\");\n            if (file.endsWith(\"AvatarDetailCost.test.ts\")) {\n                source = source.replaceAll(\"const work = await crowd.walkAndMeasure();\", `\n                    const depth = vi.spyOn(Object.getPrototypeOf(crowd.players()[0]), \"setDepth\");\n                    const work = await crowd.walkAndMeasure();\n                    console.log(\"MEASURED\", JSON.stringify({ ...work, depthCallsAcross27Frames: depth.mock.calls.length }));\n                `);\n            }\n            return source;\n        },\n    });\n    return config;\n};\n",
+      "B": "import { execFileSync } from \"node:child_process\";\nimport { readFileSync } from \"node:fs\";\nimport { relative } from \"node:path\";\nimport baseConfig from \"../../../play/vite.config\";\n\nconst files = new Set([\n    \"src/front/Phaser/Entity/Character.ts\",\n    \"src/front/Phaser/Game/UsernameDomLayer.ts\",\n    \"src/front/Phaser/Components/UsernameDisplay.ts\",\n    \"tests/front/Phaser/Game/AvatarDetailCost.test.ts\",\n]);\nexport default (env) => {\n    const config = baseConfig(env);\n    config.cacheDir = \"../.audit/konclui-runtime/review-20261127-engine/vite-B\";\n    config.test = {...config.test, experimental: {...config.test?.experimental, fsModuleCache: false}};\n    config.plugins.unshift({\n        name: \"engine-review-arm-B\",\n        enforce: \"pre\",\n        load(id) {\n            const file = relative(process.cwd(), id);\n            if (!files.has(file)) return;\n            let source = false\n                ? execFileSync(\"git\", [\"show\", \"17f35a2d8:play/\" + file], { encoding: \"utf8\" })\n                : readFileSync(id, \"utf8\");\n            if (file.endsWith(\"AvatarDetailCost.test.ts\")) {\n                source = source.replaceAll(\"const work = await crowd.walkAndMeasure();\", `\n                    const depth = vi.spyOn(Object.getPrototypeOf(crowd.players()[0]), \"setDepth\");\n                    const work = await crowd.walkAndMeasure();\n                    console.log(\"MEASURED\", JSON.stringify({ ...work, depthCallsAcross27Frames: depth.mock.calls.length }));\n                `);\n            }\n            return source;\n        },\n    });\n    return config;\n};\n"
+    }
+  },
+  "packageVerification": {
+    "serialFinal": {
+      "passed": 79,
+      "files": 10
+    },
+    "focusedFinal": {
+      "passed": 75,
+      "skipped": 4,
+      "files": 7
+    },
+    "fullGate": {
+      "passed": 5856,
+      "failed": 31,
+      "skipped": 14,
+      "files": 561
+    },
+    "eslintReviewedFiles": 0,
+    "prettierReviewedFiles": 0,
+    "i18nDirectLauncher": 0,
+    "productionBuild": 0
+  }
+}

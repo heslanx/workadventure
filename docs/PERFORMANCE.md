@@ -21,6 +21,150 @@ Path shorthand used in every source citation:
 | CI2 | `PERF/ci-run-2` (CI-pool run 44533226788, `13fc89a45`, 2026-11-19; file map in its `README.md`) |
 | CI1 | `PERF/ci-run-1` (CI-pool run 44525745703, `8350d9e4d`, 2026-11-19; levels 300 and 500 only) |
 
+## Engine evolution 2026-11-27 (M2–M5)
+
+**Integrated candidate `m5final-de9fce0f9b5e` (M2 upstream Phaser shader + M3 client engine + M4 Pusher/Back optimizations + working tree) passed all live Gate 1 windows (`9/9` valid on both `konclui-office-next` with `--shading-control` and `konclui-office`), passed 300-bot `frames` observation (`0` long tasks), passed 300-bot live load (`0.9999` delivery, `0` Back overheat cycles), and achieved `VALID` calm-host `FanOutBench` (`54.8 ms/s` budget off, `58.8 ms/s` budget on, `1.04x` on/off ratio at `N=1,000`, `walk=20%`).** [Structured M5 receipt](konclui-migration/evidence/engine-1000-m5-20261127.json).
+
+### Served identity & environment
+
+- **Base commit**: `17f35a2d828ef2b6b20499b425908268ac2e5e0a` (`konclui/main`, protocol `479dcc31`).
+- **Integrated QA candidate (`konclui-qa`, port `8094`)**: `m5final-de9fce0f9b5e` (`main-CaD4naFq.js` SHA-256 `2c46ac67…`, `phaser.esm-BENmZ03c.js` SHA-256 `f22024a1…`, `indexToGrid` occurrences `6`).
+- **Client / GPU**: Google Chrome `158.0.8127.37`, macOS Apple M1 Max (10 cores), `ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)`, WebGL 2.0, `1920x1080` drawing buffer (`Gate 1`), `1451x855` viewport (`frames`).
+- **Baseline reference (`r3-baseline-17f35a2d8`)**: Clean `HEAD` snapshot (`main-DpedKrx2.js`, protocol `479dcc31`) served in `konclui-qa` before M2/M3/M4 edits.
+
+### Before vs After (verified measurements)
+
+| Axis / Metric | Before (`r3-baseline-17f35a2d8`) | After (`m5final-de9fce0f9b5e`) | Scope & notes |
+|---|---:|---:|---|
+| Gate 1 `konclui-office-next` Day GPU avg / p99 / max (ms) | 2.90 / 6.72 / 8.49 | 4.38 / 5.12 / 5.28 | `3` repeats, `--shading-control`, `999` moving bots, `0` dropped frames, `0` uploads |
+| Gate 1 `konclui-office-next` Dusk GPU avg / p99 / max (ms) | 2.92 / 5.14 / 7.13 | 6.83 / 8.79 / 9.25 | `0` canary rejections (`9/9` valid; M1 had `night #3` canary-excluded) |
+| Gate 1 `konclui-office-next` Night GPU avg / p99 / max (ms) | 2.86 / 4.86 / 7.15 | 5.89 / 8.02 / 8.56 | Cast texture `19,726,336 B` uploaded once before window; `0` in window |
+| Gate 1 `konclui-office` Day / Dusk / Night GPU avg (ms) | 3.14 / 4.05 / 4.38 | 4.32 / 5.61 / 5.88 | `0` dropped frames across all `9/9` windows (M1 had `2` single-frame 33 ms blips) |
+| `frames` 300 real bots (`detail=on`, `wholeMap` work p50 / max ms) | 7.3 / 12.8 | 7.2 / 16.2 (`detail=off` 41.0) | `3` rounds, `0` long tasks, `81/81` DOM tags (`290` with `detail=off`), `zoom` `frame.p99` `16.8 ms` |
+| Live `load_300_smoke` accepted / delivery / move p95 | 300/300 / 0.9992 / 174.6 ms | 300/300 / 0.9999 / 162.6 ms | `720 s` run (`600 s` steady), `18.18 kbit/s/session`, `play` CPU `12.35%` (M1 `15.13%`), RSS `443.2 MiB` (M1 `516.0 MiB`) |
+| Back CPU avg / overheat lines (`load_300_smoke`) | 3.91% / overheat oscillations | 2.76% / **0** overheat lines | `QuotaAwareCpuTracker` 5-sample rolling avg + hysteresis eliminates false overheat shedding |
+| Calm-host `FanOutBench` (`N=1000`, `walk=20%`, `stops=2/s`, `repeats=5`) | `off` 106.8 / `on` 211.8 ms/s (`1.95x`) | `off` **54.8** / `on` **58.8 ms/s** (`1.04x`) | `VALID` (`uptime` load `8.01`); `on` cuts bytes `17,224 -> 4,676 kB/s` (`-72.9%`) and herd JS max `90.3 -> 7.3 ms` |
+
+### Contracts, media, and open infrastructure items
+
+- **Live Chrome `contracts.md` probe (`konclui-office-next`)**: Verified entry, movement, offscreen participant (`BobOffscreen` outside Alice's viewport/zone: `remotePlayers=0`, `activeFullAvatars=0`, `webrtcCount=0`, `livekitCount=0`) found in `PeoplePanel`, removal on leave, and clean reconnect (`0` page errors).
+- **Live follow-up runtime probes (`m5final-de9fce0f9b5e`)**:
+  - **`WORLD_HEADCOUNT_ENABLED=true` > 200 users**: With `230` protocol bots (`230/230` accepted, `0.9993` delivery), Chrome `PeoplePanel` switched cleanly to count-first (`Online (224)`, `99+` rail badge, `Perto de você` `60` rows + `Todos` button) and windowed `Todos` (`200` DOM rows, `"Mostrando as primeiras 200 de 226"`, search `"Bot"` = `200`, `0` page errors); clean `back` config restored afterwards.
+  - **Live 2-user WebRTC P2P RTP & reload reconnection**: Two Chrome instances with fake media streams (`MediaAlice`, `MediaBob`) formed a `connected` `RTCPeerConnection` with continuous inbound/outbound audio & video RTP (`~11–13 KB -> ~28–31 KB`) and re-established RTP flow after `MediaBob` full reload (`0` page errors).
+  - **In-Colima Docker-network real-socket staircase (`--network konclui-qa_default`, bypassing macOS port forwarder)**: `N=500` (`2` generator processes) passed **`VALID`** (`500/500` accepted, `0` rejected, `0` unexpectedCloses, delivery `0.997`, `moveP95Worst 193.5 ms`, `joinP95Worst 137.9 ms`, `29.14 kbit/s/session`, generator lag p99 `8.83 / 7.87 ms`); `N=700` (`3` processes) hit the shared 6-vCPU Colima VM ceiling (`700/700` accepted, delivery `0.9885`, `moveP95Worst 1122.7 ms`, `42` close `1006`, generator lag p99 `19.49–20.75 ms`).
+- **Package gates (Node `v24.18.0`)**: `npx patch-package --error-on-fail` (`phaser@4.2.1`), `libs/shared-utils` (`7/7` suites, `44/44`), `back` full lint/pretty/`tsc`/`32/32` suites (`496` passed, `2` skipped including `Space`, `WebRTCCommunicationStrategy`, `LivekitService`, `LivekitCommunicationStrategy`, `MaxUsersInAreaManager`, `WorldHeadcount`, `CpuTracker`, `RoomSocketBatching`, `GameRoom`), `play` `npm run typecheck` (`tsc --noEmit` exit `0`), `play` `tsconfig-pusher.json` + `tests/pusher/` (`68/68` suites, `699` passed, `14` skipped), `play` media+presence (`36/36` suites, `498/498`), `play` M2+M3+RemotePeer (`18/18` passed; `architecture.test.ts` `11/11`), `benchmark` (`typecheck` + `22/22` suites including `frameprobe-entry.test.ts`, `591` passed, `7` skipped), and `npm run check-env-docs` (`exit 0`).
+- **Remaining infrastructure gaps (not locally runnable on Mac/Colima)**: `T-009` / `T-040` / `T-041` (`700–1,000` real sockets on an uncontended Linux host; `500` passed `VALID` inside Colima Linux while `700` saturated the shared 6-vCPU VM) and `T-083` / `T-010` (LiveKit SFU load test `lk load-test` at `N=50/200/1,000`; no LiveKit server in `konclui-qa`).
+
+## Engine review 2026-11-27
+
+**O build servido passou nos 15 critérios de GPU e uploads nas três janelas observadas.** O maior intervalo entre quadros chegou a 29,1 ms. A revisão removeu trabalho de posicionamento de avatares e corrigiu um falso erro de reconexão P2P. A comparação de GPU entre builds, 1.000 sessões conectadas e mídia em uso continuam abertas. [Dados por janela, identidades dos builds e rodadas A/B](konclui-migration/evidence/engine-review-20261127.json).
+
+### Builds e método
+
+Worktree `.worktrees/konclui-native`, branch `konclui/main`, SHA inicial `17f35a2d828ef2b6b20499b425908268ac2e5e0a`, dois commits locais à frente de `origin`. A sessão encontrou 67 arquivos modificados rastreados e 16 novos. A lista inicial com SHA-256 está no recibo. O QA serviu o build do commit, protocolo `479dcc31`, entrada `main-DpedKrx2.js` (SHA-256 iniciado em `c5965f7e`, idêntico ao manifesto). O build da árvore local com as edições anteriores e esta revisão produziu `main-_uUK4EY_.js` (`2e696fc8`, protocolo de desenvolvimento `dev`). A troca pelo candidato depende do integrador e do acesso ao Docker do QA. O socket do Docker rejeitou o acesso desta sessão.
+
+Mapa `konclui-office-next/office.wam`, TMJ `0d7cb721…44dcc8f`, zoom de entrada, drawing buffer 1920 × 1080, Chrome 158 integrado, macOS, M1 Max / ANGLE Metal / WebGL2. Teste com 999 avatares sintéticos a 5 Hz, 4–6 camadas por avatar, distribuídos entre vidro, luzes, bordas e restante do mapa. Máquina compartilhada, carga média 13,73 / 11,54 / 9,56 e um segundo visitante observado. O Chrome iniciado pela CLI terminou com SIGABRT. O navegador integrado executou os hooks do produto com o percurso de câmera do Gate 1. Houve uma janela de 300 quadros por iluminação, sem controle de contenção ou passagem com iluminação desativada.
+
+| Iluminação | GPU média / p99 / máx. (ms) | Intervalo p50 / p95 / p99 / máx. (ms) | Avatares completos / pontos / fora de desenho | Uploads de mapa inteiro na janela |
+|---|---|---|---|---|
+| Dia | 1,97 / 4,62 / 5,32 | 16,70 / 17,60 / 17,70 / 23,40 | 80 / 161 / 759 | 0 |
+| Entardecer | 4,04 / 8,45 / 11,50 | 16,60 / 21,80 / 25,30 / 26,40 | 80 / 161 / 759 | 0 |
+| Noite | 3,97 / 7,68 / 9,11 | 16,60 / 21,70 / 23,90 / 29,10 | 80 / 168 / 752 | 0 |
+
+Orçamento de GPU média ≤ 11,0, p99 ≤ 15,5, máximo ≤ 16,7 ms e zero uploads de mapa inteiro por janela. O timer retornou 900 de 900 amostras. A contagem de apresentações perdidas pelo compositor ficou indisponível. Nenhum upload de textura foi registrado nas janelas. Cada transição para entardecer e noite registrou 19.726.336 bytes de iluminação antes da janela. O perfil de CPU durante 10,13 s à noite acumulou 186,6 ms em `applyTransform`, 110,5 ms em `updatePlayerDepth` e 109,7 ms em `updatePosition` (tempo próprio por amostragem). Esse perfil inclui etiquetas visíveis.
+
+### Movimento, etiquetas e mídia
+
+O cliente envia a posição por `GameScene` e `RoomConnection.sharePosition`. O pusher encaminha o movimento ao back, que atualiza a posição e as zonas em `GameRoom`. O pusher agrupa mensagens para quem observa a zona. No navegador, `RemotePlayersRepository.movePlayer` alimenta a interpolação, `RemotePlayer.updatePosition` posiciona o avatar e `Character.setPosition` atualiza a profundidade usada pelo desenho. O painel de pessoas usa o roster da sala. A seleção de quem participa da chamada tem ciclo próprio.
+
+| Operação e cenário | Antes | Depois | Amostras e controle funcional |
+|---|---:|---:|---|
+| Pico de mutações de estilo em etiquetas ocultas por zoom, por quadro | 80 | 0 | Cinco pares intercalados, faixa 80–80 e 0–0, 24 quadros medidos por rodada. A etiqueta recupera a última posição e profundidade quando reaparece. Ocultar individualmente ou destruir cancela o trabalho pendente. |
+| Chamadas a `setDepth` em 1.000 avatares avançando na horizontal, em 27 quadros | 27.000 | 0 | Cinco pares idênticos, 3 quadros de aquecimento e 24 de medição. Em cada variante houve 240 objetos desenhados, 920 pontos movidos e 164 chamadas de animação na métrica da fixture. Uma mudança vertical ainda ajusta a profundidade. |
+| Estado do peer 10 s após reconexão ICE, com nova sinalização | erro | conectado | Relógio controlado. Uma primeira negociação que trava ainda expira. Zero trilhas de áudio ou vídeo publicadas/recebidas nesta verificação. |
+
+A fixture usa GameScene, os avatares do produto e DOM simulado. As cinco comparações válidas usaram caches Vite distintos, o cache de módulos Vitest desabilitado e a confirmação por rodada de que a variante de referência executou 80 escritas. Rodadas exploratórias em que ambos os lados carregaram o mesmo código foram descartadas. O tempo de GPU do candidato permanece sem medição.
+
+### WorkAdventure oficial
+
+O remoto `upstream` aponta para `workadventure/workadventure`, branch padrão `master`. O último merge oficial encontrado foi `abf3c8bd9`, com segundo pai `b706ab863` (referência local de 24/11/2026). A consulta ao GitHub confirmou a ponta `5762aeebd`, sete commits adiante. A resolução DNS do transporte git falhou. A comparação usou os diffs do GitHub, as versões e os caminhos de código da worktree.
+
+| SHA | Decisão | Efeito no fork e verificação |
+|---|---|---|
+| `8ee09b13d` | portar | O timer de estabelecimento podia marcar uma chamada recuperada como falha. O teste de `RemotePeer` reproduziu o erro original e confirmou recuperação e timeout inicial após o port. |
+| `5762aeebd` | adiar | Patch de atlas/tilemap para Phaser 4.2.0. O fork usa 4.2.1. No TMJ servido a única camada elegível é o piso, com 4.816/4.816 tiles, tileset de 32 colunas e animações em uma linha de textura. ThinWalls usa 15 colunas, mas ocupa só 408/4.816 tiles. O teste de elegibilidade passou. Falta comparar pixels de uma camada densa de 15 colunas com animações que atravessem linhas. |
+| `233b3d8cd` | adiar | Seletor de compartilhamento de tela Jitsi no Electron. O handler de fontes correspondente está ausente no fork. Falta exercitar seleção, cancelamento e publicação no aplicativo desktop. |
+| `4d10875fa` | adiar | Muda o padrão de notificações no Electron. O fork exige preferência explicitamente ligada e havia trabalho local nessa área. Falta verificar entrega e opt-out no desktop. |
+| `b6097a914` | adiar | Corrige a borda de uma ação após overflow. O dock próprio calcula a última ação com `button.props.last` e índice. Falta reproduzir o defeito em largura estreita. |
+| `8e2053b4c` | adiar | A grade de várias salas substituiria a lista horizontal do fork. A sala única não demonstrou o problema. Falta testar teclado e navegação com múltiplas salas. |
+| `a08bbbdf1` | adiar | Redesenha gravações e confirma exclusão. O fork chama `deleteRecording` diretamente. Falta comparar a interação com uma gravação descartável em um ambiente com o serviço ativo. |
+
+### Sessões e critérios em aberto
+
+Um navegador controlado entrou, saiu, voltou e se moveu. O painel mostrou um e depois dois participantes com a chegada de outro visitante. A câmera e o microfone ficaram desligados. O gerador tentou o primeiro patamar duas vezes, a segunda com o protocolo servido. A conexão do processo com `127.0.0.1:8094` falhou com `EPERM` antes do WebSocket. Foram 0/1 sessões aceitas ou mantidas, zero movimentos e zero tráfego de sala. Nessa tentativa o gerador usou cerca de 0,9% de um núcleo, 102.268.928 B de RSS de pico e p99 de atraso de 5,61 ms. CPU e memória dos servidores, reconexões sob carga e latência de entrega exigem uma rodada conectada. O histórico CI 44533226788 aceitou 1.000 na última etapa, mas o gerador excedeu o limite de atraso nessa escada.
+
+1. No QA isolado, servir um candidato com protocolo e manifesto equivalentes. Alternar base/candidato cinco vezes por variante, mesmo mapa, rota, máquina e zoom, três janelas por modo, com canário e controle de iluminação. Capturar a mesma passagem pelo vidro, o afastamento de zoom e o retorno das etiquetas. Comparar p99/máximo e obter traço do compositor para contar apresentações perdidas.
+2. Em Linux, começar com uma sessão e um observador. Após validar identidade, entrega e saída, usar 50, 250, 500 e 1.000 identidades e 1–3 observadores. Registrar RSS, CPU, tráfego, entregas, saídas e reconexões a cada nível. Repetir o nível se o gerador atingir 70% de um núcleo ou exceder 10 ms de atraso p99. O contrato limita a carga local no Mac a 300.
+3. Com dois navegadores no candidato e fontes sintéticas, publicar e receber áudio e vídeo, causar uma interrupção ICE e confirmar a retomada via contadores RTP e estado da interface. Repetir por TURN e no SFU utilizado pelo escritório.
+
+### Reprodução
+
+Na raiz da worktree, com Node 24 e as dependências preparadas. Os comandos de QA abaixo usam o mapa e o protocolo do build servido nesta revisão. A execução que gerou os números de GPU usou o fallback de navegador descrito acima.
+
+```sh
+ROOM='http://konclui-qa.localhost:8094/~/konclui-office-next/office.wam'
+D="$PWD/.audit/konclui-runtime/review-20261127-engine"
+(cd benchmark && FRAME_PROBE_BROWSER_CHANNEL=chrome node --import tsx frame-probe/run.ts gate1 "$ROOM" --repeats=1 --out-dir="$D/gate1")
+(cd benchmark && node --import tsx index.ts --pusher-url=http://konclui-qa.localhost:8094 --room-urls="$ROOM" --api-version=479dcc31 --probe-observers=1 --sessions=1 --ramp-seconds=0 --duration-seconds=5 --move-hz=5)
+(cd play && npm test -- --run --maxWorkers=1 --experimental.fsModuleCache=false tests/front/Phaser/Game/AvatarDetailCost.test.ts tests/front/Phaser/Components/UsernameDisplay.test.ts tests/front/Phaser/Entity/RemotePlayerNameCulling.test.ts src/front/WebRtc/RemotePeer.destroyedPeerGuard.test.ts)
+(cd play && npm run build -- --outDir="$D/frontend")
+GATE_SERIAL=1 scripts/gate.sh play
+```
+
+Para reproduzir os cinco pares em outro checkout da mesma revisão, recupere os dois arquivos de configuração do recibo. A usa quatro arquivos do commit original, B usa a árvore de trabalho. As demais dependências e o cenário são comuns. Cada execução imprime uma linha `MEASURED`.
+
+```sh
+D="$PWD/.audit/konclui-runtime/review-20261127-engine"
+mkdir -p "$D"
+python3 - "$D" <<'PYTHON'
+import json, pathlib, sys
+receipt = json.loads(pathlib.Path("docs/konclui-migration/evidence/engine-review-20261127.json").read_text())
+for arm, config in receipt["operationCounts"]["vitestConfigs"].items():
+    (pathlib.Path(sys.argv[1]) / f"verified-{arm}.mts").write_text(config)
+PYTHON
+(cd play && for pair in 1 2 3 4 5; do
+    for arm in A B; do
+        npm test -- --run --config "$D/verified-$arm.mts" --experimental.fsModuleCache=false \
+            tests/front/Phaser/Game/AvatarDetailCost.test.ts -t 'budget on: 80 full avatars' || exit 1
+    done
+done)
+```
+
+O conjunto serial final passou 79 testes em dez arquivos. O segundo conjunto passou 75 com quatro pulados. O build de produção concluiu. O gate completo usou o mesmo script com a saída redirecionada à pasta de auditoria, pois o caminho habitual grava sob `.git`. Vitest registrou 5.856 aprovados, 31 falhas e 14 pulados. 29 falhas estavam em seis arquivos de testes HTTP no ambiente com restrição de escuta. As outras duas expiraram sob carga e passaram em série. Na verificação final, TypeScript e Svelte ainda apontaram erros em `ShortcutsPane.test.ts` e Svelte também em `WalkNotice.svelte`. ESLint e Prettier passaram nos oito arquivos desta revisão. No gate do pacote apontaram arquivos com edições anteriores. O check de i18n passou usando `node --import tsx` para evitar a escuta IPC do launcher. O gate do pacote e a publicação continuam pendentes.
+
+### Nomes visíveis, identidade dos builds e carga por patamar
+
+Com 80 nomes visíveis, cada etiqueta em movimento registrava um callback `once(RENDER)`. Ao despachá-los, o EventEmitter3 do Phaser removia cada callback percorrendo a lista de ouvintes. A camada de nomes agora reúne as posições pendentes em um conjunto e instala um único callback no próximo desenho. O teste usa DOM simulado e o emissor real do Phaser, movimenta cada avatar duas vezes antes de cada um dos 24 desenhos e verifica todas as 1.920 posições finais. Também verifica a remoção individual e o encerramento da cena. Os cinco pares da comparação e os SHA-256 das variantes estão no [recibo da continuação](konclui-migration/evidence/visible-names-20261127.json).
+
+Foram compiladas duas variantes a partir de `17f35a2d8` em diretório isolado no macOS, com Node 24, as mesmas dependências e o protocolo calculado com os arquivos protobuf e JsonMessages do projeto (`479dcc31`). A usa o código do commit. B sobrepõe apenas as quatro fontes do motor identificadas no recibo. O QA observado ainda servia `main-DpedKrx2.js`. Os resultados das cinco comparações medem o número de callbacks no cliente. O efeito da alteração em milissegundos de GPU ou no compositor exige o candidato servido.
+
+O Gate 1 agora guarda a identidade do módulo entregue ao navegador, os percentis p50 e p95 de intervalo de quadro e a versão do navegador. O SHA esperado pode ser exigido durante a entrada no QA. A reaplicação do relatório às três janelas já capturadas recuperou p95 de 17,6 / 21,8 / 21,7 ms. O teste de reconexão P2P passou a exigir aumento de bytes RTP de áudio e de vídeo recebidos pelos dois participantes antes e depois da substituição do peer. Nesta máquina, o Playwright identificou o teste. A distribuição Chromium do projeto estava ausente e o Chrome instalado terminou com SIGABRT antes de entrar. O teste de mídia ao vivo continua aberto.
+
+A escada de aceitação agora permite reter o diagnóstico e repetir o mesmo patamar antes de avançar. O teste com resultado controlado cobre recuperação na segunda tentativa e duas tentativas inválidas consecutivas. Na execução contra o QA, o processo não conseguiu abrir a conexão com a porta 8094. Foram preservadas duas amostras de 0/1 sessões aceitas e a escada terminou antes de 50. O socket Docker e a criação de um listener HTTP local também retornaram erro de permissão. O navegador integrado conseguiu entrar no QA e observou uma sessão. O runner Linux precisa ter acesso à sala de teste e aos serviços de mídia.
+
+```sh
+# A partir de benchmark/, com o build desejado já servido no QA.
+FRAME_PROBE_EXPECT_ENTRY_SHA256="$ENTRY_SHA256" FRAME_PROBE_BROWSER_CHANNEL=chrome \
+  node --import tsx frame-probe/run.ts gate1 "$ROOM" --repeats=3 --shading-control --out-dir="$FRAME_OUT"
+bash scripts/load-staircase.sh --levels=1,50,250,500,1000 --retries-on-invalid=1 --out-dir="$LOAD_OUT" -- \
+  --pusher-url="$PUSHER" --room-urls="$ROOM" --api-version=479dcc31 --move-hz=5 --viewport=browser --world-space=1
+# A partir de play/ e tests/, respectivamente.
+npm test -- --run tests/front/Phaser/Components/UsernameDisplay.test.ts -t 'one render listener for 80'
+npm test -- tests/webrtc_reconnection.spec.ts --project=chromium --grep unilateral
+```
+
+O candidato isolado passou no TypeScript e no Svelte (zero erros e zero avisos). As seis suítes focadas de `play` passaram 47 testes e a reexecução serial de oito arquivos passou 89. Na árvore compartilhada, o gate completo de `play` registrou 5.862 aprovados, 34 falhas e 17 pulados. Os seis arquivos com testes HTTP encontram restrição de socket. Os outros arquivos com falha passaram na rodada serial. O pacote `benchmark` registrou 561 aprovados, 28 falhas de escuta em loopback e sete pulados. TypeScript do benchmark e lint das mudanças no frame-probe e nos testes de mídia passaram.
+
 ## HQ acceptance at 1,000 moving collaborators · 2026-11-21, updated 2026-11-22
 
 Status of the code at `ae2d88ad9` on `konclui/main`. The engine pass is the commits `560239d63` to `ae2d88ad9`. Labels as above: MEASURED is printed or asserted by a test or a saved report, DERIVED is arithmetic over those, NOT MEASURED has no run. **Every browser or GPU number below carries its machine and date: Google Chrome headless on one Apple M1 Max (ANGLE Metal, WebGL 2), 2026-11-22.** That is one machine and one GPU: no other GPU, browser or operating system was measured. The other numbers come from tests that run in Node with Phaser and texture test doubles, or that count operations on a virtual clock in one Node process. No run used 1,000 real users, 1,000 real sockets or a 2 vCPU Linux host.

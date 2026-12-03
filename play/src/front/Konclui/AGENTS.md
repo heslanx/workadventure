@@ -65,4 +65,5 @@ the commit that changes the test.
 
 - `../../../AGENTS.md` (play) and the repository `AGENTS.md`
 - `docs/konclui-migration/README.md` for product contracts, the isolated runtime and verification
+- `docs/konclui-migration/ui-ux-guidelines.md` for Design, UI and UX rules (`MUST`/`SHOULD`/`NEVER`), visual polish pass, and PR gate
 - `docs/agent/svelte.md`, `docs/agent/testing-vitest.md`, `docs/agent/i18n.md`, `docs/agent/typescript-style.md`

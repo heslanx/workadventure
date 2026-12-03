@@ -1,0 +1,188 @@
+{
+  "schema": "konclui-engine-m5-evidence/v1",
+  "date": "2026-11-27",
+  "baseCommit": "17f35a2d828ef2b6b20499b425908268ac2e5e0a",
+  "candidateTag": "m5final-de9fce0f9b5e",
+  "protocolHash": "479dcc31",
+  "servedAssets": {
+    "mainJs": "main-CaD4naFq.js",
+    "mainJsSha256": "2c46ac67da76691d4dd3ede63c939f170d06770048c7cc631068b3b7f6c844f9",
+    "phaserJs": "phaser.esm-BENmZ03c.js",
+    "phaserJsSha256": "f22024a13705c4219316405893b400c142c4a8c18279d181e51db9e55236ba19",
+    "indexToGridOccurrences": 6
+  },
+  "environment": {
+    "host": "macOS Apple M1 Max (10 cores)",
+    "browser": "Google Chrome 158.0.8127.37",
+    "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)",
+    "webgl": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+    "drawingBuffer": "1920x1080"
+  },
+  "gate1": {
+    "konclui_office_next_shading_control": {
+      "repeats": 3,
+      "verdict": "PASS",
+      "canaryValidWindows": "9/9",
+      "droppedFrames": 0,
+      "fullMapUploads": 0,
+      "largeUploads": 0,
+      "mediansMs": {
+        "day": { "avg": 4.38, "p99": 5.12, "max": 5.28, "frameMax": 16.8 },
+        "dusk": { "avg": 6.83, "p99": 8.79, "max": 9.25, "frameMax": 16.8 },
+        "night": { "avg": 5.89, "p99": 8.02, "max": 8.56, "frameMax": 16.8 }
+      }
+    },
+    "konclui_office": {
+      "repeats": 3,
+      "verdict": "PASS",
+      "canaryValidWindows": "9/9",
+      "droppedFrames": 0,
+      "fullMapUploads": 0,
+      "largeUploads": 0,
+      "mediansMs": {
+        "day": { "avg": 4.32, "p99": 5.54, "max": 5.87, "frameMax": 16.8 },
+        "dusk": { "avg": 5.61, "p99": 8.24, "max": 8.58, "frameMax": 16.8 },
+        "night": { "avg": 5.88, "p99": 7.84, "max": 7.95, "frameMax": 16.8 }
+      }
+    }
+  },
+  "frames300Observer": {
+    "runsPerCondition": 3,
+    "verdict": "PASS",
+    "longTasks": 0,
+    "detailOff": {
+      "defaultWorkP50Ms": 4.5,
+      "defaultWorkP95Ms": 5.1,
+      "zoomWorkP95Ms": 14.7,
+      "zoomFrameP99Ms": 33.4,
+      "wholeMapWorkP50Ms": 7.7,
+      "wholeMapWorkP95Ms": 8.7,
+      "wholeMapWorkMaxMs": 41.0,
+      "wholeMapGpuMaxMs": 20.8,
+      "wholeMapNameTags": 290
+    },
+    "detailOn": {
+      "defaultWorkP50Ms": 4.5,
+      "defaultWorkP95Ms": 5.1,
+      "zoomWorkP95Ms": 13.7,
+      "zoomFrameP99Ms": 16.8,
+      "wholeMapWorkP50Ms": 7.2,
+      "wholeMapWorkP95Ms": 8.1,
+      "wholeMapWorkMaxMs": 16.2,
+      "wholeMapGpuMaxMs": 4.5,
+      "wholeMapNameTags": 81
+    }
+  },
+  "load300Smoke": {
+    "valid": true,
+    "requested": 300,
+    "accepted": 300,
+    "rejected": 0,
+    "unexpectedCloses": 0,
+    "deliveryRatio": 0.9999,
+    "moveLatencyWorstP50Ms": 121.1,
+    "moveLatencyWorstP95Ms": 162.6,
+    "moveLatencyWorstP99Ms": 176.4,
+    "joinLatencyP95WorstMs": 42.5,
+    "kbitPerSecondPerSession": 18.18,
+    "backOverheatLines": 0,
+    "dockerStats": {
+      "play": { "cpuAvgPct": 12.35, "cpuMaxPct": 51.31, "memMaxMiB": 443.2 },
+      "back": { "cpuAvgPct": 2.76, "cpuMaxPct": 5.66, "memMaxMiB": 279.0 },
+      "reverseProxy": { "cpuAvgPct": 8.54, "cpuMaxPct": 25.17, "memMaxMiB": 158.5 }
+    }
+  },
+  "fanOutBenchCalmHost": {
+    "hostLoadAvg1Min": 8.01,
+    "valid": true,
+    "repeats": 5,
+    "n": 1000,
+    "walkFraction": 0.2,
+    "stopsPerSec": 2,
+    "budgetOffCpuMedianMsPerSec": 54.8,
+    "budgetOffCpuRangeMsPerSec": [54, 54, 55, 61, 64],
+    "budgetOnCpuMedianMsPerSec": 58.8,
+    "budgetOnCpuRangeMsPerSec": [56, 57, 59, 62, 66],
+    "onOverOffRatioMedian": 1.04,
+    "onOverOffRatios": [0.97, 1.08, 1.09, 1.04, 1.04],
+    "bytesOffKbps": 17224,
+    "bytesOnKbps": 4676
+  },
+  "contractsLiveProbe": {
+    "entryLoaded": true,
+    "bobOffscreenRenderedCounts": { "remotePlayers": 0, "activeFullAvatars": 0, "activeDotAvatars": 0, "culledAvatars": 0 },
+    "webrtcCount": 0,
+    "livekitCount": 0,
+    "bobFoundInPeoplePanel": true,
+    "bobGoneAfterLeave": true,
+    "reconnectLoaded": true,
+    "pageErrors": 0
+  },
+  "followUpProbes": {
+    "worldHeadcountAbove200": {
+      "botSessions": 230,
+      "botAccepted": 230,
+      "botDeliveryRatio": 0.9993,
+      "headingText": "Online (224)",
+      "railBadge": "99+",
+      "initialModeTitle": "Perto de você",
+      "initialRows": 60,
+      "hasChooseEveryoneButton": true,
+      "afterEveryoneRowsInDom": 200,
+      "cutText": "Mostrando as primeiras 200 de 226",
+      "searchBotRows": 200,
+      "pageErrors": 0
+    },
+    "liveWebrtcP2pRtp": {
+      "peers": ["MediaAlice", "MediaBob"],
+      "initialConnected": true,
+      "aliceInboundAudioBytesGrowth": [11558, 30903],
+      "aliceInboundVideoBytesGrowth": [13530, 27552],
+      "bobInboundAudioBytesGrowth": [11076, 29051],
+      "bobInboundVideoBytesGrowth": [13530, 28247],
+      "afterBobReloadReconnected": true,
+      "aliceAfterReloadAudioVideoBytes": [4772, 7095],
+      "bobAfterReloadAudioVideoBytes": [4815, 7700],
+      "pageErrors": 0
+    },
+    "colimaInternalNetworkSockets500": {
+      "valid": true,
+      "processes": 2,
+      "requested": 500,
+      "accepted": 500,
+      "rejected": 0,
+      "unexpectedCloses": 0,
+      "deliveryRatio": 0.997,
+      "moveLatencyWorstP50Ms": 122.9,
+      "moveLatencyWorstP95Ms": 193.5,
+      "moveLatencyWorstP99Ms": 267.7,
+      "joinLatencyP95WorstMs": 137.9,
+      "kbitPerSecondPerSession": 29.14,
+      "generatorEventLoopLagP99Ms": [8.83, 7.87]
+    },
+    "colimaInternalNetworkSockets700": {
+      "valid": false,
+      "processes": 3,
+      "requested": 700,
+      "accepted": 700,
+      "rejected": 0,
+      "closeCodes1006": 42,
+      "deliveryRatio": 0.9885,
+      "moveLatencyWorstP95Ms": 1122.7,
+      "joinLatencyP95WorstMs": 726.3,
+      "kbitPerSecondPerSession": 39.28,
+      "generatorEventLoopLagP99Ms": [20.75, 19.87, 19.49],
+      "reason": "Shared 6-vCPU Colima VM CPU scheduling saturation"
+    },
+    "staticAndTestFixes": {
+      "benchmarkTypecheckAndTests": "22/22 files (591 passed, 7 skipped) including frameprobe-entry.test.ts",
+      "playFullTypecheckExitCode": 0,
+      "playArchitectureTest": "11/11 passed",
+      "playEslintCleanOnTouchedFiles": true
+    }
+  },
+  "openInfrastructureItems": [
+    "T-009 / T-040 / T-041: 700-1,000 real-socket staircase on uncontended Linux host (500 passed VALID inside Colima Linux; 700 hit shared 6-vCPU Colima VM ceiling)",
+    "T-083 / T-010: LiveKit SFU load test (lk load-test at N=50/200/1000; no LiveKit server in konclui-qa compose)"
+  ]
+}

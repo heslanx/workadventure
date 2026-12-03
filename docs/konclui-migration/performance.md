@@ -41,3 +41,5 @@ Keep a performance-only change only when correctness passes and the benefit repe
 ## Open evidence
 
 The live baseline sprite/cache/movement probe, equivalent B/C runs, measured CPU-throttled browser runs, protocol load through 1000 sessions, synthetic group calls, raw result sets, and keep/revert decisions remain pending. The full migration matrix stays open until these gates have actual results or an explicit unresolved blocker.
+
+Verified engine evolution measurements (M1 baseline through M5 integrated `m5final-de9fce0f9b5e`) are recorded in [docs/PERFORMANCE.md](../PERFORMANCE.md#engine-evolution-2026-11-27-m2m5) and [evidence/engine-1000-m5-20261127.json](evidence/engine-1000-m5-20261127.json).
