@@ -48,11 +48,11 @@ textarea,
     body [role="link"]:focus-visible,
     body summary:focus-visible,
     body a:focus-visible {
-        outline: 2px solid rgb(255 255 255 / 0.8);
-        outline-offset: 2px;
+        outline: var(--k-focus);
+        outline-offset: var(--k-focus-offset);
         /* A dark halo fills the 2px offset gap, so the ring stays visible (3:1) on light surfaces too, where the
-           white outline alone vanishes. On the dark panels the halo blends in. */
-        box-shadow: 0 0 0 2px hsl(var(--contrast));
+           accent outline alone may drop in contrast. On the dark panels the halo blends in. */
+        box-shadow: 0 0 0 var(--k-focus-offset) hsl(var(--contrast));
     }
 }
 
@@ -139,16 +139,14 @@ body {
 .chat-mode > div {
     margin: 1%;
     max-height: 96%;
-    transition:
-        margin-left 0.2s,
-        margin-right 0.2s,
-        margin-bottom 0.2s,
-        margin-top 0.2s;
+    transition: transform var(--k-dur-fast, 150ms) var(--k-ease-out-expo, ease-out);
     cursor: pointer;
 }
 
-.chat-mode > div:hover {
-    margin: 0;
+@media (hover: hover) {
+    .chat-mode > div:hover {
+        transform: scale(1.01);
+    }
 }
 
 .chat-mode.one-col {
@@ -179,7 +177,9 @@ body {
     left: 250px;
     background: #333333;
     z-index: 200;
-    transition: all 0.1s ease-out;
+    transition:
+        transform 0.1s ease-out,
+        opacity 0.1s ease-out;
     border-radius: 0 0 15px 15px;
 }
 
@@ -202,7 +202,9 @@ body {
     position: absolute;
     color: white;
     z-index: 200;
-    transition: all 0.1s ease-out;
+    transition:
+        transform 0.1s ease-out,
+        opacity 0.1s ease-out;
     top: calc(100% + 2px);
     width: 200px;
     height: 40px;
@@ -223,7 +225,9 @@ body {
     height: 30px;
     cursor: pointer;
     padding: 0 5px;
-    transition: all 0.5s ease;
+    transition:
+        transform 0.5s ease,
+        opacity 0.5s ease;
     transform: rotateY(0);
     opacity: 0.5;
 }
@@ -243,7 +247,6 @@ body {
 
 .message-container div.clear:hover {
     cursor: pointer;
-    top: calc(100% + 5px);
     transform: scale(1.2) translateY(3px);
 }
 
@@ -322,7 +325,10 @@ div.modal-report-user {
     color: #ffda01;
     border-radius: 15px;
     padding: 10px 30px;
-    transition: all 0.2s ease;
+    transition:
+        background-color 0.2s ease,
+        color 0.2s ease,
+        transform 0.2s ease;
 }
 .modal-report-user button:hover {
     cursor: pointer;
@@ -361,7 +367,7 @@ div.modal-report-user {
     height: 100%;
     background-color: #333333;
     padding: 20px;
-    transition: all 0.5s ease;
+    transition: left 0.5s ease;
 }
 .discussion.active {
     left: 0;
@@ -377,7 +383,7 @@ div.modal-report-user {
     margin-left: 315px;
     border-radius: 50%;
     border: none;
-    transition: all 0.5s ease;
+    transition: transform 0.5s ease;
 }
 .discussion .active-btn.active {
     display: block;
@@ -467,7 +473,7 @@ div.modal-report-user {
     color: white;
     width: 0;
     overflow: hidden;
-    transition: all 0.5s ease;
+    transition: opacity 0.5s ease;
 }
 
 .discussion .participants .participant:hover button.report-btn {
@@ -556,7 +562,9 @@ div.action {
     height: auto;
     text-align: center;
     bottom: 40px;
-    transition: all 0.5s ease;
+    transition:
+        opacity 0.5s ease,
+        transform 0.5s ease;
     animation: mymove 0.5s;
     animation-iteration-count: infinite;
     animation-timing-function: ease-in-out;
@@ -565,7 +573,9 @@ div.action {
 div.action.info,
 div.action.warning,
 div.action.danger {
-    transition: all 1s ease;
+    transition:
+        opacity 1s ease,
+        transform 1s ease;
     animation: mymove 1s;
     animation-iteration-count: infinite;
     animation-timing-function: ease-in-out;
@@ -596,13 +606,13 @@ div.action.danger p.action-body {
 
 @keyframes mymove {
     0% {
-        bottom: 40px;
+        transform: translateY(0);
     }
     50% {
-        bottom: 30px;
+        transform: translateY(10px);
     }
     100% {
-        bottom: 40px;
+        transform: translateY(0);
     }
 }
 
@@ -622,7 +632,7 @@ div.emoji-picker {
     button.emoji-picker__category-button {
         @apply relative z-10;
         &:not(.active) {
-            @apply opacity-50 transition-all;
+            @apply opacity-50 transition-opacity;
             &:hover {
                 @apply opacity-100;
             }
@@ -633,7 +643,7 @@ div.emoji-picker {
         }
     }
     .emoji-picker__emoji {
-        @apply transition-all rounded;
+        @apply transition-colors rounded;
         &:focus,
         &:hover {
             @apply bg-white/10;
@@ -641,16 +651,16 @@ div.emoji-picker {
     }
     .emoji-picker__emojis {
         h2.emoji-picker__category-name {
-            @apply text-xs uppercase text-white/50 pl-3 font-normal first:mt-3;
+            @apply text-xs uppercase text-(--k-fg-muted) pl-3 font-normal first:mt-3;
         }
     }
     .emoji-picker__search-container {
         @apply flex items-center;
         .emoji-picker__search {
-            @apply pl-4 bg-white/10 border-none placeholder:text-white/50;
+            @apply pl-4 bg-white/10 border-none placeholder:text-(--k-fg-muted);
         }
         .emoji-picker__search-icon {
-            @apply static px-3 opacity-20;
+            @apply static px-3 opacity-70 text-(--k-fg-muted);
         }
     }
     .emoji-picker__category-buttons {
@@ -984,8 +994,16 @@ div.emoji-picker {
 }
 
 @keyframes username_idle {
-    0%, 20%, 100% { opacity: 0.3; transform: scale(1); }
-    6.67%         { opacity: 1;   transform: scale(1.15); }
+    0%,
+    20%,
+    100% {
+        opacity: 0.3;
+        transform: scale(1);
+    }
+    6.67% {
+        opacity: 1;
+        transform: scale(1.15);
+    }
 }
 
 @keyframes sonar_speaker {

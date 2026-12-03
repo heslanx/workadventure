@@ -1,7 +1,9 @@
 import { AvailabilityStatus } from "@workadventure/messages";
 import type { TimedRules } from "../statusRules";
+import { STATUS_CHECK_IN_HOURS } from "../statusRules";
 import { askIfUserWantToJoinBubbleOf, askToChangeStatus } from "../statusChangerFunctions";
-//import { helpNotificationSettingsVisibleStore } from "../../../Stores/HelpSettingsStore";
+import { helpNotificationSettingsVisibleStore } from "../../../Stores/HelpSettingsStore";
+import { browserNotificationsAvailable } from "../../../Notification/Notification";
 import { localUserStore } from "../../../Connection/LocalUserStore";
 import { popupStore } from "../../../Stores/PopupStore";
 import NotificationPermissionModal from "../../../Components/ActionBar/AvailabilityStatus/Modals/NotificationPermissionModal.svelte";
@@ -16,8 +18,8 @@ export class BusyStatusStrategy extends BasicStatusStrategy {
     ) {
         super(status, basicRules, timedRules, interactionRules);
         timedRules.push({
-            rule: askToChangeStatus,
-            applyIn: this.toMilliseconds(1, 0, 0),
+            rule: () => askToChangeStatus(AvailabilityStatus.BUSY),
+            applyIn: this.toMilliseconds(STATUS_CHECK_IN_HOURS[AvailabilityStatus.BUSY], 0, 0),
         });
 
         interactionRules.push(() => {
@@ -38,21 +40,26 @@ export class BusyStatusStrategy extends BasicStatusStrategy {
         return diffWeeks >= 2;
     };
 
-    // Ask while the browser has not decided yet. Once it denied, ask again only every two weeks:
-    // the browser will not prompt anymore, so the modal can only point to the browser settings.
+    // Ask while the browser has not decided yet. The request itself is made by the modal's button, which is a click of
+    // the member, as the browser requires. Once the browser denied, it will not ask again: a button saying "allow"
+    // could not work, so the help that says how to unblock opens instead, and again only every two weeks.
+    // Where the browser has no Notification API (Safari on an iPhone outside an installed web app) there is nothing to
+    // allow, so nothing is asked.
     private showNotificationPermissionModal = () => {
-        if (!("Notification" in window) || Notification.permission === "granted") return;
+        if (!browserNotificationsAvailable() || Notification.permission === "granted") return;
 
-        const lastRequest = localUserStore.getLastNotificationPermissionRequest();
-        if (
-            Notification.permission === "denied" &&
-            lastRequest !== null &&
-            !this.lastNotificationPermissionRequestMoreThanTwoWeeks(new Date(lastRequest))
-        ) {
-            return;
+        if (Notification.permission === "denied") {
+            const lastRequest = localUserStore.getLastNotificationPermissionRequest();
+            if (
+                lastRequest !== null &&
+                !this.lastNotificationPermissionRequestMoreThanTwoWeeks(new Date(lastRequest))
+            ) {
+                return;
+            }
+            helpNotificationSettingsVisibleStore.set(true);
+        } else {
+            this.openNotificationPermissionModal();
         }
-
-        this.openNotificationPermissionModal();
         localUserStore.setLastNotificationPermissionRequest();
     };
 

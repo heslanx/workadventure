@@ -1,5 +1,6 @@
 import type { AvailabilityStatus } from "@workadventure/messages";
 import type { StatusStrategyInterface } from "./StatusStrategyInterface";
+import { closeChangeStatusConfirmationModal } from "./statusChangerFunctions";
 import { BasicStatusStrategy } from "./StatusStrategy/BasicStatusStrategy";
 
 export interface StatusStrategyFactoryInterface {
@@ -27,6 +28,9 @@ export class StatusChanger {
     }
     changeStatusTo(newStatus: AvailabilityStatus) {
         this._statusStrategy.cleanTimedRules();
+        // A prompt that asks about the status that just ended is stale: answering it would undo the status the member
+        // has now. The new status asks again by its own rule.
+        closeChangeStatusConfirmationModal();
         this.setStrategy(newStatus);
         this._statusStrategy.applyAllRules();
     }

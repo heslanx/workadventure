@@ -15,7 +15,7 @@
             }
 
             .border-top-light {
-                border-top: 4px solid var(--color-light-blue);
+                border-top: 4px solid var(--k-accent);
                 @apply pt-0;
             }
 
@@ -30,7 +30,7 @@
                 bottom: calc(100% + 1rem);
 
                 &::before {
-                    @apply border-dark-purple/95;
+                    border-color: var(--k-elevated);
                     width: 0;
                     height: 0;
                     border-style: solid;
@@ -74,13 +74,13 @@
                     }
 
                     &.light {
-                        @apply bg-light-blue text-brand-blue;
+                        @apply bg-(--k-accent) text-(--k-on-accent);
                     }
 
                     &.dark {
                         @apply text-white;
                         &:not(:disabled):not(.disabled):hover {
-                            @apply bg-light-purple;
+                            @apply bg-(--k-hover);
                         }
                     }
 

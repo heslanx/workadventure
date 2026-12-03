@@ -1,5 +1,6 @@
 import { AvailabilityStatus } from "@workadventure/messages";
 import type { TimedRules } from "../statusRules";
+import { STATUS_CHECK_IN_HOURS } from "../statusRules";
 import { askToChangeStatus } from "../statusChangerFunctions";
 import { BasicStatusStrategy } from "./BasicStatusStrategy";
 
@@ -12,8 +13,8 @@ export class BackInAMomentStatusStrategy extends BasicStatusStrategy {
     ) {
         super(status, basicRules, timedRules, interactionRules);
         timedRules.push({
-            rule: askToChangeStatus,
-            applyIn: this.toMilliseconds(1, 0, 0),
+            rule: () => askToChangeStatus(AvailabilityStatus.BACK_IN_A_MOMENT),
+            applyIn: this.toMilliseconds(STATUS_CHECK_IN_HOURS[AvailabilityStatus.BACK_IN_A_MOMENT], 0, 0),
         });
     }
 

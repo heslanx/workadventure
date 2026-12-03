@@ -77,11 +77,13 @@
 /* Loading.svelte */
 #loading {
     @apply h-fit flex bg-warning relative rounded py-2 my-2;
-    transition: all 0.2s ease;
+    transition:
+        opacity var(--k-dur-normal, 200ms) ease,
+        background-color var(--k-dur-normal, 200ms) ease;
     .wrapper {
-        @apply flex flex-wrap justify-items-center items-center justify-center text-brand-blue text-center mx-auto;
+        @apply flex flex-wrap justify-items-center items-center justify-center text-(--k-on-accent) text-center mx-auto;
         .svg {
-            @apply bg-contain bg-no-repeat bg-center bg-brand-blue w-7 h-7 ml-3;
+            @apply bg-contain bg-no-repeat bg-center bg-(--k-on-accent) w-7 h-7 ml-3;
             content: "";
         }
     }
@@ -107,7 +109,9 @@
 /* JitsiMediaBox.svelte */
 .jitsi-video {
     @apply flex w-full border-warning border-2 border-solid relative rounded;
-    transition: all 0.2s ease;
+    transition:
+        border-color var(--k-dur-normal, 200ms) ease,
+        opacity var(--k-dur-normal, 200ms) ease;
 
     video {
         object-fit: cover;

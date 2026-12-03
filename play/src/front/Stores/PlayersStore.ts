@@ -23,6 +23,11 @@ function createPlayersStore() {
             //eslint-disable-next-line rxjs/no-ignored-subscription, svelte/no-ignored-unsubscribe
             roomConnection.userJoinedMessageStream.subscribe((message) => {
                 update((users) => {
+                    const existing = users.get(message.userId);
+                    if (existing) {
+                        existing.characterTextures = message.characterTextures;
+                        return users;
+                    }
                     users.set(message.userId, {
                         userId: message.userId,
                         name: message.name,

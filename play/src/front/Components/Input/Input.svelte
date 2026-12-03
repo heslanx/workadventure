@@ -108,8 +108,10 @@
         onkeydown(event);
     }
 
-    let uniqueId = (() => id || `input-${Math.random().toString(36).substring(2, 9)} `)();
-    const errorId = $props.id();
+    const uid = $props.id();
+    const fallbackId = `input-${uid}`;
+    let uniqueId = $derived(id || fallbackId);
+    const errorId = `input-error-${uid}`;
 
     function validateInput(event: Event) {
         const inputElement = event.target as HTMLInputElement;
@@ -208,9 +210,6 @@
                 {onclick}
                 oninput={validateInput}
                 {onblur}
-                min="{min}.toString()"
-                {max}
-                {step}
                 {disabled}
             />
         {:else if type === "number"}

@@ -117,8 +117,9 @@
 }
 
 /* Invisible hit-area expansion (HIG: controls 44, never below 28). Grows the clickable area to a centred square of at
-   least 1.75rem (hit-area) or 2.75rem (hit-area-lg) without moving or resizing anything. It uses ::before, so it
-   does not work on <input>/<img>, with an existing ::before or before: utilities, or inside overflow:hidden. */
+   least 1.75rem (hit-area, 2.75rem on coarse touch pointers) or 2.75rem (hit-area-lg) without moving or resizing
+   anything. It uses ::before, so it does not work on <input>/<img>, with an existing ::before or before: utilities,
+   or inside overflow:hidden. */
 @utility hit-area {
   :where(&) {
     position: relative;
@@ -133,6 +134,13 @@
     height: max(100%, 1.75rem);
     translate: -50% -50%;
   }
+
+  @media (pointer: coarse) {
+    &::before {
+      width: max(100%, var(--k-hit-min, 2.75rem));
+      height: max(100%, var(--k-hit-min, 2.75rem));
+    }
+  }
 }
 
 @utility hit-area-lg {
@@ -145,8 +153,8 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    width: max(100%, 2.75rem);
-    height: max(100%, 2.75rem);
+    width: max(100%, var(--k-hit-min, 2.75rem));
+    height: max(100%, var(--k-hit-min, 2.75rem));
     translate: -50% -50%;
   }
 }

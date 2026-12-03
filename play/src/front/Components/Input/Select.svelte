@@ -32,6 +32,7 @@
         onchange,
         onclick,
         disabled = false,
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
         placeholder = "",
         variant,
         optional = false,
@@ -43,7 +44,9 @@
         ...rest
     }: Props = $props();
 
-    let uniqueId = (() => id || `input-${Math.random().toString(36).substring(2, 9)} `)();
+    const uid = $props.id();
+    const fallbackId = `select-${uid}`;
+    let uniqueId = $derived(id || fallbackId);
 </script>
 
 <div class="flex flex-col {outerClass}">
@@ -74,7 +77,6 @@
             bind:value
             {onchange}
             {onclick}
-            {placeholder}
             {disabled}
         >
             {#each options as { value: optionValue, label: optionLabel } (optionValue)}

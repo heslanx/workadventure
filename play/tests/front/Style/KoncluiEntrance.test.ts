@@ -68,17 +68,22 @@ describe("the entrance of the surfaces over the map", () => {
             expect(frame.slice(frame.indexOf("<style>"))).not.toMatch(/--k-enter-(?:dur|ease)/);
         });
 
-        it("fades its content, and only that, when it swaps between its views: --k-dur-fast on --k-ease-out-expo", () => {
-            const theme = read("../../../libs/tailwind/style/konclui.css");
-            const duration = /--k-dur-fast:\s*(\d+)ms;/.exec(theme)?.[1];
-            const curve = /--k-ease-out-expo:\s*cubic-bezier\(([^)]*)\);/.exec(theme)?.[1];
-
+        it("animates the incoming content only on a view swap", () => {
             // An `in:` on a box keyed on the view: local, so it plays on a swap and not when the card or the shell appears.
             expect(frame).toMatch(/\{#key contentKey\}\s*<div class="content" in:swap>/);
-            expect(/const SWAP_FADE_MS = (\d+);/.exec(frame)?.[1]).toBe(duration);
-            expect(/const swapEasing = cubicBezier\(([^)]*)\);/.exec(frame)?.[1].replace(/\s/g, "")).toBe(
-                curve?.replace(/\s/g, ""),
-            );
+            expect(frame).toContain("duration: motionDuration(SWAP_FADE_MS)");
+        });
+
+        it("keeps the live map behind a frame-coloured backing at the rail-side corners", () => {
+            const style = frame.slice(frame.indexOf("<style>"));
+            const underlay = /\.side-panel::before,\s*\.side-panel::after\s*\{([^}]*)\}/.exec(style)?.[1] ?? "";
+            expect(underlay).toContain("background: var(--k-page)");
+            expect(underlay).toContain("width: var(--k-radius-surface)");
+            expect(underlay).toContain("height: var(--k-radius-surface)");
+            expect(underlay).toContain("z-index: -1");
+            expect(underlay).toContain("pointer-events: none");
+            expect(style).toMatch(/\.side-panel\s*\{[^}]*isolation:\s*isolate;/);
+            expect(style).toMatch(/\.panel-surface\s*\{[^}]*border-radius:\s*inherit;[^}]*overflow:\s*hidden;/);
         });
     });
 

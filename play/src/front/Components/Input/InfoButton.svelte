@@ -19,21 +19,30 @@
 
     let showTooltip = $state(false);
     const tooltipId = $props.id();
+
+    function onWindowKeydown(event: KeyboardEvent): void {
+        if (event.key === "Escape" && showTooltip) {
+            showTooltip = false;
+        }
+    }
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} />
 
 <div>
     <!-- A real button, so the tooltip also opens with the keyboard (focus) and on touch (tap). -->
     <button
         type="button"
         use:floatingUiRef
-        class="block hit-area"
+        class="k-focus-ring block hit-area rounded-full"
         aria-label={$LL.a11y.uiMoreInfo()}
-        aria-describedby={tooltipId}
+        aria-describedby={showTooltip ? tooltipId : undefined}
+        aria-expanded={showTooltip}
         onmouseenter={() => (showTooltip = true)}
         onmouseleave={() => (showTooltip = false)}
         onfocus={() => (showTooltip = true)}
         onblur={() => (showTooltip = false)}
-        onclick={() => (showTooltip = true)}
+        onclick={() => (showTooltip = !showTooltip)}
         onkeydown={(event) => {
             if (event.key === "Escape") showTooltip = false;
         }}
@@ -58,13 +67,14 @@
         </svg>
     </button>
 
-    <!--{#if showTooltip}-->
     <div
         id={tooltipId}
         role="tooltip"
-        class="transition-opacity {showTooltip
-            ? 'visible'
-            : 'hidden'} absolute bg-contrast-900 rounded p-3 text-white z-10 w-80"
+        aria-hidden={!showTooltip}
+        inert={!showTooltip}
+        class="k-chrome info-tooltip {showTooltip
+            ? 'opacity-100 scale-100'
+            : 'opacity-0 scale-95 pointer-events-none'} absolute rounded-(--k-radius-inner) p-3 text-(--k-fg) text-sm z-(--k-z-tooltip) w-max max-w-[calc(100vw-2rem)] sm:max-w-80 origin-bottom"
         use:floatingUiContent
     >
         {@render children?.()}
@@ -72,5 +82,18 @@
         <!-- Arrow -->
         <div use:arrowAction></div>
     </div>
-    <!--{/if}-->
 </div>
+
+<style>
+    .info-tooltip {
+        transition:
+            opacity var(--k-dur-tooltip, 125ms) var(--k-ease-out, cubic-bezier(0.32, 0.72, 0, 1)),
+            transform var(--k-dur-tooltip, 125ms) var(--k-ease-out, cubic-bezier(0.32, 0.72, 0, 1));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .info-tooltip {
+            transition: none;
+        }
+    }
+</style>

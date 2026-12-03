@@ -42,7 +42,7 @@ function createErrorScreenStore() {
 
     return {
         subscribe,
-        setError: (e: ErrorScreenMessage): void => {
+        setError: (e: ErrorScreenState): void => {
             set(e);
         },
         setErrorFromApi: (e: ErrorApiErrorData | ErrorApiRetryData | ErrorApiUnauthorizedData): void => {

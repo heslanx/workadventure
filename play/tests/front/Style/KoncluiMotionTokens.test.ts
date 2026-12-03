@@ -248,7 +248,8 @@ describe("the glide", () => {
     it("stacks the list in a context of its own, so the pill is under the rows and over the surface", () => {
         expect(declared(utilities, ".k-glide", "isolation")).toBe("isolate");
         expect(declared(utilities, ":where(.k-glide)", "position")).toBe("relative");
-        expect(declared(hover, ".k-glide-pill", "z-index")).toBe("-1");
+        expect(declared(hover, ".k-glide-pill", "z-index")).toBe("var(--k-z-under)");
+        expect(token("--k-z-under")).toBe("-1");
         expect(declared(hover, ".k-glide-pill", "pointer-events")).toBe("none");
     });
 

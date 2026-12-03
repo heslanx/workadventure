@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "src/**/*.d.ts",
+    "src/front/Components/Toasts/**/*",
+    "src/front/Components/WarningContainer/**/*",
+    "src/front/Components/PopUp/**/*",
+    "src/front/Components/Modal/**/*",
+    "src/front/Components/Tooltip/**/*",
+    "src/front/Components/RefreshPrompt.svelte",
+    "src/front/Components/RefreshPrompt.test.ts",
+    "src/front/Components/overlaySurfaces.test.ts"
+  ]
+}

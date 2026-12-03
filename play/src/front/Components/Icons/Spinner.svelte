@@ -6,7 +6,7 @@
         fillColor?: string;
     }
 
-    let { size = "md", fillColor = "fill-secondary-300" }: Props = $props();
+    let { size = "md", fillColor = "fill-(--k-accent)" }: Props = $props();
 
     let sizeClasses = $derived(
         size === "xs"
@@ -24,7 +24,7 @@
 <div role="status" class={sizeClasses}>
     <svg
         aria-hidden="true"
-        class="{sizeClasses} text-gray-200 animate-spin dark:text-gray-600 {fillColor}"
+        class="{sizeClasses} text-(--k-border) animate-spin {fillColor}"
         viewBox="0 0 100 101"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"

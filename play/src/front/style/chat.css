@@ -29,11 +29,11 @@
     background: none;
 }
 ::-webkit-scrollbar-thumb {
-    @apply bg-lighter-purple;
+    background-color: var(--k-border-strong);
     border-radius: 10px;
 }
 ::-webkit-scrollbar-thumb:active {
-    @apply bg-light-blue;
+    background-color: var(--k-accent);
 }
 
 .emoji-picker__overlay{
@@ -56,14 +56,15 @@
             opacity: 0.8;
             position: relative;
             .caption{
-                @apply absolute bg-dark-blue px-2 py-1 rounded-xl border-lighter-purple border border-solid;
+                @apply absolute bg-(--k-elevated) px-2 py-1 rounded-xl border-(--k-border) border border-solid;
                 display: none;
                 top: -32px;
                 left: 50%;
                 transform: translateX(-50%);
                 z-index: 10;
                 &::before{
-                    @apply absolute border-t-lighter-purple;
+                    @apply absolute;
+                    border-top-color: var(--k-border);
                     left: calc( 50% - 10px );
                     top: 100.5%;
                     content: '';
@@ -75,7 +76,8 @@
                     border-top-style: solid;
                 }
                 &::after{
-                    @apply absolute border-t-dark-blue;
+                    @apply absolute;
+                    border-top-color: var(--k-elevated);
                     margin-left: -50%;
                     top: 100%;
                     content: '';
@@ -200,11 +202,11 @@
 }
 
 .chatWindow nav{
-    @apply bg-dark-purple p-1 mx-3 mb-1 rounded-2xl border-solid border border-light-purple relative;
+    @apply bg-(--k-card) p-1 mx-3 mb-1 rounded-2xl border-solid border border-(--k-border) relative;
     width: calc( 100% - 65px );
 }
 .chatWindow nav .background{
-    @apply rounded-xl transition-transform transform bg-light-blue absolute;
+    @apply rounded-xl transition-transform transform bg-(--k-accent) absolute;
     height: 26px;
     width: 48.5%;
 }
@@ -224,7 +226,7 @@
     width: 48.5%;
 }
 .chatWindow nav ul li:not(.active):hover{
-    background-color: rgba(146, 142, 187, .3);
+    background-color: var(--k-hover);
 }
 
 .chatWindow nav ul li.active{

@@ -18,6 +18,7 @@ import LoginMenuItem from "../Components/ActionBar/MenuIcons/LoginMenuItem.svelt
 import InviteMenuItem from "../Components/ActionBar/MenuIcons/InviteMenuItem.svelte";
 import CustomActionBarButton from "../Components/ActionBar/MenuIcons/CustomActionBarButton.svelte";
 import { analyticsClient } from "../Administration/AnalyticsClient";
+import { openSettings } from "../ExternalModule/ClientExtensionPoints";
 
 import { userIsAdminStore } from "./GameStore";
 import { megaphoneCanBeUsedStore } from "./MegaphoneStore";
@@ -257,8 +258,15 @@ export function handleMenuUnregisterEvent(key: string) {
 
 export function handleOpenMenuEvent(key: string) {
     const menu = subMenusStore.findByKey(key);
-    activeSubMenuStore.activateByMenuItem(menu);
-    menuVisiblilityStore.set(true);
+    const open = () => {
+        activeSubMenuStore.activateByMenuItem(menu);
+        menuVisiblilityStore.set(true);
+    };
+    if (menu.type === "translated" && isPreferencesMenu(menu.key)) {
+        openSettings({ pane: menu.key }, open);
+    } else {
+        open();
+    }
 }
 
 export function getProfileUrl() {
@@ -468,6 +476,24 @@ function createOpenedMenuStore() {
 export const openedMenuStore = createOpenedMenuStore();
 
 export function showMenuItem(key: MenuKeys | string) {
+    const menu = subMenusStore.findByKey(key);
+    if (menu.type === "translated" && isPreferencesMenu(menu.key)) {
+        openSettings({ pane: menu.key }, () => showUpstreamMenuItem(key));
+        return;
+    }
+    showUpstreamMenuItem(key);
+}
+
+export function isPreferencesMenu(key: string): boolean {
+    return [
+        SubMenusInterface.settings,
+        SubMenusInterface.aboutRoom,
+        SubMenusInterface.shortcuts,
+        SubMenusInterface.help,
+    ].some((item) => item === key);
+}
+
+function showUpstreamMenuItem(key: string): void {
     const menuItem = subMenusStore.findByKey(key);
     if (get(menuVisiblilityStore)) {
         menuVisiblilityStore.set(false);

@@ -1,6 +1,10 @@
 /* ButtonState.svelte */
 button.button-state {
-  transition: all 0.2s ease-in-out;
+  transition:
+    background-color 0.2s ease-in-out,
+    color 0.2s ease-in-out,
+    opacity 0.2s ease-in-out,
+    filter 0.2s ease-in-out;
   @apply mx-auto;
   &:disabled {
     @apply cursor-default;
@@ -96,7 +100,9 @@ button.button-state {
 .svelte-select {
   border-radius: 8px !important;
   padding-left: 0.75rem !important;
-  transition: all ease-in-out 150ms !important;
+  transition:
+    border-color ease-in-out 150ms,
+    box-shadow ease-in-out 150ms !important;
 }
 .svelte-select.focused {
   @apply outline outline-lighter-purple;

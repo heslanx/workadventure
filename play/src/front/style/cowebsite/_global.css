@@ -1,5 +1,5 @@
 #cowebsite {
-    @apply bg-dark-blue/50 backdrop-blur;
+    @apply bg-(--k-scrim) backdrop-blur;
     position: fixed;
     z-index: 820;
     transition: transform 0.5s;

@@ -60,8 +60,8 @@ html [data-theme="default"] {
     --k-hover: #1f3349;
 
     --k-fg: #f0f5fb;
-    --k-fg-2: #b4bdcc;
-    --k-fg-muted: #98a3b3;
+    --k-fg-2: #c2cfde;
+    --k-fg-muted: #a2b4ca;
 
     --k-border-subtle: #2d3746;
     --k-border: #3e4858;
@@ -115,8 +115,87 @@ html [data-theme="default"] {
     --k-radius-surface: 16px;
     --k-radius-pill: 9999px;
 
+    /* Shared by every `.k-*` primitive (docs/audits/ui-2026-11-26/primitives-map.md, section 6). Each value is the one
+       the shell's own code already writes; each token is declared once, and the style tests fail when one goes missing
+       or is declared twice. A primitive reads the token, never the number. */
+
+    /* The focus ring, as a whole `outline` value, and how far it stands from the box. A row inside a scroller sits it
+       inside instead (`calc(var(--k-focus-offset) * -1)`), so the scroller does not clip it. */
+    --k-focus: 2px solid var(--k-accent);
+    --k-focus-offset: 2px;
+
+    /* The dim behind a dialog: the preferences dialog's, never blurred. */
+    --k-scrim: rgb(3 5 26 / 0.62);
+    /* A well sunk into a card: the tray of a segmented choice and the fill of a select or a field. */
+    --k-well: rgb(3 5 26 / 0.45);
+    /* The knob of a switch that is off, and of a slider. */
+    --k-thumb: #fff;
+    /* A piece that stands a little over its surface (a slider's knob): lower than the floating `--k-shadow`. */
+    --k-shadow-raised: 0 1px 4px rgb(0 0 0 / 0.4);
+    /* What a control that cannot act looks like. A menu row keeps its own 0.6 (see `.k-menu-row`). */
+    --k-disabled-opacity: 0.5;
+
+    /* The height of a control: the dock's, a button's, a field's. The glyph and the label of a control are the same
+       at every height. */
+    --k-size-control-sm: 36px;
+    --k-size-control-md: 44px;
+    --k-size-control-lg: 48px;
+    /* The minimum height of a row: a menu row, a person in the people panel, a setting. */
+    --k-size-row-menu: 44px;
+    --k-size-row-person: 52px;
+    --k-size-row-setting: 56px;
+    /* The smallest target a finger gets. A control that is smaller keeps its look and widens its hit area to this. */
+    --k-hit-min: 44px;
+
+    /* The layers of the shell, lowest to highest: the values the code uses today, named. They order surfaces that
+       share one stacking context; what lies above 1000 (upstream's popups at 2000 and 2001, a bottom sheet at 3500)
+       is meant to stay above a dialog of the shell. */
+    /* Under its siblings, in a stacking context of its own: the glide pill, the dim of a dialog. */
+    --k-z-under: -1;
+    /* The side panel floating over the map from 768 px up: over the canvas, under the HUD (`#main-layout`, 10). */
+    --k-z-panel: 5;
+    /* The toasts, and the camera tiles of the layout. */
+    --k-z-toast: 20;
+    /* The frame's top row. */
+    --k-z-top-row: 30;
+    /* The rail while one of its names shows: over the top row and the panel the name points away from. */
+    --k-z-rail-name: 31;
+    /* The side panel on a phone, over the top row. */
+    --k-z-sheet: 35;
+    /* The office menu, and the popover that opens over the dock. */
+    --k-z-menu: 50;
+    /* A tooltip. */
+    --k-z-tooltip: 500;
+    /* The preferences dialog and its scrim. */
+    --k-z-dialog: 1000;
+
+    /* One colour per status, the office menu's (`getColorHexOfStatus` in play/src/front/Utils/AvailabilityStatus.ts,
+       which the dock's profile button reads as well; the style tests compare them). Offline is the muted ink. Never the
+       only cue: a status also has its name and its own shape. */
+    --k-status-available: #68e97a;
+    --k-status-away: #7382e2;
+    --k-status-busy: #e9c84e;
+    --k-status-dnd: #e96e53;
+    --k-status-offline: var(--k-fg-muted);
+
+    /* The four sizes of text, each with the line height it is set in: a caption (a title of a group, a count), a note
+       under a title, the body of a row or a button, the title of a dialog. The weight (500, 600 or 700) is the
+       caller's. */
+    --k-text-caption: 12px;
+    --k-leading-caption: 1.5;
+    --k-text-note: 13px;
+    --k-leading-note: 1.4;
+    --k-text-body: 14px;
+    --k-leading-body: 1.3;
+    --k-text-title: 20px;
+    --k-leading-title: 1.25;
+
     --k-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
     --k-ease-sheet: cubic-bezier(0.22, 1, 0.36, 1);
+    --k-ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+    --k-ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+    --k-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    --k-dur-tooltip: 125ms;
     --k-dur-press: 160ms;
     --k-dur-fast: 150ms;
     --k-dur-normal: 200ms;
@@ -211,6 +290,7 @@ html [data-theme="default"] {
   @media (prefers-reduced-motion: reduce) {
     :root,
     [data-theme="default"] {
+      --k-dur-tooltip: 0.01ms;
       --k-dur-press: 0.01ms;
       --k-dur-fast: 0.01ms;
       --k-dur-normal: 0.01ms;
@@ -271,8 +351,8 @@ html [data-theme="default"] {
   /* The design system's `.btn` sets `outline-none` in this layer, which beats the base focus ring: keyboard users
      could not see which design-system button had the focus. The base halo still fills the offset gap. */
   .btn:focus-visible {
-    outline: 2px solid var(--k-accent);
-    outline-offset: 2px;
+    outline: var(--k-focus);
+    outline-offset: var(--k-focus-offset);
   }
 
   /* Filled mint and green controls take dark ink. */
@@ -511,7 +591,7 @@ html [data-theme="default"] {
     gap: 12px;
     box-sizing: border-box;
     width: 100%;
-    min-height: 44px;
+    min-height: var(--k-size-row-menu);
     margin: 0;
     padding: 0 12px;
     border: 0;
@@ -519,7 +599,7 @@ html [data-theme="default"] {
     background: transparent;
     color: var(--k-fg-2);
     font: inherit;
-    font-size: 14px;
+    font-size: var(--k-text-body);
     font-weight: 600;
     text-align: start;
     text-decoration: none;
@@ -530,16 +610,12 @@ html [data-theme="default"] {
     color: var(--k-accent);
   }
 
-  /* A row that cannot act stays focusable (`aria-disabled`) and keeps its place in the list. */
+  /* A row that cannot act stays focusable (`aria-disabled`) and keeps its place in the list. 0.6 is the contract's
+     value for a row (ui-contracts.md); a control and a button take `--k-disabled-opacity` (0.5) below. One value for
+     both is the owner's to settle, and this is the one place to change for a row. */
   .k-menu-row[aria-disabled="true"] {
     opacity: 0.6;
     cursor: not-allowed;
-  }
-
-  /* Inside the box, so a scrolling parent does not clip the ring. */
-  .k-menu-row:focus-visible {
-    outline: 2px solid var(--k-accent);
-    outline-offset: -2px;
   }
 
   .k-menu-lead {
@@ -552,7 +628,7 @@ html [data-theme="default"] {
   }
 
   /* The Tabler plugin sizes a glyph at 1.2em; the box sets it here instead. A picture keeps its proportions. */
-  :is(.k-menu-lead, .k-control) > :is(svg, img),
+  :is(.k-menu-lead, .k-control, .k-button) > :is(svg, img),
   .k-menu-mark {
     display: block;
     flex: none;
@@ -560,7 +636,7 @@ html [data-theme="default"] {
     height: 18px;
   }
 
-  :is(.k-menu-lead, .k-control) > img {
+  :is(.k-menu-lead, .k-control, .k-button) > img {
     object-fit: contain;
   }
 
@@ -577,9 +653,9 @@ html [data-theme="default"] {
     margin: 0;
     padding: 6px 12px 2px;
     color: var(--k-fg-muted);
-    font-size: 12px;
+    font-size: var(--k-text-caption);
     font-weight: 600;
-    line-height: 1.5;
+    line-height: var(--k-leading-caption);
     letter-spacing: normal;
     text-transform: none;
   }
@@ -593,6 +669,8 @@ html [data-theme="default"] {
     background-color: var(--k-border-subtle);
   }
 
+  /* 36 px is `--k-size-control-sm`: it stays a number here because a style test of the map tools reads this rule for
+     it (MapToolsColumn.test.ts), and a test of the theme pins the two together. */
   .k-control {
     flex: none;
     align-items: center;
@@ -616,14 +694,42 @@ html [data-theme="default"] {
     color: var(--k-on-accent);
   }
 
-  .k-control[aria-disabled="true"] {
-    opacity: 0.5;
+  /* An icon button that is larger than the dock's: the same box at the height of a medium or a large button, so a
+     control and a button of one size line up in a row. The default is the small one, 36 px (`--k-size-control-sm`). */
+  .k-control[data-size="md"] {
+    width: var(--k-size-control-md);
+    height: var(--k-size-control-md);
+    min-width: var(--k-size-control-md);
+  }
+
+  .k-control[data-size="lg"] {
+    width: var(--k-size-control-lg);
+    height: var(--k-size-control-lg);
+    min-width: var(--k-size-control-lg);
+  }
+
+  /* The one rule for a control or a button that cannot act. It stays focusable (`aria-disabled`) and says why; the
+     native `disabled` is only here for the upstream files that still use it. The look does not move on hover. */
+  :is(.k-control, .k-button)[aria-disabled="true"],
+  .k-button:disabled {
+    opacity: var(--k-disabled-opacity);
     cursor: not-allowed;
   }
 
-  .k-control:focus-visible {
-    outline: 2px solid var(--k-accent);
-    outline-offset: 2px;
+  /* The one focus ring of every `.k-*` primitive, from `--k-focus`. A class of its own for markup that is none of
+     them (a card, a link, a field). `.k-focus-inset` moves it inside the box, for what a scroller or a clipping
+     parent would cut: a menu row always has it, a row of a box takes it too. */
+  .k-focus-ring:focus-visible,
+  .k-control:focus-visible,
+  .k-button:focus-visible,
+  .k-menu-row:focus-visible {
+    outline: var(--k-focus);
+    outline-offset: var(--k-focus-offset);
+  }
+
+  .k-focus-inset:focus-visible,
+  .k-menu-row:focus-visible {
+    outline-offset: calc(var(--k-focus-offset) * -1);
   }
 
   @media (hover: hover) {
@@ -650,6 +756,288 @@ html [data-theme="default"] {
       background: transparent;
       color: var(--k-fg);
     }
+
+    .k-button:hover {
+      background: var(--k-button-bg-hover);
+      color: var(--k-button-fg-hover);
+    }
+
+    .k-button:is([aria-disabled="true"], :disabled):hover {
+      background: var(--k-button-bg);
+      color: var(--k-button-fg);
+    }
+  }
+
+  /* Buttons: the shell's text button, in four looks (`data-variant`: primary, secondary, ghost or danger, secondary
+     when there is none) and three heights (`data-size`: sm 36 px, md 44 px, lg 48 px, md when there is none). The shape
+     is `--k-button-radius`, the control's 10 px, and `data-shape="pill"` makes it a pill: one place to change. A glyph
+     beside the label is 18 px. `aria-pressed="true"` is the "on" look, the dock's mint fill, whatever the variant. A
+     button that cannot act takes `aria-disabled` and says why beside it (the rule above). The press is `.k-press`,
+     which the caller adds. The border is 1 px and transparent on a filled or a ghost button, not absent: forced colours
+     paint it, and it is what keeps a button a button there. Like the control, it has no specificity in its display and
+     position, so a `hidden` or an `absolute` utility still wins. */
+  :where(.k-button) {
+    display: inline-flex;
+    position: relative;
+  }
+
+  .k-button {
+    --k-button-radius: var(--k-radius-control);
+    --k-button-height: var(--k-size-control-md);
+    --k-button-inline: 16px;
+    --k-button-text: var(--k-text-body);
+    --k-button-leading: var(--k-leading-body);
+    --k-button-bg: transparent;
+    --k-button-fg: var(--k-fg);
+    --k-button-border: var(--k-border-strong);
+    --k-button-bg-hover: var(--k-hover);
+    --k-button-fg-hover: var(--k-fg);
+    --k-button-bg-active: var(--k-hover);
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-sizing: border-box;
+    min-width: var(--k-button-height);
+    min-height: var(--k-button-height);
+    margin: 0;
+    padding: 0 var(--k-button-inline);
+    border: 1px solid var(--k-button-border);
+    border-radius: var(--k-button-radius);
+    background: var(--k-button-bg);
+    color: var(--k-button-fg);
+    font: inherit;
+    font-size: var(--k-button-text);
+    font-weight: 600;
+    line-height: var(--k-button-leading);
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .k-button[data-size="sm"] {
+    --k-button-height: var(--k-size-control-sm);
+    --k-button-inline: 12px;
+    --k-button-text: var(--k-text-note);
+    --k-button-leading: var(--k-leading-note);
+  }
+
+  .k-button[data-size="lg"] {
+    --k-button-height: var(--k-size-control-lg);
+    --k-button-inline: 20px;
+  }
+
+  .k-button[data-shape="pill"] {
+    --k-button-radius: var(--k-radius-pill);
+  }
+
+  /* The one primary point of a region: the mint fill with dark ink, as the dock's selected control. */
+  .k-button[data-variant="primary"] {
+    --k-button-bg: var(--k-accent);
+    --k-button-fg: var(--k-on-accent);
+    --k-button-border: transparent;
+    --k-button-bg-hover: var(--k-accent-hover);
+    --k-button-fg-hover: var(--k-on-accent);
+    --k-button-bg-active: var(--k-accent-active);
+  }
+
+  /* No border until it is pointed at: for the action that comes with another, or sits in a row of them. */
+  .k-button[data-variant="ghost"] {
+    --k-button-fg: var(--k-fg-2);
+    --k-button-border: transparent;
+  }
+
+  /* An action that throws something away. The text carries it, in the readable red, not the fill. */
+  .k-button[data-variant="danger"] {
+    --k-button-fg: var(--k-danger-text);
+    --k-button-border: color-mix(
+      in srgb,
+      var(--k-danger-text) 45%,
+      transparent
+    );
+    --k-button-fg-hover: var(--k-danger-text);
+  }
+
+  .k-button[aria-pressed="true"] {
+    --k-button-bg: var(--k-accent);
+    --k-button-fg: var(--k-on-accent);
+    --k-button-border: transparent;
+    --k-button-bg-hover: var(--k-accent-active);
+    --k-button-fg-hover: var(--k-on-accent);
+    --k-button-bg-active: var(--k-accent-active);
+  }
+
+  /* Under a finger: not only where there is a hover. */
+  .k-button:active:not([aria-disabled="true"], :disabled) {
+    background: var(--k-button-bg-active);
+    color: var(--k-button-fg-hover);
+  }
+
+  /* A finger needs 44 px (`--k-hit-min`) whatever the button looks like: a small one keeps its height and widens
+     what answers to a touch, by the part of 44 px that it lacks, on each side. A button of 44 px or more widens
+     nothing. The wide side of a label is far past 44 px already. */
+  @media (pointer: coarse) {
+    .k-button::after {
+      content: "";
+      position: absolute;
+      inset-block: min(0px, calc((100% - var(--k-hit-min)) / 2));
+      inset-inline: min(0px, calc((100% - var(--k-hit-min)) / 2));
+    }
+  }
+
+  /* The box: a framed tray layout with concentric inner corner radii that holds bordered panels.
+     Parts: `.k-box` (the tray), `.k-box-header` with `.k-box-title` and `.k-box-note`, `.k-box-panel` (the card inside)
+     and `.k-box-footer`. A header and a footer sit on the tray, so they read as the box's own chrome; a panel is
+     where the content is. The tray is `--k-well` over whatever it stands on, so it reads as a step down; the panel is
+     `--k-elevated`, a step up.
+
+     Concentric corners: the panel is inset from the tray by its padding and its 1 px border, so its radius is the
+     tray's minus both (`--k-box-panel-radius`), and the two arcs stay parallel. With the tray at 12 px
+     (`--k-radius-menu`) and 3 px of padding, the panel is 8 px, `--k-radius-inner`.
+
+     Density is `data-density` on the tray: xs, sm, lg, or none for the default. It moves the padding of every panel
+     and the vertical padding of the header and the footer (`--k-box-px`, `--k-box-py`, `--k-box-bar-py`), and the
+     space between two panels (`--k-box-panel-gap`). Bars keep the panel's inline padding, so the header, the content
+     and the footer left-align.
+
+     `.k-box-stacked` joins consecutive panels into one block with one shared border. `.k-box-dense` takes the tray's
+     padding away and makes the tray the one visible box: its border, its radius and its fill are the panel's, its
+     children sit flush and are divided by a 1 px rule, and the first and the last take the corners. A child need not
+     be a panel: the rows of a settings group are children, and the box with `.k-box-dense` is the look of the
+     preferences' `.k-pref-group` (a 1 px `--k-border` line, 12 px, `--k-elevated`, a rule between rows).
+
+     Every colour and size is a variable on the tray (`--k-box-*`), set from the shell's tokens, so a variant or a
+     caller changes it in one place. No motion, no state: a box is not interactive. */
+  .k-box {
+    --k-box-radius: var(--k-radius-menu);
+    --k-box-pad: 3px;
+    --k-box-panel-radius: calc(var(--k-box-radius) - var(--k-box-pad) - 1px);
+    --k-box-tray-bg: var(--k-well);
+    --k-box-tray-border: var(--k-border-subtle);
+    --k-box-panel-bg: var(--k-elevated);
+    --k-box-panel-border: var(--k-border);
+    --k-box-panel-shadow: none;
+    --k-box-px: 16px;
+    --k-box-py: 16px;
+    --k-box-bar-py: 8px;
+    --k-box-panel-gap: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--k-box-pad);
+    box-sizing: border-box;
+    padding: var(--k-box-pad);
+    border: 1px solid var(--k-box-tray-border);
+    border-radius: var(--k-box-radius);
+    background: var(--k-box-tray-bg);
+  }
+
+  .k-box[data-density="xs"] {
+    --k-box-px: 8px;
+    --k-box-py: 8px;
+    --k-box-bar-py: 2px;
+    --k-box-panel-gap: 0px;
+  }
+
+  .k-box[data-density="sm"] {
+    --k-box-px: 12px;
+    --k-box-py: 14px;
+    --k-box-bar-py: 6px;
+    --k-box-panel-gap: 2px;
+  }
+
+  .k-box[data-density="lg"] {
+    --k-box-px: 20px;
+    --k-box-py: 20px;
+    --k-box-bar-py: 10px;
+    --k-box-panel-gap: 8px;
+  }
+
+  .k-box-header,
+  .k-box-footer {
+    display: flex;
+    flex-direction: column;
+    padding: var(--k-box-bar-py) var(--k-box-px);
+  }
+
+  .k-box-footer {
+    gap: 4px;
+  }
+
+  /* The heading and the note put their own type back: upstream styles the heading tags for the whole page. */
+  .k-box-title {
+    margin: 0;
+    color: var(--k-fg);
+    font-size: var(--k-text-body);
+    font-weight: 600;
+    line-height: var(--k-leading-body);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+
+  .k-box-note {
+    margin: 0;
+    color: var(--k-fg-2);
+    font-size: var(--k-text-note);
+    font-weight: 500;
+    line-height: var(--k-leading-note);
+  }
+
+  .k-box-panel {
+    position: relative;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--k-box-py) var(--k-box-px);
+    border: 1px solid var(--k-box-panel-border);
+    border-radius: var(--k-box-panel-radius);
+    background: var(--k-box-panel-bg);
+    box-shadow: var(--k-box-panel-shadow);
+  }
+
+  .k-box:not(.k-box-stacked, .k-box-dense) > .k-box-panel + .k-box-panel {
+    margin-top: var(--k-box-panel-gap);
+  }
+
+  .k-box-stacked:not(.k-box-dense) {
+    gap: 0;
+  }
+
+  .k-box-stacked:not(.k-box-dense) > .k-box-panel + .k-box-panel {
+    border-top-width: 0;
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  .k-box-stacked:not(.k-box-dense) > .k-box-panel:has(+ .k-box-panel) {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .k-box-dense {
+    --k-box-pad: 0px;
+    --k-box-tray-bg: var(--k-box-panel-bg);
+    --k-box-tray-border: var(--k-box-panel-border);
+  }
+
+  /* A panel in a dense box is no card of its own: the box is the card. Its radius comes back for the first and the
+     last child below, and the rule between two children is the next one. */
+  .k-box-dense > :where(.k-box-panel) {
+    border-width: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .k-box-dense > * + * {
+    border-top: 1px solid var(--k-box-panel-border);
+  }
+
+  .k-box-dense > :first-child {
+    border-top-left-radius: var(--k-box-panel-radius);
+    border-top-right-radius: var(--k-box-panel-radius);
+  }
+
+  .k-box-dense > :last-child {
+    border-bottom-left-radius: var(--k-box-panel-radius);
+    border-bottom-right-radius: var(--k-box-panel-radius);
   }
 
   /* A surface that opens over the map arrives from where it came: a fade, a short glide and a 2 % settle in size, in the
@@ -797,7 +1185,7 @@ html [data-theme="default"] {
       position: absolute;
       top: 0;
       left: 0;
-      z-index: -1;
+      z-index: var(--k-z-under);
       box-sizing: border-box;
       width: var(--k-glide-w, 0px);
       height: var(--k-glide-h, 0px);
@@ -859,7 +1247,8 @@ html [data-theme="default"] {
 
   /* Forced colours replace the fill that marks a pressed control: the outline keeps the state readable. */
   @media (forced-colors: active) {
-    .k-control[aria-pressed="true"] {
+    .k-control[aria-pressed="true"],
+    .k-button[aria-pressed="true"] {
       outline: 2px solid Highlight;
       outline-offset: -2px;
     }
@@ -965,6 +1354,10 @@ html [data-theme="default"] {
       background-color: var(--k-border);
     }
 
+    .k-box {
+      --k-box-tray-border: var(--k-border);
+    }
+
     .k-scroll-y,
     .k-scroll-x {
       -webkit-mask-image: none;
@@ -979,6 +1372,297 @@ html [data-theme="default"] {
       :not(.bg-white, .bg-primary, .bg-secondary, .bg-danger, .bg-success)
     ) {
     background-color: var(--k-hover);
+  }
+
+  /* Wells inside a .k-chrome dialog or sheet sit over --k-chrome (#03051a) instead of --k-card, so lift them to
+     --k-elevated just like the side panel so nested surfaces remain distinct. */
+  :where([role="dialog"].k-chrome)
+    :is(.bg-contrast\/50, .bg-contrast\/80, .bg-contrast\/90):where(
+      :not(.bg-white, .bg-primary, .bg-secondary, .bg-danger, .bg-success)
+    ) {
+    background-color: var(--k-elevated);
+  }
+
+  /* Scrim, dialog, and sheet surfaces: flat opaque chrome over the dimmed viewport, never blurred. */
+  .k-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: var(--k-z-dialog);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    color: var(--k-fg);
+  }
+
+  .k-scrim-dim {
+    position: absolute;
+    inset: 0;
+    z-index: var(--k-z-under);
+    pointer-events: none;
+    background: var(--k-scrim);
+  }
+
+  .k-dialog {
+    --k-enter-x: 0px;
+    --k-enter-y: 8px;
+    --k-enter-scale: 0.98;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: calc(100dvh - 32px);
+    overflow: hidden;
+    border-radius: var(--k-radius-surface);
+    color: var(--k-fg);
+    outline: none;
+  }
+
+  .k-sheet {
+    --k-enter-x: 0px;
+    --k-enter-y: 24px;
+    --k-enter-scale: 1;
+    position: fixed;
+    z-index: var(--k-z-sheet);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--k-fg);
+    outline: none;
+  }
+
+  .k-sheet[data-side="bottom"] {
+    inset-inline: 0;
+    bottom: 0;
+    margin-inline: auto;
+    width: min(100%, 42rem);
+    max-height: min(90dvh, calc(100dvh - 24px));
+    border-top-left-radius: var(--k-radius-surface);
+    border-top-right-radius: var(--k-radius-surface);
+  }
+
+  .k-sheet[data-side="left"] {
+    --k-enter-x: -24px;
+    --k-enter-y: 0px;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: min(24rem, 100vw);
+    max-height: 100dvh;
+    border-start-end-radius: var(--k-radius-surface);
+    border-end-end-radius: var(--k-radius-surface);
+  }
+
+  .k-sheet[data-side="right"] {
+    --k-enter-x: 24px;
+    --k-enter-y: 0px;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: min(24rem, 100vw);
+    max-height: 100dvh;
+    border-start-start-radius: var(--k-radius-surface);
+    border-end-start-radius: var(--k-radius-surface);
+  }
+
+  .k-sheet-grabber {
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: 10px auto 4px;
+    border-radius: var(--k-radius-pill);
+    background-color: var(--k-border-strong);
+  }
+
+  /* Empty state: centered icon, title, muted description, and actions. */
+  .k-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px 16px;
+    text-align: center;
+  }
+
+  .k-empty[data-size="sm"] {
+    gap: 8px;
+    padding: 16px 12px;
+  }
+
+  .k-empty-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--k-fg-muted);
+  }
+
+  .k-empty-title {
+    margin: 0;
+    color: var(--k-fg);
+    font-size: var(--k-text-body);
+    font-weight: 600;
+    line-height: var(--k-leading-body);
+  }
+
+  .k-empty-description {
+    margin: 0;
+    max-width: 36ch;
+    color: var(--k-fg-muted);
+    font-size: var(--k-text-note);
+    line-height: var(--k-leading-note);
+  }
+
+  .k-empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  /* Skeleton placeholder: opacity-only pulse disabled under reduced motion. */
+  .k-skeleton {
+    display: block;
+    background: color-mix(in srgb, var(--k-fg) 10%, var(--k-elevated));
+    border-radius: var(--k-radius-inner);
+    animation: k-skeleton-pulse 1.6s ease-in-out infinite;
+  }
+
+  .k-skeleton[data-variant="circle"] {
+    border-radius: var(--k-radius-pill);
+  }
+
+  .k-skeleton[data-variant="text"] {
+    height: 1em;
+    border-radius: var(--k-radius-row);
+  }
+
+  @keyframes k-skeleton-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+    }
+    50% {
+      opacity: 0.9;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .k-skeleton {
+      animation: none;
+      opacity: 0.65;
+    }
+  }
+
+  /* Progress bar: GPU-composited scaleX() from the reading start edge, never animating width. */
+  .k-progress-track {
+    position: relative;
+    width: 100%;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--k-radius-pill);
+    background-color: var(--k-well);
+  }
+
+  .k-progress-track[data-size="md"] {
+    height: 8px;
+  }
+
+  .k-progress-fill {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background-color: var(--k-accent);
+    transform-origin: left center;
+    transform: scaleX(var(--k-progress, 0));
+    transition: transform var(--k-dur-normal) var(--k-ease-in-out);
+  }
+
+  :dir(rtl) .k-progress-fill {
+    transform-origin: right center;
+  }
+
+  .k-progress-fill[data-variant="success"] {
+    background-color: var(--k-success);
+  }
+
+  .k-progress-fill[data-variant="danger"] {
+    background-color: var(--k-danger-text);
+  }
+
+  .k-progress-fill[data-state="indeterminate"] {
+    width: 40%;
+    transform-origin: center center;
+    animation: k-progress-indeterminate 1.4s var(--k-ease-in-out) infinite;
+    transition: none;
+  }
+
+  @keyframes k-progress-indeterminate {
+    0% {
+      transform: translateX(-100%) scaleX(0.75);
+    }
+    50% {
+      transform: translateX(100%) scaleX(1.1);
+    }
+    100% {
+      transform: translateX(280%) scaleX(0.75);
+    }
+  }
+
+  /* Stacked avatar group and semantic status badge. */
+  .k-avatar-group {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .k-avatar-group > * {
+    border-radius: var(--k-radius-pill);
+    box-shadow: 0 0 0 2px var(--k-chrome);
+  }
+
+  .k-avatar-group > * + * {
+    margin-inline-start: -8px;
+  }
+
+  .k-status-badge {
+    --k-status-color: var(--k-status-offline);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--k-border);
+    border-radius: var(--k-radius-pill);
+    background-color: var(--k-elevated);
+    color: var(--k-fg);
+    font-size: var(--k-text-caption);
+    font-weight: 600;
+    line-height: var(--k-leading-caption);
+  }
+
+  .k-status-badge[data-status="available"] {
+    --k-status-color: var(--k-status-available);
+  }
+
+  .k-status-badge[data-status="away"] {
+    --k-status-color: var(--k-status-away);
+  }
+
+  .k-status-badge[data-status="busy"] {
+    --k-status-color: var(--k-status-busy);
+  }
+
+  .k-status-badge[data-status="dnd"] {
+    --k-status-color: var(--k-status-dnd);
+  }
+
+  .k-status-badge[data-status="offline"] {
+    --k-status-color: var(--k-status-offline);
+  }
+
+  .k-status-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: var(--k-radius-pill);
+    background-color: var(--k-status-color);
   }
 
   /* One hover on the chrome: upstream lightens with white at 10 or 30 percent. A filled control keeps its own hover
@@ -1053,4 +1737,29 @@ html [data-theme="default"] {
 
 .k-scroll-x::-webkit-scrollbar {
   display: none;
+}
+
+@keyframes k-icon-pop {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.4;
+  }
+  60% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.k-icon-pop {
+  animation: k-icon-pop var(--k-dur-normal) var(--k-ease-out-expo) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-icon-pop {
+    animation: none;
+  }
 }

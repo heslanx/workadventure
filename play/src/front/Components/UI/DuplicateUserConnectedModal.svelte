@@ -2,7 +2,13 @@
     import { duplicateUserConnectedStore } from "../../Stores/DuplicateUserConnectedStore";
     import { LL } from "../../../i18n/i18n-svelte";
     import { localUserStore } from "../../Connection/LocalUserStore";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import Button from "./Button.svelte";
+
+    const uid = $props.id();
+    const titleId = `duplicate-user-title-${uid}`;
+    const messageId = `duplicate-user-message-${uid}`;
 
     let dontRemindAgain = $state(false);
 
@@ -16,23 +22,37 @@
         }
         duplicateUserConnectedStore.setDuplicateConnected(false);
     }
+
+    function onKeyDown(event: KeyboardEvent): void {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            confirmAndContinue();
+        }
+    }
 </script>
 
 {#if $duplicateUserConnectedStore}
-    <div
-        class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4 backdrop-blur-lg"
-        role="alertdialog"
-        aria-labelledby="duplicate-user-title"
-        aria-describedby="duplicate-user-message"
-    >
-        <div class="w-full max-w-md rounded-lg bg-contrast p-6 shadow-lg" role="document">
-            <h2 id="duplicate-user-title" class="text-xl font-bold text-white">
+    <div class="k-scrim z-[9999]" role="presentation">
+        <div class="k-scrim-dim" aria-hidden="true" transition:surface={{ x: 0, y: 0, scale: 1 }}></div>
+        <div
+            class="k-chrome k-dialog max-w-md p-6"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            aria-describedby={messageId}
+            tabindex="-1"
+            use:focusTrap
+            transition:surface
+            onkeydown={onKeyDown}
+        >
+            <h2 id={titleId} class="m-0 text-xl font-bold text-(--k-fg)">
                 {$LL.warning.duplicateUserConnected.title()}
             </h2>
-            <p id="duplicate-user-message" class="mt-3 text-sm text-white/90">
+            <p id={messageId} class="mt-3 mb-0 text-sm text-(--k-fg-2)">
                 {$LL.warning.duplicateUserConnected.message()}
             </p>
-            <label class="hit-area mt-4 flex cursor-pointer items-center gap-2 text-sm text-white/90">
+            <label class="hit-area-lg mt-4 flex cursor-pointer items-center gap-2 text-sm text-(--k-fg-2)">
                 <input
                     type="checkbox"
                     bind:checked={dontRemindAgain}

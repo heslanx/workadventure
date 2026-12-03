@@ -2,6 +2,8 @@ import { writable, get, derived } from "svelte/store";
 import { gameManager } from "../Phaser/Game/GameManager";
 import { ENABLE_TUTORIAL } from "../Enum/EnvironmentVariable";
 import { touchScreenManager } from "../Touch/TouchScreenManager";
+import type { TourStep } from "../Components/Onboarding/tourSteps";
+import { tourSteps } from "../Components/Onboarding/tourSteps";
 import { inBbbStore, inJitsiStore, inLivekitStore } from "./MediaStore";
 
 const TUTORIAL_DONE_KEY = "tutorialDone";
@@ -15,15 +17,11 @@ export const pressedKeysStore = writable<Set<string>>(new Set());
 /** True when any movement key is currently pressed - derived from pressedKeysStore */
 export const movementKeysPressedStore = derived(pressedKeysStore, ($keys) => $keys.size > 0);
 
-export type OnboardingStep =
-    | "welcome"
-    | "movement"
-    | "communication"
-    | "lockBubble"
-    | "screenSharing"
-    | "pictureInPicture"
-    | "complete"
-    | null;
+/**
+ * The steps of the tour are `TourStep` (Components/Onboarding/tourSteps.ts). The four call tools below are no step of
+ * it any more: they stay in the type because IsStreamingStore and ContextualMenuItems still compare against them.
+ */
+export type OnboardingStep = TourStep | "communication" | "lockBubble" | "screenSharing" | "pictureInPicture" | null;
 
 function createOnboardingStore() {
     const { subscribe, set } = writable<OnboardingStep | null>(null);
@@ -62,10 +60,7 @@ function createOnboardingStore() {
         const current = get({ subscribe });
         if (current === null) return;
 
-        const mobile = get(isMobileOnboarding);
-        const steps: OnboardingStep[] = mobile
-            ? (["welcome", "movement", "communication", "complete"] as OnboardingStep[])
-            : ["welcome", "movement", "communication", "lockBubble", "screenSharing", "pictureInPicture", "complete"];
+        const steps: OnboardingStep[] = tourSteps(get(isMobileOnboarding));
 
         const currentIndex = steps.indexOf(current);
 

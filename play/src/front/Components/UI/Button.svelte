@@ -83,13 +83,13 @@
                 return "text-contrast-900 [&_.btn-label]:text-contrast-900";
             }
             if (variant === "neutral") {
-                const hover = href ? "hover:bg-neutral-600" : "enabled:hover:bg-neutral-600";
-                return `text-contrast-900 [&_.btn-label]:text-contrast-900 ${hover}`;
+                const hover = href ? "hover:bg-(--k-hover)" : "enabled:hover:bg-(--k-hover)";
+                return `bg-(--k-elevated) text-(--k-fg) [&_.btn-label]:text-(--k-fg) ${hover}`;
             }
             return "";
         }
         if (variant === "secondary") return "text-secondary-300 [&_.btn-label]:text-secondary-300";
-        if (variant === "neutral") return "text-neutral-500 [&_.btn-label]:text-neutral-500";
+        if (variant === "neutral") return "text-(--k-fg-2) [&_.btn-label]:text-(--k-fg-2)";
         return "";
     });
 

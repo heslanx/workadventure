@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { onMount } from "svelte";
-    import { fly } from "../../Utils/reducedMotion";
+    import { onDestroy, onMount } from "svelte";
+    import { surface } from "../../Utils/surfaceTransition";
     import type { Notification } from "../../Stores/NotificationStore";
     import { notificationPlayingStore } from "../../Stores/NotificationStore";
     import microphoneOffImg from "../images/mic.svg";
@@ -28,45 +28,43 @@
 
     let { notification }: Props = $props();
 
+    let dismissTimeout: ReturnType<typeof setTimeout> | undefined;
+
     onMount(() => {
         // Clear notification after 5 seconds
-        setTimeout(() => {
+        dismissTimeout = setTimeout(() => {
             notificationPlayingStore.removeNotification(notification);
         }, 5000);
+    });
+
+    onDestroy(() => {
+        if (dismissTimeout !== undefined) {
+            clearTimeout(dismissTimeout);
+        }
     });
 </script>
 
 <div
-    class="notification-playing bg-contrast/80 p-1 backdrop-blur rounded-lg mr-3"
+    class="notification-playing k-chrome pointer-events-auto relative inline-flex items-center gap-2.5 rounded-lg p-2 ps-3 mr-3 text-(--k-fg)"
+    style="--k-enter-x: 16px; --k-enter-y: 0px;"
     role="status"
-    transition:fly={{ x: 210, duration: 500 }}
+    aria-live="polite"
+    transition:surface
 >
+    <span class="pointer-events-none absolute inset-y-0 start-0 w-[3px] rounded-s-lg bg-(--k-accent)" aria-hidden="true"
+    ></span>
     <img
         src={notification.icon ? (icons.get(notification.icon) ?? notification.icon) : waImg}
         alt=""
-        class="bg-white/10 rounded-md h-12"
+        class="h-10 w-10 shrink-0 rounded-(--k-radius-inner) bg-(--k-elevated) p-1.5 object-contain"
         draggable="false"
     />
-    <p>{notification.text}</p>
+    <p class="m-0 pe-1 text-sm leading-5 text-(--k-fg)">{notification.text}</p>
 </div>
 
 <style>
     .notification-playing {
         top: 40px;
-        transition: all 0.1s ease-out;
-        display: inline-flex;
-        align-items: center;
-        z-index: 750;
-
-        img {
-            padding: 5px;
-        }
-
-        p {
-            color: white;
-            margin-left: 10px;
-            margin-top: 14px;
-            margin-right: 10px;
-        }
+        z-index: var(--k-z-toast);
     }
 </style>

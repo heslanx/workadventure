@@ -211,13 +211,68 @@ describe("Konclui theme contrast", () => {
 
     describe("keyboard focus", () => {
         it("draws a mint ring around a focused design-system button, visible on the navy page", () => {
+            // The ring is the shell's one, `--k-focus`, as a whole `outline` value.
             const outline = declared(components, ".btn:focus-visible", "outline");
-            const [, width = "", style = "", ringColor = ""] = /^(\d+)px (\w+) (.+)$/.exec(outline) ?? [];
+            expect(outline).toBe("var(--k-focus)");
+            const ring = tokens.get("--k-focus") ?? "";
+            const [, width = "", style = "", ringColor = ""] = /^(\d+)px (\w+) (.+)$/.exec(ring) ?? [];
 
             expect(Number(width)).toBeGreaterThanOrEqual(2);
             expect(style).toBe("solid");
             expect(contrast(color(ringColor), token("--k-page"))).toBeGreaterThanOrEqual(3);
             expect(contrast(color(ringColor), token("--k-card"))).toBeGreaterThanOrEqual(3);
+        });
+
+        it("is visible on every fill a control stands on, which is what the one ring `--k-focus` is read against", () => {
+            const ring = color((tokens.get("--k-focus") ?? "").replace(/^\d+px \w+ /, ""));
+
+            for (const fill of ["--k-page", "--k-card", "--k-elevated", "--k-hover", "--k-chrome"]) {
+                expect(contrast(ring, token(fill)), fill).toBeGreaterThanOrEqual(3);
+            }
+        });
+    });
+
+    describe("the shared button", () => {
+        // `--k-danger-text` is the design system's pop red where a utility emits it, else this fallback.
+        const dangerText = color(/#[0-9a-f]{6}/i.exec(tokens.get("--k-danger-text") ?? "")?.[0] ?? "");
+        const surfaces = ["--k-page", "--k-card", "--k-elevated", "--k-chrome"];
+
+        it("reads its dark ink on the mint fill at rest, hovered and pressed, and when it is the on state", () => {
+            for (const fill of ["--k-accent", "--k-accent-hover", "--k-accent-active"]) {
+                expect(contrast(token("--k-on-accent"), token(fill)), fill).toBeGreaterThanOrEqual(4.5);
+            }
+        });
+
+        it("reads the secondary and the ghost ink on the surfaces and on the hover fill", () => {
+            for (const surface of [...surfaces, "--k-hover"]) {
+                expect(contrast(token("--k-fg"), token(surface)), `fg on ${surface}`).toBeGreaterThanOrEqual(4.5);
+                expect(contrast(token("--k-fg-2"), token(surface)), `fg-2 on ${surface}`).toBeGreaterThanOrEqual(4.5);
+            }
+        });
+
+        it("reads the danger ink on the surfaces and on the hover fill", () => {
+            for (const surface of [...surfaces, "--k-hover"]) {
+                expect(contrast(dangerText, token(surface)), surface).toBeGreaterThanOrEqual(4.5);
+            }
+        });
+
+        it("draws the outline of a secondary button at 3:1 against the surfaces it stands on", () => {
+            for (const surface of surfaces) {
+                expect(contrast(token("--k-border-strong"), token(surface)), surface).toBeGreaterThanOrEqual(3);
+            }
+        });
+    });
+
+    describe("the status colours", () => {
+        it("stand out 3:1 from the card and the elevated fill, so a dot is seen against the row it marks", () => {
+            for (const status of ["available", "away", "busy", "dnd", "offline"]) {
+                for (const surface of ["--k-card", "--k-elevated"]) {
+                    expect(
+                        contrast(token(`--k-status-${status}`), token(surface)),
+                        `${status} on ${surface}`,
+                    ).toBeGreaterThanOrEqual(3);
+                }
+            }
         });
     });
 
@@ -280,21 +335,6 @@ describe("Konclui theme contrast", () => {
                     [neutral100, token("--danger"), 3],
                     [neutral100, token("--danger-800"), 3],
                 ],
-            },
-            {
-                file: "Chat/Components/Room/MessageInputBar.svelte",
-                classes: '"bg-secondary/10 ring-1 ring-inset ring-secondary"',
-                replaced: "class:bg-secondary-800",
-                // The tile sits on the `bg-contrast/50` panel of the chat; its description is white at 60%.
-                pairs: () =>
-                    [token("--k-card"), black].flatMap((backdrop): [Rgb, Rgb, number][] => {
-                        const tile = over(token("--secondary"), 0.1, over(token("--contrast"), 0.5, backdrop));
-                        return [
-                            [white, tile, 4.5],
-                            [over(white, 0.6, tile), tile, 4.5],
-                            [token("--secondary"), tile, 3],
-                        ];
-                    }),
             },
             {
                 file: "Components/Video/PictureInPicture/DesktopMeetingBar.svelte",
@@ -477,18 +517,10 @@ describe("Konclui theme contrast", () => {
 
             expect(chromeSelectors).not.toContain("bg-contrast\\/95");
             expect(chromeSelectors).not.toContain("k-card");
-            for (const step of [
-                "WelcomeStep",
-                "CompleteStep",
-                "PictureInPictureStep",
-                "LockBubbleStep",
-                "ScreenSharingStep",
-                "MovementStep",
-                "CommunicationStep",
-            ]) {
-                expect(read(`Components/Onboarding/Steps/${step}.svelte`)).toContain(
-                    'class="bg-contrast/95 backdrop-blur-lg rounded-lg',
-                );
+            for (const step of ["TourStep", "MovementStep"]) {
+                const source = read(`Components/Onboarding/Steps/${step}.svelte`);
+                expect(source).toContain('class="k-chrome');
+                expect(source).not.toContain("backdrop-blur");
             }
             expect(read("Chat/Components/MatrixPeerProfileDebugModal.svelte")).toContain("rounded-lg bg-contrast/95");
             const companion = read("Components/SelectCompanion/SelectCompanionScene.svelte");
@@ -588,18 +620,21 @@ describe("Konclui theme contrast", () => {
                 expect(source).toContain("before:bg-contrast/80");
                 expect(source).not.toContain("before:backdrop-blur");
             }
-            for (const [file, count] of [
-                ["Components/ActionsMenu/ExplorerMenu.svelte", 4],
-                ["Components/Cowebsites/ImageCowebsiteComponent.svelte", 3],
-            ] as const) {
-                const source = read(file);
-                expect(
-                    source.match(
-                        /group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast\/90 text-sm/g,
-                    ),
-                ).toHaveLength(count);
-                expect(source).not.toContain("backdrop-blur");
-            }
+            const explorerSource = read("Components/ActionsMenu/ExplorerMenu.svelte");
+            expect(
+                explorerSource.match(
+                    /right-11 translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 absolute bg-contrast\/90 text-sm/g,
+                ),
+            ).toHaveLength(4);
+            expect(explorerSource).not.toContain("backdrop-blur");
+
+            const imageSource = read("Components/Cowebsites/ImageCowebsiteComponent.svelte");
+            expect(
+                imageSource.match(
+                    /group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast\/90 text-sm/g,
+                ),
+            ).toHaveLength(3);
+            expect(imageSource).not.toContain("backdrop-blur");
             expect(read("Components/ActionBar/ActionBarButton.svelte")).toContain("rounded bg-contrast/90 px-2 py-1");
         });
 

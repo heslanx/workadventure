@@ -54,7 +54,7 @@
     itemId="id"
     containerStyles="background-color:unset"
     inputStyles="box-shadow:none !important"
-    --border-focused="1px solid rgb(146 142 187)"
+    --border-focused="1px solid var(--k-accent)"
     --input-color="white"
     --placeholder-color="hsl(var(--contrast-300))"
     --item-color="black"

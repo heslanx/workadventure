@@ -1,5 +1,5 @@
 import type { NotificationWA } from "./Notification";
-import { defaultOptions, TIME_NOTIFYING_MILLISECOND } from "./Notification";
+import { browserNotificationsAvailable, defaultOptions, TIME_NOTIFYING_MILLISECOND } from "./Notification";
 
 export class BubbleNotification implements NotificationWA {
     private static canSendNotification = true;
@@ -20,8 +20,10 @@ export class BubbleNotification implements NotificationWA {
             wad.notifyMessage({ title: this.title, body: "" });
         } else if (wad?.desktop) {
             wad.notify(this.title);
-        } else {
+        } else if (browserNotificationsAvailable()) {
             new Notification(this.title, this.options);
+        } else {
+            return;
         }
         BubbleNotification.canSendNotification = false;
         setTimeout(() => (BubbleNotification.canSendNotification = true), TIME_NOTIFYING_MILLISECOND);

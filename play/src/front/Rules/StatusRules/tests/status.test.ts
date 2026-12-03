@@ -11,6 +11,8 @@ import type { StatusStrategyInterface } from "../StatusStrategyInterface";
 import { BusyStatusStrategy } from "../StatusStrategy/BusyStatusStrategy";
 import { popupStore } from "../../../Stores/PopupStore";
 import { localUserStore } from "../../../Connection/LocalUserStore";
+import { helpNotificationSettingsVisibleStore } from "../../../Stores/HelpSettingsStore";
+import { askToChangeStatus, closeChangeStatusConfirmationModal } from "../statusChangerFunctions";
 
 // The real strategies reach popups and MediaStore, whose module graph cycles back through
 // MediaManager -> ScreenSharingStore and dies on import. Stub the leaves so the factory
@@ -27,10 +29,15 @@ vi.mock("../statusChangerFunctions", () => ({
 vi.mock("../../../Stores/PopupStore", () => ({
     popupStore: { addPopup: vi.fn(), removePopup: vi.fn() },
 }));
+// The help that says how to unblock notifications builds on the camera help and the media stores.
+vi.mock("../../../Stores/HelpSettingsStore", () => ({
+    helpNotificationSettingsVisibleStore: { set: vi.fn() },
+}));
+const { stampPermissionRequest } = vi.hoisted(() => ({ stampPermissionRequest: vi.fn() }));
 vi.mock("../../../Connection/LocalUserStore", () => ({
     localUserStore: {
         getLastNotificationPermissionRequest: vi.fn(),
-        setLastNotificationPermissionRequest: vi.fn(),
+        setLastNotificationPermissionRequest: stampPermissionRequest,
     },
 }));
 
@@ -188,35 +195,107 @@ describe("Status Rules", () => {
     });
     // Busy asks to allow desktop notifications, to warn about who wants to talk. It used to ask
     // whenever localStorage had no trace of a previous question, even with notifications granted.
+    // The request itself belongs to the modal's button (a click of the member, as the browser requires): the strategy
+    // never makes it. Once the browser denied, it will not ask again, so no "allow" button is offered: the help that
+    // says how to unblock opens instead.
     describe("Busy asks to allow notifications", () => {
-        const asksForNotifications = (permission: NotificationPermission, lastRequest: string | null): boolean => {
-            vi.stubGlobal("Notification", { permission });
+        const requestPermission = vi.fn();
+
+        const busyIsPicked = (permission: NotificationPermission | "unsupported", lastRequest: string | null) => {
+            if (permission === "unsupported") {
+                vi.stubGlobal("Notification", undefined);
+                Reflect.deleteProperty(globalThis, "Notification");
+            } else {
+                vi.stubGlobal("Notification", { permission, requestPermission });
+            }
             vi.spyOn(localUserStore, "getLastNotificationPermissionRequest").mockReturnValue(lastRequest);
             vi.mocked(popupStore.addPopup).mockClear();
+            vi.mocked(helpNotificationSettingsVisibleStore.set).mockClear();
+            stampPermissionRequest.mockClear();
+            requestPermission.mockClear();
 
             new BusyStatusStrategy().applyBasicRules();
 
-            return vi.mocked(popupStore.addPopup).mock.calls.length > 0;
+            return {
+                modal: vi.mocked(popupStore.addPopup).mock.calls.length > 0,
+                help: vi.mocked(helpNotificationSettingsVisibleStore.set).mock.calls.some(([visible]) => visible),
+            };
         };
+        const threeWeeksAgo = () => new Date(Date.now() - 21 * 24 * 60 * 60 * 1000).toString();
 
         afterEach(() => {
             vi.unstubAllGlobals();
+            vi.restoreAllMocks();
         });
 
         it("should not ask when notifications are already granted", () => {
-            expect(asksForNotifications("granted", null)).toBe(false);
+            expect(busyIsPicked("granted", null)).toEqual({ modal: false, help: false });
         });
 
-        it("should ask while the browser has not decided", () => {
-            expect(asksForNotifications("default", new Date().toString())).toBe(true);
+        it("should ask while the browser has not decided, with the modal whose button makes the request", () => {
+            expect(busyIsPicked("default", new Date().toString())).toEqual({ modal: true, help: false });
+            expect(requestPermission).not.toHaveBeenCalled();
         });
 
-        it("should ask again only every two weeks once notifications are denied", () => {
-            const threeWeeksAgo = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000).toString();
+        it("should explain how to unblock, not offer an allow button, once notifications are denied", () => {
+            expect(busyIsPicked("denied", null)).toEqual({ modal: false, help: true });
+            expect(stampPermissionRequest).toHaveBeenCalledOnce();
+            expect(requestPermission).not.toHaveBeenCalled();
+        });
 
-            expect(asksForNotifications("denied", null)).toBe(true);
-            expect(asksForNotifications("denied", new Date().toString())).toBe(false);
-            expect(asksForNotifications("denied", threeWeeksAgo)).toBe(true);
+        it("should explain again only every two weeks once notifications are denied", () => {
+            expect(busyIsPicked("denied", new Date().toString())).toEqual({ modal: false, help: false });
+            expect(busyIsPicked("denied", threeWeeksAgo())).toEqual({ modal: false, help: true });
+        });
+
+        it("should ask nothing, and not throw, where the browser has no Notification API", () => {
+            expect(busyIsPicked("unsupported", null)).toEqual({ modal: false, help: false });
+            expect(stampPermissionRequest).not.toHaveBeenCalled();
+        });
+    });
+    // After a wait in a status the member picked, the product asks whether they want to go back online. The wait is
+    // the rule that triggered the question, and the question says which status it is about.
+    describe("the question after a wait in a requested status", () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+            vi.mocked(askToChangeStatus).mockClear();
+        });
+        afterEach(() => {
+            vi.clearAllTimers();
+        });
+
+        it.each([
+            [AvailabilityStatus.BUSY, 1],
+            [AvailabilityStatus.BACK_IN_A_MOMENT, 1],
+            [AvailabilityStatus.DO_NOT_DISTURB, 4],
+        ] as const)("asks about status %s after %s hours, and not a second before", (status, hours) => {
+            const strategy = StatusStrategyFactory.createStrategy(status);
+            strategy.applyTimedRules();
+
+            vi.advanceTimersByTime(hours * 60 * 60 * 1000 - 1);
+            expect(askToChangeStatus).not.toHaveBeenCalled();
+
+            vi.advanceTimersByTime(1);
+            expect(askToChangeStatus).toHaveBeenCalledExactlyOnceWith(status);
+        });
+
+        it("does not ask once the status has changed", () => {
+            const strategy = StatusStrategyFactory.createStrategy(AvailabilityStatus.BUSY);
+            strategy.applyTimedRules();
+
+            strategy.cleanTimedRules();
+            vi.advanceTimersByTime(2 * 60 * 60 * 1000);
+
+            expect(askToChangeStatus).not.toHaveBeenCalled();
+        });
+
+        it("takes down a question about the status that ended, so answering it cannot undo the new status", () => {
+            const changer = new StatusChanger(StatusStrategyFactory, new BusyStatusStrategy());
+            vi.mocked(closeChangeStatusConfirmationModal).mockClear();
+
+            changer.changeStatusTo(AvailabilityStatus.DO_NOT_DISTURB);
+
+            expect(closeChangeStatusConfirmationModal).toHaveBeenCalledOnce();
         });
     });
     describe("StatusStrategy", () => {

@@ -1,6 +1,12 @@
 <script lang="ts">
-    export let width: string | number = "1em";
-    export let height: string | number = "1em";
+    import type { SVGAttributes } from "svelte/elements";
+
+    interface Props extends SVGAttributes<SVGSVGElement> {
+        width?: string | number;
+        height?: string | number;
+    }
+
+    let { width = "1em", height = "1em", ...restProps }: Props = $props();
 </script>
 
 <svg
@@ -14,7 +20,7 @@
     {width}
     {height}
     aria-hidden="true"
-    {...$$restProps}
+    {...restProps}
 >
     <path stroke="none" d="M0 0h24v24H0z" fill="none" />
     <path d="M3 6h18" />

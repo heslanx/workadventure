@@ -1178,6 +1178,11 @@ function releaseCameraPan(): void {
  */
 export const e2eHooks = {
     waitForNextFrame,
+    getRenderedAvatarTextureIds(userId?: number): string[] {
+        const scene = gameManager.getCurrentGameScene();
+        const player = userId === undefined ? scene.CurrentPlayer : scene.MapPlayersByKey.get(userId);
+        return player ? [...player.sprites.keys()] : [];
+    },
     getWebRtcConnectionsCount(): number {
         return webRtcConnectionsCount;
     },

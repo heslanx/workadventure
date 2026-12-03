@@ -3,15 +3,23 @@ import { localUserStore } from "../../Connection/LocalUserStore";
 import { popupStore } from "../../Stores/PopupStore";
 import { idleStore } from "../../Stores/IdleStore";
 import BubbleConfirmationModal from "../../Components/ActionBar/AvailabilityStatus/Modals/BubbleConfirmationModal.svelte";
-import ChangeStatusConfirmationModal from "../../Components/ActionBar/AvailabilityStatus/Modals/ChangeStatusConfirmationModal.svelte";
 import type { RequestedStatus } from "./statusRules";
+import StatusReminderPopup from "./StatusReminderPopup.svelte";
 
-export const askToChangeStatus = () => {
-    popupStore.addPopup(ChangeStatusConfirmationModal, {}, "changeStatusConfirmationModal");
+const STATUS_REMINDER_POPUP_ID = "changeStatusConfirmationModal";
+
+/** Asks, after the wait of the status rule, whether the member wants to go back online, and says how long it has been. */
+export const askToChangeStatus = (status: RequestedStatus) => {
+    popupStore.addPopup(StatusReminderPopup, { status, reason: "stillThere" }, STATUS_REMINDER_POPUP_ID);
+};
+
+/** Tells, at entry, that the status saved from a visit before is back, and what it silences. */
+export const remindOfRestoredStatus = (status: RequestedStatus) => {
+    popupStore.addPopup(StatusReminderPopup, { status, reason: "restored" }, STATUS_REMINDER_POPUP_ID);
 };
 
 export const closeChangeStatusConfirmationModal = () => {
-    popupStore.removePopup("changeStatusConfirmationModal");
+    popupStore.removePopup(STATUS_REMINDER_POPUP_ID);
 };
 
 export const hideBubbleConfirmationModal = () => {

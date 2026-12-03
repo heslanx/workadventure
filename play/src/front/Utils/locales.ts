@@ -52,7 +52,7 @@ let initPromise: Promise<void> | undefined;
 
 export const localeDetector = async () => {
     if (!initPromise) {
-        initPromise = (async () => {
+        const attempt = (async () => {
             const exist = localUserStore.getLanguage();
             const fallbackLocale = getFallbackLocale();
             let detectedLocale: Locales = fallbackLocale;
@@ -67,13 +67,23 @@ export const localeDetector = async () => {
 
             await setCurrentLocale(detectedLocale);
         })();
+        initPromise = attempt;
+        // A failure is not kept: the next call starts again, so a retry can succeed once the network is back. Every
+        // caller that awaits `attempt` still gets the rejection and reports it; this branch only forgets the promise.
+        attempt.catch(() => {
+            if (initPromise === attempt) {
+                initPromise = undefined;
+            }
+        });
     }
     return initPromise;
 };
 
 export const setCurrentLocale = async (locale: Locales) => {
-    localUserStore.setLanguage(locale);
+    // The locale is saved once it has loaded. Saved first, a failed load left the choice stored while the page stayed
+    // in the old language (the language select showed the new one), and the next visit started from the broken choice.
     await loadLocaleAsync(locale);
+    localUserStore.setLanguage(locale);
     setLocale(locale);
     // Let's update the locale in the HTML lang tag
     document.documentElement.lang = locale;

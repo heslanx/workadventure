@@ -1,23 +1,17 @@
+/* Layout only. The material (`.k-chrome`), the radius and the motion are on the element in WarningToast.svelte. */
 .warning-toast {
-  @apply rounded px-2 py-1 z-20;
+  @apply z-20;
   position: absolute;
   top: 21%;
-  max-height: clamp(150px, 10vh, 15vh); /*replace @media for small screen*/
+  max-height: 60vh;
   width: fit-content;
-  max-width: 80%;
+  max-width: min(32rem, calc(100% - 1rem));
   margin-left: auto;
   margin-right: auto;
   left: 0;
   right: 0;
   display: grid;
-  text-align: center;
+  gap: 0.5rem;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
   pointer-events: auto;
-
-
-  /* TODO : delete after systemUI import */
-  border-color: rgb(77 75 103 / var(--border-opacity));
-  background-color: rgb(39 39 54 / 0.95); /* 0.8 let a bright map drop the red text below 3:1 */
-  --backdrop-blur: blur(4px);
-  -webkit-backdrop-filter: var(--backdrop-blur) var(--backdrop-brightness) var(--backdrop-contrast) var(--backdrop-grayscale) var(--backdrop-hue-rotate) var(--backdrop-invert) var(--backdrop-opacity) var(--backdrop-saturate) var(--backdrop-sepia);
-  backdrop-filter: var(--backdrop-blur) var(--backdrop-brightness) var(--backdrop-contrast) var(--backdrop-grayscale) var(--backdrop-hue-rotate) var(--backdrop-invert) var(--backdrop-opacity) var(--backdrop-saturate) var(--backdrop-sepia);
 }

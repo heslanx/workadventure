@@ -10,7 +10,10 @@ import { proximityMeetingStore } from "../Stores/MyMediaStore";
 import { chatVisibilityStore } from "../Stores/ChatStore";
 import { navChat } from "../Chat/Stores/ChatStore";
 import { desktopAwayStore } from "../Stores/DesktopStatusStore";
+import { startRestoredStatusNotice } from "../Rules/StatusRules/restoredStatusNotice";
 import type { NotificationWA } from "./Notification";
+import { browserNotificationsAvailable } from "./Notification";
+import { startTabTitleOnFirstLeave } from "./TabTitle";
 
 type SelectedRoomStore = {
     subscribe: (this: void, run: Subscriber<ChatConversation | undefined>) => Unsubscriber;
@@ -25,10 +28,34 @@ class NotificationManager {
         private selectedRoomStore: SelectedRoomStore,
     ) {
         this.createNotificationMessageChannel();
+        this.startReEngagement();
+    }
+
+    /**
+     * What brings a member back to the tab besides the system notifications: the unread count in the tab title, and
+     * the notice at entry of a status that silences them. The desktop app shows the unread count on its own badge.
+     */
+    private startReEngagement(): void {
+        if (typeof window === "undefined") {
+            return;
+        }
+        if (!window.WAD?.desktop) {
+            // The unread count is loaded when the tab first leaves the member's sight: its store reads the chat rooms,
+            // which import this module, so it cannot be imported while this module loads.
+            startTabTitleOnFirstLeave(
+                async () => (await import("./chatUnreadCount")).chatUnreadCountStore,
+                (error) => {
+                    Sentry.captureException(error);
+                    console.error("Could not start the unread count in the tab title", error);
+                },
+            );
+        }
+        startRestoredStatusNotice();
     }
 
     public hasNotification(): boolean {
         return (
+            browserNotificationsAvailable() &&
             Notification.permission === "granted" &&
             statusChanger.allowNotificationSound() &&
             // Desktop idle/away hush: robust even when the availability status machine can't be

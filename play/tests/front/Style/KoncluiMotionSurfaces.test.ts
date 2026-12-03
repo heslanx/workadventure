@@ -118,7 +118,7 @@ describe("the preferences dialog", () => {
         expect(scrim).not.toMatch(/transition:|\bin:|\bout:/);
         // The dimming is its own element, under the box, so that it can fade on its own while the scrim stays.
         expect(source).toMatch(
-            /\.k-prefs-dim \{[^}]*z-index: -1;[^}]*pointer-events: none;[^}]*background: rgb\(3 5 26 \/ 0\.62\);/,
+            /\.k-prefs-dim \{[^}]*z-index: -1;[^}]*pointer-events: none;[^}]*background: var\(--k-scrim\);/,
         );
         expect(source).not.toMatch(/\.k-prefs-scrim \{[^}]*background:/);
     });
@@ -162,7 +162,7 @@ describe("the chips above the dock, and the tools of the zoom column", () => {
         const button = read("Konclui/MapTools/components/MapToolButton.svelte");
         const tools = read("Konclui/MapTools/components/MapTools.svelte");
 
-        expect(button).toMatch(/<button\s[^>]*class="group k-control k-press"[^>]*\btransition:surface\b/);
+        expect(button).toMatch(/<button\s[^>]*class="k-control k-press"[^>]*\btransition:surface\b/);
         // Each tool is drawn in an {#if} around the component, so the component's root belongs to that block.
         expect(tools).toMatch(/\{#if \$walkStore\.walking\}\s*<MapToolButton/);
         expect(tools).toMatch(/\{#if \$deskToolStore !== "absent"\}\s*<MapToolButton/);
