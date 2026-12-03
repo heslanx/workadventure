@@ -8,12 +8,22 @@
         descriptionText?: string;
         img?: string | WorkAdventureComponent;
         style?: string;
+        active?: boolean;
         disabled?: boolean;
         onclick?: (event: MouseEvent) => void;
         testId?: string;
     }
 
-    let { headerText, descriptionText, img, style, disabled = false, onclick, testId }: Props = $props();
+    let {
+        headerText,
+        descriptionText,
+        img,
+        style,
+        active = false,
+        disabled = false,
+        onclick,
+        testId,
+    }: Props = $props();
 
     let isHovered = $state(false);
 
@@ -44,11 +54,15 @@
 <button
     onmouseenter={onMouseEnter}
     onmouseleave={onMouseLeave}
-    class="add-property-button tooltip p-3 flex justify-center items-center
-    border border-solid border-white/25 text-gray-500 rounded-lg relative flex-col m-[0.25rem_0.125rem]"
+    class={`add-property-button k-focus-ring tooltip min-h-11 min-w-11 p-3 flex justify-center items-center border border-solid rounded-lg relative flex-col m-[0.25rem_0.125rem] transition-colors ${
+        active
+            ? "bg-(--k-accent)/15 border-(--k-accent) text-(--k-accent)"
+            : "border-(--k-border) text-(--k-fg-muted) hover:bg-(--k-hover) hover:text-(--k-fg)"
+    }`}
     use:floatingUiRef
     data-testid={testId}
     aria-label={headerText}
+    aria-pressed={active}
     {style}
     onclick={(event) => {
         if (disabled) return;
@@ -61,14 +75,14 @@
             <img draggable="false" class="max-w-[75%] max-h-[75%]" src={img} alt="" />
         {:else if img !== undefined}
             {@const Image = img}
-            <Image class="text-white" font-size="20" aria-hidden="true" />
+            <Image class={active ? "text-(--k-accent)" : "text-(--k-fg)"} font-size="20" aria-hidden="true" />
         {/if}
     </div>
 </button>
 
 {#if isHovered}
     <div
-        class="tooltiptext z-[310] p-2 absolute text-xs bg-contrast backdrop-blur rounded-md text-white max-w-full"
+        class="tooltiptext z-[310] p-2 absolute text-xs k-chrome rounded-md text-(--k-fg) max-w-full"
         use:floatingUiContent
         transition:fade={{ duration: 200 }}
     >

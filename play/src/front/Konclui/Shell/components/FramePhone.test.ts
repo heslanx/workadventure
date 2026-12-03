@@ -8,9 +8,13 @@ import type { Room } from "../../../Connection/Room";
 // page is replaced: the game manager and the chat sidebar, the office menu and the two chips over the map.
 const managed = vi.hoisted((): { room: Room | undefined } => ({ room: undefined }));
 
-vi.mock("../../../Phaser/Game/GameManager", () => ({
-    gameManager: { getCurrentGameScene: () => ({ room: managed.room }) },
-}));
+vi.mock("../../../Phaser/Game/GameManager", async () => {
+    const { readable } = await import("svelte/store");
+    return {
+        // No chat connection: the rail's chat button reads the unread count from it, and counts nothing.
+        gameManager: { getCurrentGameScene: () => ({ room: managed.room }), chatConnectionStore: readable(undefined) },
+    };
+});
 vi.mock("../../../Phaser/Game/GameScene", () => ({}));
 vi.mock("../../../Chat/Connection/Matrix/getMatrixSecurity", () => ({ getMatrixSecurity: vi.fn() }));
 vi.mock("../../../Stores/PwaInstallStore", async () => {
@@ -57,7 +61,7 @@ import { chatVisibilityStore } from "../../../Stores/ChatStore";
 import { navChat } from "../../../Chat/Stores/ChatStore";
 import { peoplePanelStore } from "../../Presence/stores/peopleListStore";
 import type { PeoplePanelState } from "../../Presence/stores/peopleListStore";
-import { clearWalkNotice, installPresenceCommands } from "../../Presence/stores/presenceCommands";
+import { clearWalkNotice, installPresenceCommands, type WalkOutcome } from "../../Presence/stores/presenceCommands";
 import { closeSidePanel, togglePeople } from "../stores/sidePanelStore";
 import Frame from "./Frame.svelte";
 
@@ -109,7 +113,15 @@ const panelState = (elsewhere = false): PeoplePanelState => ({
 describe("the people sheet on a phone: Ir ate", () => {
     const target = document.createElement("div");
     let frame: ReturnType<typeof mount> | undefined;
-    let walkTo: ReturnType<typeof vi.fn<(target: { uuid: string; playUri: string }) => void>>;
+    type WalkTo = (target: { uuid: string; playUri: string }, report: (outcome: WalkOutcome) => void) => void;
+    let walkTo: ReturnType<typeof vi.fn<WalkTo>>;
+    /** What the scene reports of the walk the row asked for. */
+    const reportWalk = (outcome: WalkOutcome) => {
+        const report = walkTo.mock.calls.at(-1)?.[1];
+        if (report === undefined) throw new Error("no walk was asked for");
+        report(outcome);
+        flushSync();
+    };
 
     beforeEach(() => {
         currentRoomStore.set(undefined);
@@ -127,7 +139,7 @@ describe("the people sheet on a phone: Ir ate", () => {
         navChat.switchToChat();
         closeSidePanel();
         clearWalkNotice();
-        walkTo = vi.fn<(target: { uuid: string; playUri: string }) => void>();
+        walkTo = vi.fn<WalkTo>();
         installPresenceCommands({ walkTo });
         panelStore.set(panelState());
         Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
@@ -164,6 +176,14 @@ describe("the people sheet on a phone: Ir ate", () => {
         if (!button) throw new Error("no row");
         return button;
     };
+    const go = () => {
+        row().click();
+        flushSync();
+        const button = target.querySelector<HTMLButtonElement>('[data-person-action="go"]');
+        if (!button) throw new Error("no go action");
+        button.click();
+        flushSync();
+    };
     const sheetOpen = () => target.querySelector("[data-person-row]") !== null;
     const live = () => target.querySelector("[data-walk-notice-live]");
 
@@ -173,14 +193,39 @@ describe("the people sheet on a phone: Ir ate", () => {
         flushSync();
         expect(sheetOpen()).toBe(true);
 
-        row().click();
-        flushSync();
+        go();
 
         expect(walkTo).toHaveBeenCalledTimes(1);
+        // Asked for is not started: the sheet stays until the player walks.
+        expect(sheetOpen()).toBe(true);
+        expect(live()?.textContent).toBe('konclui.peopleList.finding{"name":"Ana"}');
+
+        reportWalk("started");
+
         expect(sheetOpen()).toBe(false);
         // The card is not in the page once it has left: there is no hidden card to come back from `display: none`.
         expect(target.querySelector("aside")).toBeNull();
     });
+
+    it.each([
+        ["notFound", "goNotFound"],
+        ["notStarted", "goNotStarted"],
+    ] as const)(
+        "keeps the sheet open when the walk does not happen (%s), with the reason on it and announced",
+        (outcome, key) => {
+            drawShell();
+            togglePeople();
+            flushSync();
+
+            go();
+            reportWalk(outcome);
+
+            expect(sheetOpen()).toBe(true);
+            const words = `konclui.peopleList.${key}{"name":"Ana"}`;
+            expect(target.querySelector("[data-walk-notice]")?.textContent).toBe(words);
+            expect(live()?.textContent).toBe(words);
+        },
+    );
 
     it("keeps announcing the walk after the sheet is gone, in a polite live region that was already on the page", () => {
         drawShell();
@@ -190,8 +235,8 @@ describe("the people sheet on a phone: Ir ate", () => {
         togglePeople();
         flushSync();
 
-        row().click();
-        flushSync();
+        go();
+        reportWalk("started");
 
         expect(sheetOpen()).toBe(false);
         expect(live()).toBe(region);
@@ -204,8 +249,8 @@ describe("the people sheet on a phone: Ir ate", () => {
         flushSync();
         row().focus();
 
-        row().click();
-        flushSync();
+        go();
+        reportWalk("started");
 
         expect(document.activeElement).toBe(pill());
     });
@@ -216,10 +261,11 @@ describe("the people sheet on a phone: Ir ate", () => {
         // A wide screen opens the people of the room on entering it.
         expect(sheetOpen()).toBe(true);
 
-        row().click();
-        flushSync();
+        go();
 
         expect(walkTo).toHaveBeenCalledTimes(1);
+        reportWalk("started");
+
         expect(sheetOpen()).toBe(true);
         expect(live()?.textContent).toBe('konclui.peopleList.going{"name":"Ana"}');
     });
@@ -230,8 +276,7 @@ describe("the people sheet on a phone: Ir ate", () => {
         togglePeople();
         flushSync();
 
-        row().click();
-        flushSync();
+        go();
 
         expect(walkTo).not.toHaveBeenCalled();
         expect(sheetOpen()).toBe(true);

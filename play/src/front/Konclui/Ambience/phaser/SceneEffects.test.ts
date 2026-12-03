@@ -317,6 +317,7 @@ class TestScene {
             },
             cameras: { main: camera as unknown as Phaser.Cameras.Scene2D.Camera },
             game: { canvas },
+            usernameDomContainer: document.body,
             MapPlayersByKey: this.players,
             get CurrentPlayer() {
                 return current.player;
@@ -766,18 +767,15 @@ describe("the effects of a scene, when they are destroyed", () => {
     it("show the name tags they hid in a locked room", () => {
         const label = document.createElement("div");
         label.className = "username-display";
-        // a tag at (70, 52) of the world, inside the locked meeting room (20, 20, 120 x 100) that its viewer is outside
-        vi.spyOn(label, "getBoundingClientRect").mockReturnValue({
-            left: 60,
-            width: 20,
-            bottom: 40,
-            top: 20,
-        } as DOMRect);
+        // a tag at (70, 40) -> check point (70, 52), inside the locked meeting room (20, 20, 120 x 100) that its viewer is outside
+        label.style.transform = "translate3d(70px, 40px, 0) translate(-50%, -100%)";
+        const rectSpy = vi.spyOn(label, "getBoundingClientRect");
         document.body.append(label);
         const { scene, effects } = build();
         scene.current.player = character(10, 10);
         scene.emit(PRE_RENDER);
         expect(label.style.visibility).toBe("hidden");
+        expect(rectSpy).not.toHaveBeenCalled();
 
         release(effects);
 
@@ -785,20 +783,15 @@ describe("the effects of a scene, when they are destroyed", () => {
     });
 
     it("give a name tag back when its owner leaves the locked room, and leave other tags as they were", () => {
-        const tag = (left: number): HTMLElement => {
+        const tag = (worldX: number): HTMLElement => {
             const label = document.createElement("div");
             label.className = "username-display";
-            vi.spyOn(label, "getBoundingClientRect").mockReturnValue({
-                left,
-                width: 20,
-                bottom: 40,
-                top: 20,
-            } as DOMRect);
+            label.style.transform = `translate3d(${worldX}px, 40px, 0) translate(-50%, -100%)`;
             document.body.append(label);
             return label;
         };
-        const inRoom = tag(60); // at (70, 52): inside the locked meeting room (20, 20, 120 x 100)
-        const outside = tag(260); // at (270, 52): in the hall
+        const inRoom = tag(70); // at (70, 52): inside the locked meeting room (20, 20, 120 x 100)
+        const outside = tag(270); // at (270, 52): in the hall
         const { scene, effects } = build();
         scene.current.player = character(10, 10);
         scene.emit(PRE_RENDER);
@@ -806,7 +799,7 @@ describe("the effects of a scene, when they are destroyed", () => {
 
         scene.current.player = character(11, 10);
         effects.onFrame(150);
-        inRoom.getBoundingClientRect = () => ({ left: 260, width: 20, bottom: 40, top: 20 }) as DOMRect; // walked out
+        inRoom.style.transform = "translate3d(270px, 40px, 0) translate(-50%, -100%)"; // walked out
         scene.emit(PRE_RENDER);
         expect([inRoom.style.visibility, outside.style.visibility]).toEqual(["", ""]);
 
@@ -1341,32 +1334,46 @@ describe("the night-lit preview and the normal map, as the camera pass is given 
 describe("the name tags of a locked room, while the effects run", () => {
     const FRAME = 16;
 
-    /** A name tag on the page at a world x (the room is 20..140, the hall 260 and on), its layout reads counted. */
-    function tag(worldX: number): { label: HTMLElement; reads: () => number; moveTo(worldX: number): void } {
+    /** A name tag on the page at a world x (the room is 20..140, the hall 260 and on), its transform & layout reads counted. */
+    function tag(worldX: number): {
+        label: HTMLElement;
+        reads: () => number;
+        layoutReads: () => number;
+        moveTo(worldX: number): void;
+    } {
         const label = document.createElement("div");
         label.className = "username-display";
-        let left = worldX - 10;
+        let x = worldX;
         let reads = 0;
+        let layoutReads = 0;
         label.getBoundingClientRect = () => {
-            reads += 1;
-            return { left, width: 20, bottom: 40, top: 20 } as DOMRect;
+            layoutReads += 1;
+            return { left: x - 10, width: 20, bottom: 40, top: 20 } as DOMRect;
         };
+        Object.defineProperty(label.style, "transform", {
+            configurable: true,
+            get() {
+                reads += 1;
+                return `translate3d(${x}px, 40px, 0) translate(-50%, -100%)`;
+            },
+        });
         document.body.append(label);
         return {
             label,
             reads: () => reads,
-            moveTo(x: number) {
-                left = x - 10;
+            layoutReads: () => layoutReads,
+            moveTo(nextX: number) {
+                x = nextX;
             },
         };
     }
 
     /** The effects of a scene whose player is outside the locked meeting room, which is in view (its frost is drawn). */
-    function outsideTheRoom(): { scene: TestScene; effects: SceneEffects; canvasReads: () => number } {
+    function outsideTheRoom(): { scene: TestScene; effects: SceneEffects; canvasLayoutReads: () => number } {
         const { scene, effects } = build({}, undefined);
         scene.current.player = character(10, 10);
         const canvas = vi.spyOn(scene.host.game.canvas, "getBoundingClientRect"); // the scene already spies it
-        return { scene, effects, canvasReads: () => canvas.mock.calls.length };
+        return { scene, effects, canvasLayoutReads: () => canvas.mock.calls.length };
     }
 
     /** One frame at a time: the game step, then the draw. */
@@ -1379,26 +1386,23 @@ describe("the name tags of a locked room, while the effects run", () => {
         return scene.host.cameras.main.worldView;
     }
 
-    // Seen failing with every frame measured (`forced` always true in `labelsDue`): "one read of the tag: expected 120 to
-    // be 1". With only the LABEL_MEASURE_MS wait removed, the moving-camera test fails; with the crowd's move ignored,
-    // the walker's; with the tag count ignored, the added-tag test. Not pinned: a second locked room swapping with the
-    // one in view (the test map has one).
-    it("measure the tags once for 120 frames while nothing moves, not on each frame", () => {
+    it("measure the tags once for 120 frames while nothing moves, not on each frame, with zero layout reads", () => {
         const inRoom = tag(70);
-        const { scene, effects, canvasReads } = outsideTheRoom();
+        const { scene, effects, canvasLayoutReads } = outsideTheRoom();
 
         for (let i = 0; i < 120; i++) step(scene, effects, i * FRAME);
 
         expect(inRoom.label.style.visibility).toBe("hidden");
         expect(inRoom.reads(), "one read of the tag").toBe(1);
-        expect(canvasReads(), "one read of the canvas").toBe(1);
+        expect(inRoom.layoutReads(), "zero tag layout reads").toBe(0);
+        expect(canvasLayoutReads(), "zero canvas layout reads").toBe(0);
     });
 
     it("measure the tags for a moving camera at most every LABEL_MEASURE_MS, and for as long as it moves", () => {
-        tag(70);
-        const { scene, effects, canvasReads } = outsideTheRoom();
+        const inRoom = tag(70);
+        const { scene, effects, canvasLayoutReads } = outsideTheRoom();
         step(scene, effects, 0);
-        const first = canvasReads();
+        const first = inRoom.reads();
 
         const frames = 100; // 1.6 s of a camera that moves a pixel a frame
         for (let i = 1; i <= frames; i++) {
@@ -1406,39 +1410,44 @@ describe("the name tags of a locked room, while the effects run", () => {
             step(scene, effects, i * FRAME);
         }
 
-        const passes = canvasReads() - first;
+        const passes = inRoom.reads() - first;
         expect(passes).toBeGreaterThan(1);
         expect(passes).toBeLessThanOrEqual(Math.ceil((frames * FRAME) / LABEL_MEASURE_MS) + 1);
+        expect(inRoom.layoutReads()).toBe(0);
+        expect(canvasLayoutReads()).toBe(0);
     });
 
     it("measure them at once when a locked room comes into view", () => {
         const inRoom = tag(70);
-        const { scene, effects, canvasReads } = outsideTheRoom();
+        const { scene, effects, canvasLayoutReads } = outsideTheRoom();
         view(scene).x = 400; // the room (20..140) is far off to the left of the camera's 300 px
         for (let i = 0; i < 10; i++) step(scene, effects, i * FRAME);
-        expect(canvasReads(), "no locked room in view: nothing read").toBe(0);
+        expect(inRoom.reads(), "no locked room in view: nothing read").toBe(0);
 
         view(scene).x = 0;
         step(scene, effects, 10 * FRAME);
 
-        expect(canvasReads()).toBe(1);
+        expect(inRoom.reads()).toBe(1);
+        expect(inRoom.layoutReads()).toBe(0);
+        expect(canvasLayoutReads()).toBe(0);
         expect(inRoom.label.style.visibility).toBe("hidden");
     });
 
     it("measure them at once when a tag is added, and when one is dropped", () => {
-        tag(70);
-        const { scene, effects, canvasReads } = outsideTheRoom();
+        const first = tag(70);
+        const { scene, effects } = outsideTheRoom();
         for (let i = 0; i < 10; i++) step(scene, effects, i * FRAME);
-        expect(canvasReads()).toBe(1);
+        expect(first.reads()).toBe(1);
 
         const added = tag(80);
         step(scene, effects, 10 * FRAME);
-        expect(canvasReads(), "a tag was added").toBe(2);
+        expect(first.reads(), "a tag was added").toBe(2);
+        expect(added.reads()).toBe(1);
         expect(added.label.style.visibility).toBe("hidden");
 
         added.label.remove();
         step(scene, effects, 11 * FRAME);
-        expect(canvasReads(), "a tag was dropped").toBe(3);
+        expect(first.reads(), "a tag was dropped").toBe(3);
     });
 
     it("hide the tag of someone who walks into the room within LABEL_MEASURE_MS, and no later", () => {
@@ -1461,16 +1470,15 @@ describe("the name tags of a locked room, while the effects run", () => {
 
         expect(hiddenAt).toBeDefined();
         expect((hiddenAt ?? Number.POSITIVE_INFINITY) - from).toBeLessThanOrEqual(LABEL_MEASURE_MS);
+        expect(walker.layoutReads()).toBe(0);
     });
 
-    // Seen failing with the old reset (only when no locked room is in view): the tag count came back as it was, with a
-    // still camera and crowd, and the tag stayed shown in the locked room (`expected "" to be "hidden"`).
     it("measure them at once when the tags come back to the same count with nothing else moved", () => {
         const first = tag(70);
-        const { scene, effects, canvasReads } = outsideTheRoom();
+        const { scene, effects } = outsideTheRoom();
         for (let i = 0; i < 10; i++) step(scene, effects, i * FRAME);
         expect(first.label.style.visibility).toBe("hidden");
-        expect(canvasReads()).toBe(1);
+        expect(first.reads()).toBe(1);
 
         first.label.remove(); // no tag on the page at all, the locked room still in view
         for (let i = 10; i < 20; i++) step(scene, effects, i * FRAME);
@@ -1478,7 +1486,7 @@ describe("the name tags of a locked room, while the effects run", () => {
         for (let i = 20; i < 22; i++) step(scene, effects, i * FRAME);
 
         expect(again.label.style.visibility, "hidden at once, not when something moves").toBe("hidden");
-        expect(canvasReads()).toBe(2);
+        expect(again.reads()).toBe(1);
     });
 
     it("read no tag when no locked room is in view, and none after the tags were given back", () => {
@@ -1494,6 +1502,7 @@ describe("the name tags of a locked room, while the effects run", () => {
 
         expect(inRoom.label.style.visibility).toBe("");
         expect(inRoom.reads()).toBe(readsAfterGiveBack);
+        expect(inRoom.layoutReads()).toBe(0);
     });
 });
 

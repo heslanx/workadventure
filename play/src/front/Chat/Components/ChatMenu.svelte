@@ -5,7 +5,9 @@
 </script>
 
 <script lang="ts">
-    import { tick, type Snippet } from "svelte";
+    import type { Snippet } from "svelte";
+    import MenuSurface from "../../Components/UI/MenuSurface.svelte";
+    import Tooltip from "../../Components/UI/Tooltip.svelte";
     import { IconDots } from "@wa-icons";
 
     interface Props {
@@ -23,27 +25,32 @@
     let { label, buttonClass, menuClass, iconSize = "16", dataTestId, onopen, children }: Props = $props();
 
     let open = $state(false);
+    let focusFirstItem = $state(false);
     let button: HTMLButtonElement | undefined = $state();
-    let menu: HTMLDivElement | undefined = $state();
+    let wrapper: HTMLDivElement | undefined = $state();
 
     function items(): HTMLElement[] {
-        return menu ? Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')) : [];
+        return wrapper
+            ? Array.from(
+                  wrapper.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled], [aria-disabled="true"])'),
+              )
+            : [];
     }
 
     const closeThisMenu = () => close(false);
 
-    async function openMenu(focusFirstItem: boolean) {
+    function openMenu(shouldFocusFirstItem: boolean) {
         if (closeOpenMenu !== closeThisMenu) closeOpenMenu?.();
         closeOpenMenu = closeThisMenu;
+        focusFirstItem = shouldFocusFirstItem;
         open = true;
         onopen?.();
-        await tick();
-        if (focusFirstItem) items()[0]?.focus();
     }
 
     function close(focusButton: boolean) {
         if (closeOpenMenu === closeThisMenu) closeOpenMenu = undefined;
         open = false;
+        focusFirstItem = false;
         if (focusButton) button?.focus();
     }
 
@@ -54,44 +61,24 @@
             close(false);
         } else {
             // A keyboard "click" (Enter, Space) has detail 0: move into the menu, like a native one.
-            openMenu(event.detail === 0).catch((error) => console.error(error));
+            openMenu(event.detail === 0);
         }
     }
 
     function onButtonKeyDown(event: KeyboardEvent) {
         if (event.key === "ArrowDown" && !open) {
             event.preventDefault();
-            openMenu(true).catch((error) => console.error(error));
+            openMenu(true);
         }
     }
 
-    // preventDefault on every handled key: the game ignores those, so arrows never walk the Woka.
+    // Tab cycles through the items instead of leaving: Escape is the way out, back to "…".
     function onMenuKeyDown(event: KeyboardEvent) {
+        if (event.key !== "Tab") return;
         const list = items();
+        if (list.length === 0) return;
         const index = list.indexOf(document.activeElement as HTMLElement);
-        switch (event.key) {
-            case "ArrowDown":
-                list[(index + 1) % list.length]?.focus();
-                break;
-            case "ArrowUp":
-                list[(index - 1 + list.length) % list.length]?.focus();
-                break;
-            case "Home":
-                list[0]?.focus();
-                break;
-            case "End":
-                list[list.length - 1]?.focus();
-                break;
-            case "Escape":
-                close(true);
-                break;
-            // Tab cycles through the items instead of leaving: Escape is the way out, back to "…".
-            case "Tab":
-                list[(index + (event.shiftKey ? -1 : 1) + list.length) % list.length]?.focus();
-                break;
-            default:
-                return;
-        }
+        list[(index + (event.shiftKey ? -1 : 1) + list.length) % list.length]?.focus();
         event.preventDefault();
         event.stopPropagation();
     }
@@ -100,7 +87,7 @@
         if (!open) return;
         const closeOnClickOutside = (event: MouseEvent) => {
             const target = event.target;
-            if (target instanceof Node && !button?.contains(target) && !menu?.contains(target)) {
+            if (target instanceof Node && !button?.contains(target) && !wrapper?.contains(target)) {
                 close(false);
             }
         };
@@ -113,32 +100,42 @@
     });
 </script>
 
-<button
-    type="button"
-    data-testid={dataTestId}
-    data-chat-menu-button
-    bind:this={button}
-    aria-label={label}
-    title={label}
-    aria-haspopup="menu"
-    aria-expanded={open}
-    onclick={toggle}
-    onkeydown={onButtonKeyDown}
-    class="{buttonClass} {open ? 'bg-white/10' : ''}"
->
-    <IconDots aria-hidden="true" font-size={iconSize} />
-</button>
-<!-- svelte-ignore a11y_interactive_supports_focus -->
-<div
-    bind:this={menu}
-    role="menu"
-    aria-label={label}
-    class="absolute {menuClass}"
-    class:hidden={!open}
-    onkeydown={onMenuKeyDown}
-    onclickcapture={(event) => {
-        if (event.target instanceof Element && event.target.closest('[role="menuitem"]')) close(false);
-    }}
->
-    {@render children()}
-</div>
+<Tooltip text={label}>
+    <button
+        type="button"
+        data-testid={dataTestId}
+        data-chat-menu-button
+        bind:this={button}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onclick={toggle}
+        onkeydown={onButtonKeyDown}
+        class="hit-area-lg k-focus-ring {buttonClass} {open ? 'bg-(--k-hover)' : ''}"
+    >
+        <IconDots aria-hidden="true" font-size={iconSize} />
+    </button>
+</Tooltip>
+{#if open}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+        bind:this={wrapper}
+        class="contents"
+        onkeydown={onMenuKeyDown}
+        onclickcapture={(event) => {
+            if (event.target instanceof Element && event.target.closest('[role="menuitem"]')) close(false);
+        }}
+    >
+        <MenuSurface
+            anchor={button}
+            placement="bottom-end"
+            offsetPx={6}
+            autoFocus={focusFirstItem}
+            ariaLabel={label}
+            onclose={() => close(false)}
+            class="min-w-44 {menuClass}"
+        >
+            {@render children()}
+        </MenuSurface>
+    </div>
+{/if}

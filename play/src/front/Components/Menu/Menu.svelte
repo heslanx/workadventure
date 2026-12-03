@@ -2,13 +2,16 @@
     import { get } from "svelte/store";
     import { onDestroy, onMount } from "svelte";
     import type { Unsubscriber } from "svelte/store";
-    import { fly } from "../../Utils/reducedMotion";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import type { WorkAdventureComponent } from "../../../types/component";
     import chevronImg from "../images/chevron.svg";
     import type { MenuItem } from "../../Stores/MenuStore";
     import {
         activeSubMenuStore,
         customMenuIframe,
+        handleOpenMenuEvent,
+        isPreferencesMenu,
         menuVisiblilityStore,
         SubMenusInterface,
         subMenusStore,
@@ -35,7 +38,7 @@
     // reassigned, never mutated, so there is nothing for the proxy to do anyway.
     let activeSubMenu: MenuItem = $state.raw($subMenusStore[$activeSubMenuStore]);
     let activeComponent: WorkAdventureComponent = $state(ProfileSubMenu);
-    let props: { url: string; allowApi: boolean; allow?: string; title?: string } = $state({
+    let componentProps: { url: string; allowApi: boolean; allow?: string; title?: string } = $state({
         url: "",
         allowApi: false,
         allow: undefined,
@@ -109,7 +112,7 @@
             const customMenu = customMenuIframe.get(menu.key);
             if (customMenu !== undefined) {
                 activeSubMenu = menu;
-                props = {
+                componentProps = {
                     url: customMenu.url,
                     allowApi: customMenu.allowApi,
                     allow: customMenu.allow,
@@ -130,8 +133,43 @@
 
     function onKeyDown(e: KeyboardEvent) {
         if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
             closeMenu();
         }
+    }
+
+    const uid = $props.id();
+    let tabElements: Partial<Record<string, HTMLButtonElement>> = $state({});
+
+    let visibleSubMenus = $derived($subMenusStore.filter((submenu) => get(submenu.visible)));
+
+    function activateMenu(submenu: MenuItem) {
+        if (submenu.type === "translated" && isPreferencesMenu(submenu.key)) {
+            handleOpenMenuEvent(submenu.key);
+        } else {
+            switchMenu(submenu);
+        }
+    }
+
+    function handleTabKeydown(event: KeyboardEvent, index: number) {
+        if (visibleSubMenus.length === 0) return;
+        let nextIndex: number | undefined;
+        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+            nextIndex = (index + 1) % visibleSubMenus.length;
+        } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+            nextIndex = (index - 1 + visibleSubMenus.length) % visibleSubMenus.length;
+        } else if (event.key === "Home") {
+            nextIndex = 0;
+        } else if (event.key === "End") {
+            nextIndex = visibleSubMenus.length - 1;
+        }
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        const target = visibleSubMenus[nextIndex];
+        if (!target) return;
+        activateMenu(target);
+        tabElements[`${target.key}_${target.type}`]?.focus();
     }
 
     let subMenuTranslations = $derived(
@@ -145,82 +183,87 @@
 
 <!-- TODO HUGO : REMOVE !important -->
 <div
+    role="dialog"
+    aria-modal="true"
+    aria-label={$LL.menu.title()}
+    tabindex="-1"
+    use:focusTrap
     class="h-3/4 top-0 flex-col gap-3 @md/main-layout:flex-row [@media(min-height:953px)]/main-layout:h-3/4 w-11/12 @2xl:max-w-screen-2xl close-window pointer-events-auto absolute flex right-0 left-0 bottom-0 z-[900] m-auto overflow-hidden font-main"
-    transition:fly={{ y: 1000, duration: 150 }}
-    onblur={closeMenu}
+    transition:surface
 >
     <div class="flex flex-row items-center gap-2">
         <div
-            class="menu-nav-sidebar rounded-lg @md/main-layout:w-[200px] overflow-hidden bg-contrast/95 backdrop-blur w-md relative h-full"
+            class="menu-nav-sidebar rounded-lg @md/main-layout:w-[200px] overflow-hidden k-chrome border border-solid border-(--k-border) w-md relative h-full"
         >
             <!--<h2 class="p-8 text-white/10 h-5 tracking-[1rem] mb-8">{$LL.menu.title()}</h2>-->
-            <nav
+            <div
+                role="tablist"
                 aria-label={$LL.menu.title()}
                 class="mt-0 mr-16 @md/main-layout:mr-0 flex flex-row @md/main-layout:flex-col w-full @md/main-layout:w-full items-stretch @md/main-layout:items-start overflow-auto h-full @md/main-layout:overflow-auto p-2.5 @md/main-layout:p-3 gap-1"
             >
-                {#each $subMenusStore as submenu, i (`${submenu.key}_${submenu.type}`)}
-                    {@const visibleStore = submenu.visible}
-                    {#if get(visibleStore)}
-                        <div class="flex flex-row items-center justify-center gap-1 w-full group/menu-item relative">
+                {#each visibleSubMenus as submenu, i (`${submenu.key}_${submenu.type}`)}
+                    {@const tabKey = `${submenu.key}_${submenu.type}`}
+                    {@const isSelected = activeSubMenu === submenu}
+                    {@const fullIndex = $subMenusStore.indexOf(submenu)}
+                    <div class="flex flex-row items-center justify-center gap-1 w-full group/menu-item relative">
+                        <div
+                            class="w-full @md/main-layout:h-full h-1 @md/main-layout:w-1 @md/main-layout:top-0 px-1 @md/main-layout:px-0 @md/main-layout:py-1 flex items-center justify-center absolute -bottom-2 @md/main-layout:-left-2"
+                        >
                             <div
-                                class=" w-full @md/main-layout:h-full h-1 @md/main-layout:w-1 @md/main-layout:top-0 px-1 @md/main-layout:px-0 @md/main-layout:py-1 flex items-center justify-center absolute -bottom-2 @md/main-layout:-left-2"
-                            >
-                                <div
-                                    class="h-1 @md/main-layout:w-1 bg-secondary rounded-full group-hover/menu-item:h-full transition-all duration-300 z-10 {activeSubMenu ===
-                                    submenu
-                                        ? 'w-full @md/main-layout:h-full'
-                                        : 'w-0 @md/main-layout:h-0'} "
-                                ></div>
-                            </div>
-
-                            <!-- svelte-ignore a11y_click_events_have_key_events -->
-                            <!-- svelte-ignore a11y_no_static_element_interactions -->
-                            <div
-                                class="menu-item-container group flex items-center @md/main-layout:justify-start justify-center h-full py-3.5 px-2 relative transition-all w-auto @md/main-layout:w-full @md/main-layout:hover:pl-4 hover:opacity-100 cursor-pointer rounded-md @md/main-layout:rounded-lg overflow-hidden {activeSubMenu ===
-                                submenu
-                                    ? 'active opacity-100 bg-contrast/50 text-white'
-                                    : 'opacity-60 hover:bg-white/10'}"
-                                onclick={(event) => {
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    switchMenu(submenu);
-                                }}
-                                transition:fly={{ delay: i * 75, x: 200, duration: 150 }}
-                            >
-                                <button
-                                    type="button"
-                                    aria-current={activeSubMenu === submenu ? "true" : undefined}
-                                    class="menu-item m-0 relative z-10 bold block @md/main-layout:flex text-nowrap text-white"
-                                >
-                                    {subMenuTranslations[i]}
-                                </button>
-                                <img
-                                    src={chevronImg}
-                                    class="hidden @md/main-layout:block absolute transition-all right-4 group-hover:right-6 top-0 bottom-0 m-auto w-4 z-10 {activeSubMenu ===
-                                    submenu
-                                        ? 'opacity-100 group-hover:right-4'
-                                        : 'opacity-30'}"
-                                    alt=""
-                                    draggable="false"
-                                />
-                            </div>
+                                class="h-full w-full bg-secondary rounded-full transition-opacity duration-200 motion-reduce:transition-none z-10 {isSelected
+                                    ? 'opacity-100'
+                                    : 'opacity-0 group-hover/menu-item:opacity-60'}"
+                            ></div>
                         </div>
-                    {/if}
+
+                        <button
+                            bind:this={tabElements[tabKey]}
+                            id="{uid}-tab-{tabKey}"
+                            type="button"
+                            role="tab"
+                            aria-selected={isSelected}
+                            aria-controls="{uid}-submenu"
+                            tabindex={isSelected ? 0 : -1}
+                            class="menu-item-container k-focus-ring group flex items-center @md/main-layout:justify-start justify-center h-full min-h-11 py-3 px-2 relative transition-colors motion-reduce:transition-none w-auto @md/main-layout:w-full hover:opacity-100 cursor-pointer rounded-md @md/main-layout:rounded-lg overflow-hidden {isSelected
+                                ? 'active opacity-100 bg-(--k-elevated) text-(--k-fg)'
+                                : 'text-(--k-fg-2) hover:bg-(--k-hover)'}"
+                            onclick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                activateMenu(submenu);
+                            }}
+                            onkeydown={(event) => handleTabKeydown(event, i)}
+                        >
+                            <span class="menu-item m-0 relative z-10 bold block @md/main-layout:flex text-nowrap">
+                                {subMenuTranslations[fullIndex]}
+                            </span>
+                            <img
+                                src={chevronImg}
+                                class="hidden @md/main-layout:block absolute right-4 transition-[opacity,transform] motion-reduce:transition-none top-0 bottom-0 m-auto w-4 z-10 {isSelected
+                                    ? 'opacity-100'
+                                    : 'opacity-40 group-hover:-translate-x-2'}"
+                                alt=""
+                                draggable="false"
+                            />
+                        </button>
+                    </div>
                 {/each}
-            </nav>
+            </div>
         </div>
         <div class="p-2 rounded-lg k-chrome flex items-center justify-center w-fit @md/main-layout:hidden">
             <ButtonClose onclick={closeMenu} dataTestId="closeMenuBtn" />
         </div>
     </div>
     <div
-        class="menu-submenu-container w-full rounded-lg overflow-y relative h-full bg-contrast/95 backdrop-blur overflow-hidden"
+        class="menu-submenu-container w-full rounded-lg relative h-full k-chrome border border-solid border-(--k-border) overflow-hidden"
     >
         <div
-            class="h-full mt-0 text-white rounded-none @md/main-layout:rounded-tl-lg overflow-y-scroll @md/main-layout:overflow-none"
-            id="submenu"
+            role="tabpanel"
+            id="{uid}-submenu"
+            aria-labelledby="{uid}-tab-{activeSubMenu ? `${activeSubMenu.key}_${activeSubMenu.type}` : ''}"
+            class="h-full mt-0 text-(--k-fg) rounded-none @md/main-layout:rounded-tl-lg k-scroll-y overscroll-contain"
         >
-            <SvelteComponent {...props} />
+            <SvelteComponent {...componentProps} />
         </div>
     </div>
     <div class="right-menu-side-bar w-fit h-full @md/main-layout:flex flex-col items-start justify-start hidden">
@@ -231,7 +274,7 @@
 </div>
 
 <style>
-    .menu-nav-sidebar nav::-webkit-scrollbar {
+    .menu-nav-sidebar [role="tablist"]::-webkit-scrollbar {
         display: none;
     }
 </style>

@@ -7,14 +7,19 @@
     } from "../../Stores/ScreenSharingStore";
     import { LL } from "../../../i18n/i18n-svelte";
     import { focusTrap } from "../../Utils/focusTrap";
+    import Spinner from "../Icons/Spinner.svelte";
     import { getDesktopCapturerSourceKind, type DesktopCapturerSourceKind } from "./DesktopCapturerSourcePickerPolicy";
+    import { IconAlertTriangle, IconDeviceDesktop, IconX } from "@wa-icons";
 
     let desktopCapturerSources: DesktopCapturerSource[] = $state([]);
-    let interval: ReturnType<typeof setInterval>;
+    let interval: ReturnType<typeof setInterval> | undefined;
+    let destroyed = false;
     let selectedKind: DesktopCapturerSourceKind = $state("screen");
     let loading = $state(true);
     let errorMessage: string | undefined = $state(undefined);
     let identifying = $state(false);
+    let screenTabButton: HTMLButtonElement | undefined = $state();
+    let windowTabButton: HTMLButtonElement | undefined = $state();
 
     // Older desktop shells don't expose identifyScreens; feature-detect so the affordance only
     // shows where it works.
@@ -37,6 +42,7 @@
                 },
                 types: ["screen", "window"],
             });
+            if (destroyed) return;
             // Don't clobber a non-empty list with an empty one: Electron's desktopCapturer
             // occasionally returns [] transiently on macOS under load (or when the main process
             // is busy with a concurrent renegotiation). Retain the last known sources; the next
@@ -45,21 +51,30 @@
                 desktopCapturerSources = fresh;
             }
         } catch (error) {
-            errorMessage = error instanceof Error ? error.message : $LL.desktop.sourcePicker.loadError();
+            if (!destroyed) {
+                errorMessage = error instanceof Error ? error.message : $LL.desktop.sourcePicker.loadError();
+            }
         } finally {
-            loading = false;
+            if (!destroyed) {
+                loading = false;
+            }
         }
     }
 
     onMount(async () => {
         await getDesktopCapturerSources();
+        if (destroyed) return;
         interval = setInterval(() => {
             getDesktopCapturerSources().catch((e) => console.error("Error while getting desktop capturer sources", e));
         }, 1000);
     });
 
     onDestroy(() => {
-        clearInterval(interval);
+        destroyed = true;
+        if (interval !== undefined) {
+            clearInterval(interval);
+            interval = undefined;
+        }
         // If the picker is torn down while the identify overlays are still up (navigate away / world
         // change), dismiss them — they're always-on-top over every display with no other app-side exit.
         // Harmless after a completed pick: the module already settled, so cancel is a no-op.
@@ -97,14 +112,18 @@
         identifying = true;
         try {
             const source = await window.WAD.identifyScreens();
-            if (source) {
+            if (!destroyed && source) {
                 desktopCapturerSourcePromiseResolve(source);
                 close();
             }
         } catch (error) {
-            errorMessage = error instanceof Error ? error.message : $LL.desktop.sourcePicker.identifyError();
+            if (!destroyed) {
+                errorMessage = error instanceof Error ? error.message : $LL.desktop.sourcePicker.identifyError();
+            }
         } finally {
-            identifying = false;
+            if (!destroyed) {
+                identifying = false;
+            }
         }
     }
 
@@ -114,6 +133,32 @@
 
     function selectKind(kind: DesktopCapturerSourceKind) {
         selectedKind = kind;
+    }
+
+    function retryLoadSources() {
+        loading = true;
+        getDesktopCapturerSources().catch((e) => console.error("Error while retrying desktop capturer sources", e));
+    }
+
+    function onTabKeydown(event: KeyboardEvent) {
+        let nextKind: DesktopCapturerSourceKind | undefined;
+        switch (event.key) {
+            case "ArrowLeft":
+            case "ArrowRight":
+                nextKind = selectedKind === "screen" ? "window" : "screen";
+                break;
+            case "Home":
+                nextKind = "screen";
+                break;
+            case "End":
+                nextKind = "window";
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
+        selectedKind = nextKind;
+        (nextKind === "screen" ? screenTabButton : windowTabButton)?.focus();
     }
 
     function stopPropagation(event: Event) {
@@ -132,7 +177,7 @@
 
 <div class="source-picker-backdrop" role="presentation" onclick={cancel}>
     <div
-        class="source-picker"
+        class="source-picker k-chrome"
         role="dialog"
         aria-modal="true"
         aria-labelledby="desktop-source-picker-title"
@@ -146,39 +191,72 @@
                 <h2 id="desktop-source-picker-title">{$LL.desktop.sourcePicker.title()}</h2>
                 <p>{$LL.desktop.sourcePicker.subtitle()}</p>
             </div>
-            <button type="button" class="close-button" aria-label={$LL.desktop.sourcePicker.close()} onclick={cancel}
-                >×</button
+            <button
+                type="button"
+                class="close-button hit-area-lg"
+                aria-label={$LL.desktop.sourcePicker.close()}
+                title={$LL.desktop.sourcePicker.close()}
+                onclick={cancel}
             >
+                <IconX font-size="18" aria-hidden="true" />
+            </button>
         </header>
 
         <div class="source-picker-tabs" role="tablist" aria-label={$LL.desktop.sourcePicker.sourceType()}>
             <button
+                bind:this={screenTabButton}
+                id="source-picker-tab-screen"
                 type="button"
                 role="tab"
                 aria-selected={selectedKind === "screen"}
+                aria-controls="source-picker-panel"
+                tabindex={selectedKind === "screen" ? 0 : -1}
                 class:active={selectedKind === "screen"}
                 onclick={() => selectKind("screen")}
+                onkeydown={onTabKeydown}
             >
                 {$LL.desktop.sourcePicker.screens()}
             </button>
             <button
+                bind:this={windowTabButton}
+                id="source-picker-tab-window"
                 type="button"
                 role="tab"
                 aria-selected={selectedKind === "window"}
+                aria-controls="source-picker-panel"
+                tabindex={selectedKind === "window" ? 0 : -1}
                 class:active={selectedKind === "window"}
                 onclick={() => selectKind("window")}
+                onkeydown={onTabKeydown}
             >
                 {$LL.desktop.sourcePicker.windows()}
             </button>
         </div>
 
-        <div class="source-picker-body">
+        <div
+            id="source-picker-panel"
+            class="source-picker-body k-scroll-y"
+            role="tabpanel"
+            aria-labelledby="source-picker-tab-{selectedKind}"
+        >
             {#if loading}
-                <div class="source-picker-state">{$LL.desktop.sourcePicker.loading()}</div>
+                <div class="source-picker-state" role="status" aria-live="polite">
+                    <Spinner size="lg" />
+                    <span>{$LL.desktop.sourcePicker.loading()}</span>
+                </div>
             {:else if errorMessage}
-                <div class="source-picker-state error">{errorMessage}</div>
+                <div class="source-picker-state error" role="alert">
+                    <IconAlertTriangle font-size="24" aria-hidden="true" />
+                    <span>{errorMessage}</span>
+                    <button type="button" class="secondary-button" onclick={retryLoadSources}>
+                        {$LL.woka.retry()}
+                    </button>
+                </div>
             {:else if visibleSources.length === 0}
-                <div class="source-picker-state">{$LL.desktop.sourcePicker.empty()}</div>
+                <div class="source-picker-state" role="status">
+                    <IconDeviceDesktop font-size="28" aria-hidden="true" />
+                    <span>{$LL.desktop.sourcePicker.empty()}</span>
+                </div>
             {:else}
                 <div class="source-grid">
                     {#each visibleSources as source (source.id)}
@@ -200,6 +278,7 @@
                     class="secondary-button identify-button"
                     onclick={identifyScreensByClick}
                     disabled={identifying}
+                    aria-busy={identifying || undefined}
                 >
                     {identifying ? $LL.desktop.sourcePicker.identifying() : $LL.desktop.sourcePicker.identify()}
                 </button>
@@ -215,27 +294,26 @@
     .source-picker-backdrop {
         position: absolute;
         inset: 0;
-        z-index: 900;
+        z-index: var(--k-z-dialog);
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 24px;
+        padding: 16px;
         pointer-events: auto;
-        background: rgb(0 0 0 / 56%);
-        backdrop-filter: blur(4px);
+        background: var(--k-scrim);
     }
 
     .source-picker {
         display: flex;
         flex-direction: column;
         width: min(1040px, 100%);
-        max-height: min(760px, calc(100vh - 48px));
+        max-height: min(760px, calc(100vh - 32px));
         overflow: hidden;
-        color: #f8fafc;
-        background: #111827;
-        border: 1px solid rgb(255 255 255 / 14%);
-        border-radius: 8px;
-        box-shadow: var(--shadow-darkLg);
+        color: var(--k-fg);
+        background: var(--k-chrome);
+        border: 1px solid var(--k-chrome-border);
+        border-radius: var(--k-radius-surface);
+        box-shadow: var(--k-chrome-shadow);
     }
 
     .source-picker-header {
@@ -244,20 +322,22 @@
         justify-content: space-between;
         gap: 16px;
         padding: 20px 24px 14px;
-        border-bottom: 1px solid rgb(255 255 255 / 10%);
+        border-bottom: 1px solid var(--k-border-subtle);
 
         h2 {
             margin: 0 0 6px;
-            font-family: "Roboto", sans-serif;
-            font-size: 1.375rem;
+            font-family: var(--font-main, Urbanist, system-ui, sans-serif);
+            font-size: var(--k-text-title);
             font-weight: 700;
+            line-height: var(--k-leading-title);
             letter-spacing: 0;
         }
 
         p {
             margin: 0;
-            color: #cbd5e1;
-            font-size: 0.875rem;
+            color: var(--k-fg-2);
+            font-size: var(--k-text-body);
+            line-height: var(--k-leading-body);
         }
     }
 
@@ -265,64 +345,83 @@
     .secondary-button,
     .source-picker-tabs button,
     .source-tile {
-        border: 0;
         font: inherit;
         cursor: pointer;
     }
 
-    .close-button {
-        width: 36px;
-        height: 36px;
-        flex: none;
-        color: #e2e8f0;
-        background: rgb(255 255 255 / 10%);
-        border-radius: 6px;
-        font-size: 1.5rem;
-        line-height: 1;
+    .close-button:focus-visible,
+    .secondary-button:focus-visible,
+    .source-picker-tabs button:focus-visible,
+    .source-tile:focus-visible {
+        outline: var(--k-focus);
+        outline-offset: var(--k-focus-offset);
     }
 
-    .close-button:hover,
-    .secondary-button:hover,
-    .source-picker-tabs button:hover {
-        background: rgb(255 255 255 / 16%);
+    .close-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: var(--k-size-control-sm);
+        height: var(--k-size-control-sm);
+        flex: none;
+        color: var(--k-fg-2);
+        background: var(--k-elevated);
+        border: 1px solid var(--k-border-subtle);
+        border-radius: var(--k-radius-control);
+        transition:
+            background-color var(--k-dur-fast) var(--k-ease-out-expo),
+            color var(--k-dur-fast) var(--k-ease-out-expo);
     }
 
     .source-picker-tabs {
         display: flex;
+        flex-wrap: wrap;
         gap: 8px;
         padding: 14px 24px 0;
     }
 
     .source-picker-tabs button {
         min-width: 112px;
-        padding: 10px 14px;
-        color: #cbd5e1;
-        background: rgb(255 255 255 / 8%);
-        border-radius: 6px;
+        min-height: var(--k-hit-min);
+        padding: 8px 16px;
+        color: var(--k-fg-2);
+        background: var(--k-well);
+        border: 1px solid var(--k-border-subtle);
+        border-radius: var(--k-radius-control);
+        font-size: var(--k-text-body);
         font-weight: 600;
+        transition:
+            background-color var(--k-dur-fast) var(--k-ease-out-expo),
+            color var(--k-dur-fast) var(--k-ease-out-expo),
+            border-color var(--k-dur-fast) var(--k-ease-out-expo);
     }
 
     .source-picker-tabs button.active {
-        color: white;
-        background: #4353ff;
+        color: var(--k-on-accent);
+        background: var(--k-accent);
+        border-color: var(--k-accent);
     }
 
     .source-picker-body {
         min-height: 280px;
-        overflow: auto;
         padding: 18px 24px 24px;
+        overscroll-behavior: contain;
     }
 
     .source-picker-state {
-        display: grid;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
         min-height: 260px;
-        place-items: center;
-        color: #cbd5e1;
-        font-size: 0.9375rem;
+        text-align: center;
+        color: var(--k-fg-2);
+        font-size: var(--k-text-body);
     }
 
     .source-picker-state.error {
-        color: #fecaca;
+        color: var(--k-danger-text);
     }
 
     .source-grid {
@@ -337,17 +436,19 @@
         flex-direction: column;
         gap: 10px;
         padding: 10px;
-        color: #f8fafc;
+        color: var(--k-fg);
         text-align: left;
-        background: rgb(255 255 255 / 7%);
-        border: 1px solid rgb(255 255 255 / 10%);
-        border-radius: 8px;
+        background: var(--k-elevated);
+        border: 1px solid var(--k-border-subtle);
+        border-radius: var(--k-radius-menu);
+        transition:
+            background-color var(--k-dur-fast) var(--k-ease-out-expo),
+            border-color var(--k-dur-fast) var(--k-ease-out-expo);
     }
 
-    .source-tile:hover,
     .source-tile:focus-visible {
-        background: rgb(67 83 255 / 22%);
-        border-color: rgb(129 140 248 / 80%);
+        background: var(--k-hover);
+        border-color: var(--k-accent);
     }
 
     .source-thumbnail {
@@ -356,8 +457,8 @@
         aspect-ratio: 16 / 9;
         overflow: hidden;
         place-items: center;
-        background: #020617;
-        border-radius: 6px;
+        background: var(--k-page);
+        border-radius: var(--k-radius-inner);
     }
 
     .source-thumbnail img {
@@ -369,41 +470,80 @@
     .source-name {
         min-width: 0;
         overflow: hidden;
-        color: #e2e8f0;
+        color: var(--k-fg);
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 0.875rem;
+        font-size: var(--k-text-body);
         font-weight: 600;
     }
 
     .source-picker-footer {
         display: flex;
+        flex-wrap: wrap;
         gap: 12px;
         align-items: center;
         justify-content: space-between;
         padding: 14px 24px 20px;
-        border-top: 1px solid rgb(255 255 255 / 10%);
+        border-top: 1px solid var(--k-border-subtle);
     }
 
     .secondary-button {
-        padding: 10px 14px;
-        color: #e2e8f0;
-        background: rgb(255 255 255 / 10%);
-        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--k-hit-min);
+        padding: 8px 16px;
+        color: var(--k-fg);
+        background: var(--k-elevated);
+        border: 1px solid var(--k-border-strong);
+        border-radius: var(--k-radius-control);
+        font-size: var(--k-text-body);
         font-weight: 600;
+        transition:
+            background-color var(--k-dur-fast) var(--k-ease-out-expo),
+            border-color var(--k-dur-fast) var(--k-ease-out-expo);
     }
 
     .identify-button {
-        color: white;
-        background: #4353ff;
-    }
-
-    .identify-button:hover:not(:disabled) {
-        background: #3646e6;
+        color: var(--k-on-accent);
+        background: var(--k-accent);
+        border-color: transparent;
     }
 
     .identify-button:disabled {
-        cursor: default;
-        opacity: 0.7;
+        cursor: not-allowed;
+        opacity: var(--k-disabled-opacity);
+    }
+
+    @media (hover: hover) {
+        .close-button:hover,
+        .secondary-button:hover,
+        .source-picker-tabs button:hover:not(.active) {
+            background: var(--k-hover);
+            color: var(--k-fg);
+        }
+
+        .source-picker-tabs button.active:hover {
+            background: var(--k-accent-hover);
+            color: var(--k-on-accent);
+        }
+
+        .source-tile:hover {
+            background: var(--k-hover);
+            border-color: var(--k-accent);
+        }
+
+        .identify-button:hover:not(:disabled) {
+            background: var(--k-accent-hover);
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .close-button,
+        .secondary-button,
+        .source-picker-tabs button,
+        .source-tile {
+            transition: none;
+        }
     }
 </style>

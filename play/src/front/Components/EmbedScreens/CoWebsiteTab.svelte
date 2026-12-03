@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onDestroy } from "svelte";
     import CopyIcon from "../Icons/CopyIcon.svelte";
     import ExternalLinkIcon from "../Icons/ExternalLinkIcon.svelte";
     import XIcon from "../Icons/XIcon.svelte";
@@ -11,17 +12,35 @@
     import { LL } from "../../../i18n/i18n-svelte";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
     import { scriptUtils } from "../../Api/ScriptUtils";
+    import { copyToClipboard } from "../../Utils/copyToClipboard";
+    import { IconCheck } from "@wa-icons";
 
     interface Props {
         coWebsite: CoWebsite;
         isLoading?: boolean;
         active?: boolean;
+        tabElement?: HTMLButtonElement;
         onclick?: () => void;
+        onkeydown?: (event: KeyboardEvent) => void;
         onclose?: () => void;
         oncopy?: () => void;
     }
 
-    let { coWebsite, isLoading = false, active = false, onclick, onclose, oncopy }: Props = $props();
+    let {
+        coWebsite,
+        isLoading = false,
+        active = false,
+        tabElement = $bindable(),
+        onclick,
+        onkeydown,
+        onclose,
+        oncopy,
+    }: Props = $props();
+
+    let copied = $state(false);
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+    onDestroy(() => clearTimeout(copyTimer));
 
     function closeTab() {
         onclose?.();
@@ -42,21 +61,27 @@
         return scriptUtils.getWebsiteUrl(coWebsite.getUrl().toString());
     }
 
-    function copyUrl() {
-        const url = baseUrl();
+    function scheduleCopiedReset() {
+        copyTimer = setTimeout(() => {
+            copied = false;
+        }, 2000);
+    }
 
-        // "Copied" only once the browser accepted it; a refused clipboard gets its own message.
-        navigator.clipboard
-            .writeText(url)
-            .then(() => {
-                analyticsClient.trackAdminEvent("cowebsite.link_copied");
-                oncopy?.();
-                popupStore.addPopup(PopUpCopyUrl, {}, "popupCopyUrl");
-            })
-            .catch((error: unknown) => {
-                console.error("Could not copy the co-website URL", error);
-                toastStore.addToast(TextToast, { message: $LL.notification.copyFailed(), theme: "error" });
-            });
+    async function copyUrl() {
+        const url = baseUrl();
+        clearTimeout(copyTimer);
+        const result = await copyToClipboard(url);
+        if (result.ok) {
+            copied = true;
+            scheduleCopiedReset();
+            analyticsClient.trackAdminEvent("cowebsite.link_copied");
+            oncopy?.();
+            popupStore.addPopup(PopUpCopyUrl, {}, "popupCopyUrl");
+        } else {
+            copied = false;
+            console.error("Could not copy the co-website URL");
+            toastStore.addToast(TextToast, { message: $LL.notification.copyFailed(), theme: "error" });
+        }
     }
 
     function openInNewTab() {
@@ -70,16 +95,19 @@
 
 <!-- The tab is the select button only: the copy, open and close actions are its siblings, not nested in it. -->
 <div
-    class="text h-full flex items-center px-2 rounded transition-all hover:stroke-white {active
+    class="text h-full flex items-center px-2 rounded transition-colors motion-reduce:transition-none hover:stroke-white {active
         ? 'text-contrast bg-white hover:bg-white/90 tab justify-between' // translate-y-2 rounded-b-none for animation but not working inside dropdown
         : 'text-white bg-white/10 hover:bg-white/20 tab'}"
 >
     <button
+        bind:this={tabElement}
         type="button"
         role="tab"
         aria-selected={active}
-        class="flex items-center grow min-w-0 h-full text-start cursor-pointer"
+        tabindex={active ? 0 : -1}
+        class="k-focus-ring flex items-center grow min-w-0 h-full text-start cursor-pointer"
         onclick={select}
+        {onkeydown}
     >
         {#if !isLoading}
             <img draggable="false" src={coWebsite.getIcon()} alt="" class="h-6 w-6 bg-black rounded-lg align-middle" />
@@ -109,7 +137,7 @@
                 {/if}
             </div>
             {#if !coWebsite.getHideUrl()}
-                <div class="text-xxs opacity-70 text-ellipsis max-w-[150px] whitespace-nowrap overflow-hidden">
+                <div class="text-xxs opacity-85 text-ellipsis max-w-[150px] whitespace-nowrap overflow-hidden">
                     {#if !isLoading}
                         {coWebsite.getUrl()}
                     {:else}
@@ -128,30 +156,37 @@
         {#if !coWebsite.getHideUrl()}
             <button
                 type="button"
-                aria-label={$LL.menu.invite.copy()}
-                class="group {active
+                aria-label={copied ? $LL.konclui.copyAction.copied() : $LL.menu.invite.copy()}
+                class="hit-area-lg k-focus-ring k-press group {active
                     ? 'hover:bg-contrast/10'
-                    : 'hover:bg-white/10'} transition-all aspect-ratio h-8 w-8 rounded flex items-center justify-center"
+                    : 'hover:bg-white/10'} transition-colors motion-reduce:transition-none aspect-ratio h-8 w-8 rounded flex items-center justify-center"
                 onclick={(event) => {
                     event.stopPropagation();
-                    copyUrl();
+                    copyUrl().catch((error) => console.error(error));
                 }}
             >
-                <CopyIcon
-                    height="h-6"
-                    width="w-6"
-                    strokeColor={active ? "stroke-contrast" : "stroke-white"}
-                    hover={active ? "" : ""}
-                />
+                {#if copied}
+                    <IconCheck class="size-5 k-icon-pop {active ? 'text-contrast' : 'text-white'}" aria-hidden="true" />
+                {:else}
+                    <CopyIcon
+                        height="h-6"
+                        width="w-6"
+                        strokeColor={active ? "stroke-contrast" : "stroke-white"}
+                        hover={active ? "" : ""}
+                    />
+                {/if}
             </button>
+            <span class="sr-only" role="status" aria-live="polite">
+                {copied ? $LL.konclui.copyAction.copied() : ""}
+            </span>
         {/if}
         {#if !coWebsite.getHideUrl()}
             <button
                 type="button"
                 aria-label={$LL.chat.imagePreview.openInNewTab()}
-                class="group {active
+                class="hit-area-lg k-focus-ring k-press group {active
                     ? 'hover:bg-contrast/10'
-                    : 'hover:bg-white/10'} transition-all aspect-ratio h-8 w-8 rounded flex items-center justify-center"
+                    : 'hover:bg-white/10'} transition-colors motion-reduce:transition-none aspect-ratio h-8 w-8 rounded flex items-center justify-center"
                 onclick={(event) => {
                     event.stopPropagation();
                     openInNewTab();
@@ -169,9 +204,9 @@
             <button
                 type="button"
                 aria-label={$LL.cowebsite.close()}
-                class="group {active
+                class="hit-area-lg k-focus-ring k-press group {active
                     ? 'hover:bg-contrast/10'
-                    : 'hover:bg-white/10'} transition-all aspect-ratio h-8 w-8 rounded flex items-center justify-center"
+                    : 'hover:bg-white/10'} transition-colors motion-reduce:transition-none aspect-ratio h-8 w-8 rounded flex items-center justify-center"
                 onclick={(event) => {
                     event.stopPropagation();
                     closeTab();

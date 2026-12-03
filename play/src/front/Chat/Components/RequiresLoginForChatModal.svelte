@@ -30,11 +30,11 @@
     {/snippet}
 
     {#snippet action()}
-        <Button class="border border-solid border-white/10 hover:bg-white/10 flex-1" onclick={() => modals.close()}
-            >{$LL.chat.createFolder.buttons.cancel()}</Button
-        >
-        <Button class="disabled:text-gray-400 disabled:bg-gray-500 bg-secondary flex-1" onclick={goToLoginPage}
-            >{$LL.menu.profile.login()}
+        <Button variant="neutral" appearance="border" class="flex-1" onclick={() => modals.close()}>
+            {$LL.chat.createFolder.buttons.cancel()}
+        </Button>
+        <Button variant="primary" class="flex-1" onclick={goToLoginPage}>
+            {$LL.menu.profile.login()}
         </Button>
     {/snippet}
 </Popup>

@@ -5,6 +5,7 @@
     import Input from "../../Components/Input/Input.svelte";
     import LL from "../../../i18n/i18n-svelte";
     import { chatInputFocusStore } from "../../Stores/ChatStore";
+    import { IconLoader } from "@wa-icons";
     import { modals } from "@wa-modals";
 
     interface Props {
@@ -41,6 +42,10 @@
     }
 </script>
 
+{#snippet iconSpinner()}
+    <IconLoader aria-hidden="true" class="animate-spin" font-size={16} />
+{/snippet}
+
 <Popup {isOpen}>
     {#snippet title()}
         <h1 class="m-0 text-xl">{heading}</h1>
@@ -74,7 +79,9 @@
             variant={danger ? "danger" : "secondary"}
             class="flex-1"
             dataTestId="confirmDialogConfirm"
+            icon={busy ? iconSpinner : undefined}
             disabled={busy}
+            aria-busy={busy}
             onclick={() => {
                 confirm().catch((error) => console.error(error));
             }}

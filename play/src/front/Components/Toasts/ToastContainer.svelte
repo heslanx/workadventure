@@ -1,10 +1,10 @@
 <script lang="ts">
     import type { Snippet } from "svelte";
     import { onDestroy, onMount } from "svelte";
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import { toastStore } from "../../Stores/ToastStoreSingleton";
     import { LL } from "../../../i18n/i18n-svelte";
-    import { IconX } from "@wa-icons";
+    import { IconCheck, IconCircleX, IconInfoCircle, IconX } from "@wa-icons";
 
     interface Props {
         extraClasses: string;
@@ -13,7 +13,21 @@
         theme: "success" | "error" | "secondary";
         /** Replaces the default close action (removing the toast) for toasts whose dismissal has side effects. */
         onClose?: () => void;
+        /** What happened, in one short line. The body (`children`) goes under it. */
+        title?: string;
+        /** One more sentence: the impact or what to do now. */
+        description?: string;
+        /** The icon of the kind (a check, a cross, an info mark). A toast that draws its own icon turns it off. */
+        showIcon?: boolean;
+        /**
+         * The toast stays until someone closes it, whatever `duration` says. For a failure that nobody else reports:
+         * a toast alone is not enough evidence, so it must not leave by itself.
+         */
+        persistent?: boolean;
         children?: Snippet;
+        /** The test id of the close button, for a toast whose close is also the way to ignore it. */
+        closeTestId?: string;
+        /** At most one action (Undo, Retry): it is the one thing the member can do about what the toast says. */
         buttons?: Snippet;
     }
 
@@ -23,16 +37,41 @@
         toastUuid = undefined,
         theme = "success",
         onClose = undefined,
+        title = undefined,
+        description = undefined,
+        showIcon = true,
+        persistent = false,
+        closeTestId = "toast-close-button",
         children,
         buttons,
     }: Props = $props();
 
     // An error must stay long enough to be read: short durations set by callers are raised to this floor.
     const ERROR_MIN_DURATION_MS = 10000;
+    // A toast with an action is reached by keyboard through the whole page, so it waits much longer than a notice.
+    const ACTION_MIN_DURATION_MS = 30000;
+    // Once the pointer or the focus leaves, the toast waits at least this long before it goes: never a vanishing act.
+    const RESUME_FLOOR_MS = 2000;
 
-    let effectiveDuration = $derived(
-        duration !== undefined && theme === "error" ? Math.max(duration, ERROR_MIN_DURATION_MS) : duration,
-    );
+    // The colours of each kind, written out in full so that Tailwind's scanner finds them. The kind is also the icon's
+    // shape and the edge, so the colour is never the only carrier.
+    const KINDS = {
+        error: { edge: "bg-(--k-danger)", icon: "text-(--k-danger-text)" },
+        success: { edge: "bg-(--k-success)", icon: "text-(--k-success-text)" },
+        secondary: { edge: "bg-(--k-accent)", icon: "text-(--k-accent)" },
+    } as const;
+    let kind = $derived(KINDS[theme]);
+
+    let hasAction = $derived(buttons !== undefined);
+    // A failure with an action is never timed out; a timed one is raised to the floors above.
+    let sticky = $derived(persistent || (theme === "error" && hasAction));
+    let effectiveDuration = $derived.by(() => {
+        if (sticky || duration === undefined) return undefined;
+        let value = duration;
+        if (theme === "error") value = Math.max(value, ERROR_MIN_DURATION_MS);
+        if (hasAction) value = Math.max(value, ACTION_MIN_DURATION_MS);
+        return value;
+    });
     let canClose = $derived(onClose !== undefined || (toastUuid !== undefined && toastUuid !== ""));
 
     let toastElement: HTMLDivElement | undefined = $state(undefined);
@@ -75,6 +114,7 @@
         if (shouldPause) {
             pauseTimer();
         } else if (timeout === undefined) {
+            remainingMs = Math.max(remainingMs, RESUME_FLOOR_MS);
             startTimer(toastUuid);
         }
     }
@@ -131,60 +171,89 @@
     });
 </script>
 
-<div class="toast-container flex flex-row flex-nowrap items-stretch gap-1" bind:this={toastElement}>
-    <div
-        class="w-2 rounded-lg my-3"
-        class:bg-danger={theme === "error"}
-        class:bg-success={theme === "success"}
-        class:bg-secondary={theme === "secondary"}
-    ></div>
-    <div
-        class="bg-contrast/95 flex flex-col backdrop-blur-md text-white min-w-60 min-h-12 rounded-lg overflow-hidden transition-all responsive z-20 {extraClasses}"
-        transition:fly={{ x: 900, duration: 500 }}
-    >
-        <!-- Progress bar -->
-        {#if effectiveDuration !== undefined}
-            <div class="progress-bar-container" class:success={theme === "success"} class:error={theme === "error"}>
-                <div
-                    class="progress-bar"
-                    class:success={theme === "success"}
-                    class:error={theme === "error"}
-                    class:secondary={theme === "secondary"}
-                    style="animation-duration: {effectiveDuration}ms; animation-play-state: {isTimerPaused
-                        ? 'paused'
-                        : 'running'};"
-                ></div>
-            </div>
-        {/if}
+<!-- The shell's material (`.k-chrome`: flat, opaque, rimmed, no blur) and the shell's motion (`transition:surface`, from
+     the end edge). The kind is told by the icon's shape and by the 3 px edge, never by colour alone. -->
+<div
+    class="toast-container k-chrome relative flex flex-col rounded-lg text-white min-w-60 min-h-12 max-w-full pointer-events-auto z-20 {extraClasses}"
+    style="--k-enter-x: 16px; --k-enter-y: 0px;"
+    data-toast-theme={theme}
+    bind:this={toastElement}
+    transition:surface
+>
+    <span
+        class="toast-edge pointer-events-none absolute inset-y-0 start-0 w-[3px] rounded-s-lg {kind.edge}"
+        aria-hidden="true"
+    ></span>
+    {#if effectiveDuration !== undefined}
+        <!-- Time left. Hidden under reduced motion, where it would sit full from the start. -->
+        <div class="progress-bar-container" aria-hidden="true">
+            <div
+                class="progress-bar"
+                class:success={theme === "success"}
+                class:error={theme === "error"}
+                class:secondary={theme === "secondary"}
+                style="animation-duration: {effectiveDuration}ms; animation-play-state: {isTimerPaused
+                    ? 'paused'
+                    : 'running'};"
+            ></div>
+        </div>
+    {/if}
 
-        <div class="flex items-center gap-2 p-4 pointer-events-auto justify-center grow">
-            <!-- Only the message is the live region: the close button must not be read as part of it. -->
-            <div class="text-center leading-6 responsive-message grow" role={theme === "error" ? "alert" : "status"}>
+    <div class="flex items-start gap-3 p-3 ps-4">
+        {#if showIcon}
+            <span
+                class="toast-icon mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center {kind.icon}"
+                aria-hidden="true"
+            >
+                {#if theme === "error"}
+                    <IconCircleX font-size="1.25rem" />
+                {:else if theme === "success"}
+                    <IconCheck font-size="1.25rem" />
+                {:else}
+                    <IconInfoCircle font-size="1.25rem" />
+                {/if}
+            </span>
+        {/if}
+        <div class="min-w-0 grow">
+            <!-- Only the message is the live region: the close button and the action must not be read as part of it.
+                 Polite for information and success, assertive for an error. -->
+            <div
+                class="toast-message text-start text-sm leading-5 break-words"
+                role={theme === "error" ? "alert" : "status"}
+                aria-atomic="true"
+            >
+                {#if title}
+                    <p class="m-0 font-semibold">{title}</p>
+                {/if}
+                {#if description}
+                    <p class="m-0 text-(--k-fg-2)">{description}</p>
+                {/if}
                 {@render children?.()}
             </div>
-            {#if canClose}
-                <button
-                    type="button"
-                    class="hit-area-lg m-0 -my-2 -me-2 p-0 h-8 w-8 shrink-0 self-start flex items-center justify-center rounded bg-transparent text-white/80 hover:bg-white/10 hover:text-white cursor-pointer"
-                    aria-label={$LL.notification.closeToast()}
-                    title={$LL.notification.closeToast()}
-                    data-testid="toast-close-button"
-                    onclick={(event) => {
-                        event.stopPropagation();
-                        closeToast();
-                    }}
+            {#if buttons}
+                <!-- Design-system secondary hover (4.0:1) and danger label (3.1:1) fail 4.5: darker hover, dark label.
+                     Buttons keep their look and take a 44 px target on a touch screen. -->
+                <div
+                    class="toast-actions mt-3 flex flex-wrap items-center gap-2 [&_.btn]:pointer-coarse:min-h-11 [&_.btn-secondary:hover:enabled]:bg-secondary-800 [&_.btn-danger]:text-contrast-900 [&_.btn-danger_.btn-label]:text-contrast-900"
                 >
-                    <IconX font-size="1.125rem" aria-hidden="true" />
-                </button>
+                    {@render buttons()}
+                </div>
             {/if}
         </div>
-        {#if buttons}
-            <!-- Design-system secondary hover (4.0:1) and danger label (3.1:1) fail 4.5: darker hover, dark label. -->
-            <div
-                class="buttons-wrapper flex items-center justify-center p-2 space-x-2 bg-contrast/60 pointer-events-auto [&_.btn-secondary:hover:enabled]:bg-secondary-800 [&_.btn-danger]:text-contrast-900 [&_.btn-danger_.btn-label]:text-contrast-900"
+        {#if canClose}
+            <button
+                type="button"
+                class="hit-area-lg m-0 -me-1 p-0 h-8 w-8 shrink-0 flex items-center justify-center rounded bg-transparent text-white/80 hover:bg-white/10 hover:text-white cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                aria-label={$LL.notification.closeToast()}
+                title={$LL.notification.closeToast()}
+                data-testid={closeTestId}
+                onclick={(event) => {
+                    event.stopPropagation();
+                    closeToast();
+                }}
             >
-                {@render buttons()}
-            </div>
+                <IconX font-size="1.125rem" aria-hidden="true" />
+            </button>
         {/if}
     </div>
 </div>
@@ -193,18 +262,12 @@
     .progress-bar-container {
         position: absolute;
         top: 0;
-        left: 0;
-        width: 100%;
+        inset-inline: 0;
         height: 3px;
         overflow: hidden;
-    }
-
-    .progress-bar-container.success {
-        background: rgba(34, 197, 94, 0.1);
-    }
-
-    .progress-bar-container.error {
-        background: rgba(239, 68, 68, 0.1);
+        border-start-start-radius: var(--radius-lg);
+        border-start-end-radius: var(--radius-lg);
+        pointer-events: none;
     }
 
     .progress-bar {
@@ -217,17 +280,15 @@
     }
 
     .progress-bar.success {
-        background: linear-gradient(90deg, #22c55e 0%, #16a34a 100%);
+        background: var(--k-success);
     }
 
     .progress-bar.error {
-        background: linear-gradient(90deg, #ef4444 0%, #dc2626 100%);
-        transition: width 0.05s linear;
+        background: var(--k-danger);
     }
 
     .progress-bar.secondary {
-        background: hsl(var(--secondary));
-        transition: width 0.05s linear;
+        background: var(--k-accent);
     }
 
     @keyframes progress-fill {

@@ -145,18 +145,206 @@ describe("the shortcut recorder", () => {
         expect(document.activeElement).toBe(changeButton("follow"));
     });
 
-    it("moves the focus to the first Change button when the reset-all row goes", () => {
-        record("openChat", { key: "k", code: "KeyK", ctrlKey: true });
-        const resetAll = [...target.querySelectorAll<HTMLButtonElement>(".k-pref-row")].find((element) =>
-            element.textContent?.includes(`${T}.resetAll`),
-        );
-        resetAll?.focus();
+    describe("a reset, which throws the user's keys away", () => {
+        const custom = { code: "KeyK", label: "K", mod: true, alt: false, shift: false };
+        /** The item of the reset of all, whatever its title says now (a Use it here and a reset change it). */
+        const tail = () => {
+            const item = target.querySelector<HTMLElement>(".k-pref-item:has([role=status])");
+            if (!item) throw new Error("no reset item");
+            return item;
+        };
+        const status = () => tail().querySelector('[role="status"]')?.textContent;
+        const resetAll = () => tail().querySelector<HTMLButtonElement>(`[aria-label="${T}.resetAll"]`);
+        const undo = () =>
+            [...tail().querySelectorAll("button")].find((element) => element.textContent === `${T}.undo`);
 
-        resetAll?.click();
-        flushSync();
+        /** Presses a button the test looked up: `querySelector` gives null and `find` gives undefined when it is gone. */
+        function press(element: HTMLButtonElement | null | undefined): void {
+            if (!element) throw new Error("no button to press");
+            element.focus();
+            element.click();
+            flushSync();
+        }
 
-        expect(get(shortcutsStore).openChat?.code).toBe("KeyC");
-        expect(target.querySelector(".k-pref-row")).toBeNull();
-        expect(document.activeElement).toBe(changeButton("walkMyDesk"));
+        it("offers the reset of all as a button that says what it does, not as a row that opens something", () => {
+            expect(target.querySelector(".k-pref-item:has([role=status])")).toBeNull();
+
+            record("openChat", { key: "k", code: "KeyK", ctrlKey: true });
+
+            expect(target.querySelector(".k-pref-row")).toBeNull();
+            expect(resetAll()?.textContent).toBe(`${T}.reset`);
+            expect(resetAll()?.classList.contains("danger")).toBe(true);
+            expect(status()).toContain(`${T}.resetAllHint`);
+            expect(undo()).toBeUndefined();
+        });
+
+        it("resets all, says so, and puts the focus on Undo, which took the button's place", () => {
+            record("openChat", { key: "k", code: "KeyK", ctrlKey: true });
+            record("follow", { key: "j", code: "KeyJ" });
+
+            press(resetAll());
+
+            expect(get(shortcutOverridesStore)).toEqual({});
+            expect(tail().querySelector(`[aria-label="${T}.resetAll"]`)).toBeNull();
+            expect(tail().querySelector('[role="status"]')?.textContent).toContain(`${T}.resetAllDone`);
+            expect(tail().querySelector('[role="status"]')?.textContent).toContain(`${T}.undoHint`);
+            expect(undo()?.tabIndex).toBe(0);
+            expect(document.activeElement).toBe(undo());
+        });
+
+        it("undoes the reset of all: every binding is back, and the focus is on the reset again", () => {
+            record("follow", { key: "c", code: "KeyC" });
+            press(button("follow", "replace"));
+            const before = get(shortcutOverridesStore);
+            expect(before).toEqual({ openChat: null, follow: { ...custom, code: "KeyC", label: "C", mod: false } });
+            press(resetAll());
+
+            press(undo());
+
+            expect(get(shortcutOverridesStore)).toEqual(before);
+            expect(undo()).toBeUndefined();
+            expect(status()).toContain(`${T}.undone`);
+            expect(document.activeElement).toBe(resetAll());
+        });
+
+        it("undoes the reset of one shortcut, from the row it was pressed on", () => {
+            record("follow", { key: "k", code: "KeyK", ctrlKey: true });
+            press(button("follow", "reset"));
+            expect(get(shortcutsStore).follow?.code).toBe("KeyF");
+            expect(tail().querySelector('[role="status"]')?.textContent).toContain(`${T}.resetDone`);
+
+            press(undo());
+
+            expect(get(shortcutOverridesStore)).toEqual({ follow: custom });
+            expect(undo()).toBeUndefined();
+            expect(document.activeElement).toBe(changeButton("follow"));
+        });
+
+        describe("Use it here, which leaves another action without a shortcut", () => {
+            const chat = { code: "KeyC", label: "C", mod: false, alt: false, shift: false };
+
+            /** Records C for Follow, which Open the chat has, and presses Use it here. */
+            function takeTheKeysOfOpenChat(): void {
+                record("follow", { key: "c", code: "KeyC" });
+                press(button("follow", "replace"));
+            }
+
+            it("says which action lost its shortcut and offers Undo", () => {
+                takeTheKeysOfOpenChat();
+
+                expect(get(shortcutOverridesStore)).toEqual({ openChat: null, follow: chat });
+                expect(tail().querySelector('[role="status"]')?.textContent).toContain(`${T}.replaceDone`);
+                expect(tail().querySelector('[role="status"]')?.textContent).toContain(`${T}.undoHint`);
+                expect(undo()).toBeDefined();
+            });
+
+            it("gives the keys back with Undo: both actions have what they had, and the focus is on the row", () => {
+                takeTheKeysOfOpenChat();
+
+                press(undo());
+
+                expect(get(shortcutOverridesStore)).toEqual({});
+                expect(get(shortcutsStore).openChat?.code).toBe("KeyC");
+                expect(get(shortcutsStore).follow?.code).toBe("KeyF");
+                expect(undo()).toBeUndefined();
+                expect(document.activeElement).toBe(changeButton("follow"));
+            });
+
+            it("still says the keys are back when Undo lands on the defaults, where there is nothing left to reset", () => {
+                takeTheKeysOfOpenChat();
+
+                press(undo());
+
+                expect(status()?.trim()).toBe(`${T}.undone`);
+                expect(resetAll()).toBeNull();
+                expect(undo()).toBeUndefined();
+
+                record("follow", { key: "j", code: "KeyJ" });
+
+                expect(status()).toContain(`${T}.resetAllHint`);
+            });
+
+            it("gives back the custom keys the action that lost its shortcut had", () => {
+                record("openChat", { key: "j", code: "KeyJ" });
+                const before = get(shortcutOverridesStore);
+                record("follow", { key: "j", code: "KeyJ" });
+                press(button("follow", "replace"));
+                expect(get(shortcutsStore).openChat).toBeNull();
+
+                press(undo());
+
+                expect(get(shortcutOverridesStore)).toEqual(before);
+                expect(get(shortcutsStore).openChat?.code).toBe("KeyJ");
+            });
+
+            it("keeps Undo until another shortcut changes", () => {
+                takeTheKeysOfOpenChat();
+                expect(undo()).toBeDefined();
+
+                record("rotatePlayer", { key: "k", code: "KeyK", ctrlKey: true });
+
+                expect(undo()).toBeUndefined();
+            });
+        });
+
+        it("keeps Undo until another shortcut changes", () => {
+            record("follow", { key: "k", code: "KeyK", ctrlKey: true });
+            press(resetAll());
+            expect(undo()).toBeDefined();
+
+            record("openChat", { key: "j", code: "KeyJ" });
+
+            expect(undo()).toBeUndefined();
+            expect(get(shortcutOverridesStore)).toEqual({
+                openChat: { code: "KeyJ", label: "J", mod: false, alt: false, shift: false },
+            });
+        });
+
+        it("does not undo on the second press of the double click that reset", () => {
+            record("follow", { key: "k", code: "KeyK", ctrlKey: true });
+            press(resetAll());
+
+            undo()?.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+            flushSync();
+
+            expect(get(shortcutOverridesStore)).toEqual({});
+            expect(undo()).toBeDefined();
+        });
+
+        it("says why when Undo fails, aloud, and keeps Undo for another try", () => {
+            record("follow", { key: "k", code: "KeyK", ctrlKey: true });
+            press(resetAll());
+            const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            const refuse = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+                throw new Error("quota");
+            });
+
+            press(undo());
+
+            expect(tail().querySelector('[role="alert"]')?.textContent).toBe(`${T}.undoFailed`);
+            expect(error).toHaveBeenCalled();
+            expect(undo()).toBeDefined();
+
+            refuse.mockRestore();
+            press(undo());
+
+            expect(get(shortcutOverridesStore)).toEqual({ follow: custom });
+            expect(target.querySelector(".k-pref-item:has([role=status]) [role=alert]")).toBeNull();
+        });
+
+        it("says why when the reset itself fails, and offers no Undo for what did not happen", () => {
+            record("follow", { key: "k", code: "KeyK", ctrlKey: true });
+            const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+                throw new Error("quota");
+            });
+
+            press(resetAll());
+
+            expect(tail().querySelector('[role="alert"]')?.textContent).toBe(`${T}.resetFailed`);
+            expect(error).toHaveBeenCalled();
+            expect(get(shortcutOverridesStore)).toEqual({ follow: custom });
+            expect(undo()).toBeUndefined();
+        });
     });
 });

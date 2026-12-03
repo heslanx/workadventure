@@ -53,8 +53,8 @@
         <ChatMenu
             label={$LL.chat.a11y.optionsFor({ name: $name })}
             dataTestId={`${member.id}-panel-memberMenu`}
-            buttonClass="m-0 p-0 flex items-center justify-center h-7 w-7 hover:bg-white/10 rounded shrink-0"
-            menuClass="bg-contrast/90 backdrop-blur-md rounded-md overflow-hidden z-[99] w-max end-0 top-8 p-1"
+            buttonClass="m-0 p-0 flex items-center justify-center h-7 w-7 hover:bg-(--k-hover) rounded-(--k-radius-row) shrink-0"
+            menuClass="z-[99] w-max"
         >
             {#each otherRoles as role (role)}
                 <RoomOption
@@ -84,7 +84,7 @@
                 <RoomOption
                     IconComponent={IconDoorExit}
                     title={`${$LL.chat.manageRoomUsers.buttons.kick()}…`}
-                    bg="hover:bg-danger/40"
+                    variant="danger"
                     dataTestId={`${member.id}-panel-kickButton`}
                     onclick={() => confirmKick(room, member)}
                 />
@@ -100,7 +100,7 @@
                 <RoomOption
                     IconComponent={IconForbid}
                     title={`${$LL.chat.manageRoomUsers.buttons.ban()}…`}
-                    bg="hover:bg-danger/40"
+                    variant="danger"
                     dataTestId={`${member.id}-panel-banButton`}
                     onclick={() => confirmBan(room, member)}
                 />

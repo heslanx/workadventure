@@ -360,15 +360,12 @@ export class MatrixChatRoom
         };
         this.timelineItems = derived([this.messages, this.timelinePolls], ([$messages, $polls]) => {
             const timelineItems: ChatTimelineItem[] = [
-                ...Array.from(
-                    $messages,
-                    (message): ChatTimelineItem => ({
-                        kind: "message",
-                        id: message.id,
-                        date: message.date,
-                        message,
-                    }),
-                ),
+                ...Array.from($messages, (message): ChatTimelineItem => ({
+                    kind: "message",
+                    id: message.id,
+                    date: message.date,
+                    message,
+                })),
                 ...Array.from(
                     $polls.filter((poll) => poll.context.kind === "room"),
                     (poll): ChatTimelineItem => ({
@@ -1963,15 +1960,33 @@ export class MatrixChatRoom
             .catch((error) => console.error(error));
     }
 
-    sendMessage(message: string) {
-        this.matrixRoom.client
-            .sendMessage(this.matrixRoom.roomId, this.getMessageContent(message))
-            .then(() => {
-                selectedChatMessageToReply.set(null);
-            })
-            .catch((error) => {
-                console.error(error);
-            });
+    /**
+     * Rejects when the server did not take the message. The caller gives the text back to the member, so the failed
+     * local echo is dropped here: left in the room's pending list it would block the next messages (the SDK marks
+     * every later one as not sent too) and be sent a second time at the next load, next to the one the member retries.
+     */
+    async sendMessage(message: string): Promise<void> {
+        const content = this.getMessageContent(message);
+        try {
+            await this.matrixRoom.client.sendMessage(this.matrixRoom.roomId, content);
+        } catch (error) {
+            this.dropFailedPendingMessage(content);
+            throw error;
+        }
+        selectedChatMessageToReply.set(null);
+    }
+
+    /** Forgets the not-sent local echo of a text message with this content, thread messages included. */
+    public dropFailedPendingMessage(content: IContent): void {
+        for (const event of [...this.matrixRoom.getPendingEvents()]) {
+            if (event.status !== EventStatus.NOT_SENT || event.getType() !== EventType.RoomMessage) {
+                continue;
+            }
+            const pending = event.getContent();
+            if (pending.body === content.body && pending.msgtype === content.msgtype) {
+                this.matrixRoom.client.cancelPendingEvent(event);
+            }
+        }
     }
 
     async createPoll(question: string, answers: string[], visibility: ChatPollKind, threadId?: string): Promise<void> {
@@ -2371,27 +2386,21 @@ export class MatrixChatRoom
         this.areNotificationsMuted.set(isSilent);
     }
 
+    /** Rejects when the server refused: the switch then keeps showing the rule that is really in force. */
     async muteNotification() {
-        try {
-            await this.deleteMutePushRules();
-            // A room rule, like Element's "Mentions & keywords": the messages of the room no longer notify, but the
-            // override rules (mentions, @room) are evaluated first, so a mention still does.
-            await this.matrixRoom.client.addPushRule("global", PushRuleKind.RoomSpecific, this.id, {
-                actions: [PushRuleActionName.DontNotify],
-            });
-            this.areNotificationsMuted.set(true);
-        } catch (error) {
-            console.error("failed to mute notification", error);
-        }
+        await this.deleteMutePushRules();
+        // A room rule, like Element's "Mentions & keywords": the messages of the room no longer notify, but the
+        // override rules (mentions, @room) are evaluated first, so a mention still does.
+        await this.matrixRoom.client.addPushRule("global", PushRuleKind.RoomSpecific, this.id, {
+            actions: [PushRuleActionName.DontNotify],
+        });
+        this.areNotificationsMuted.set(true);
     }
 
+    /** Rejects when the server refused, like {@link muteNotification}. */
     async unmuteNotification() {
-        try {
-            await this.deleteMutePushRules();
-            this.areNotificationsMuted.set(false);
-        } catch (error) {
-            console.error("failed to mute notification", error);
-        }
+        await this.deleteMutePushRules();
+        this.areNotificationsMuted.set(false);
     }
 
     private async deleteMutePushRules(): Promise<void> {

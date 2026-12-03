@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount, tick, type Snippet } from "svelte";
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import ButtonClose from "../Input/ButtonClose.svelte";
     import Button from "../UI/Button.svelte";
     import { LL } from "../../../i18n/i18n-svelte";
@@ -52,7 +52,8 @@
         modals.close();
     }
 
-    const titleId = `popup-title-${Math.random().toString(36).slice(2)}`;
+    const uid = $props.id();
+    const titleId = `popup-title-${uid}`;
     const FOCUSABLE =
         'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -109,6 +110,7 @@
 
 {#if isOpen}
     <div class="absolute flex items-center justify-center w-full h-full">
+        <!-- The shell's material (`.k-chrome`: flat, opaque, rimmed, no blur) and the shell's surface motion. -->
         <div
             bind:this={dialog}
             role="dialog"
@@ -116,10 +118,10 @@
             aria-labelledby={title ? titleId : undefined}
             tabindex="-1"
             onkeydown={onKeyDown}
-            class="bg-contrast/95 backdrop-blur-md text-white z-[2001] w-[90%] m-auto left-0 right-0 sm:max-w-[668px] rounded-lg max-h-full overflow-y-auto pointer-events-auto"
-            transition:fly={{ y: -1000, delay: 0, duration: 300 }}
+            class="k-chrome text-(--k-fg) z-[2001] w-[90%] m-auto left-0 right-0 sm:max-w-[668px] rounded-(--k-radius-surface) max-h-full k-scroll-y overscroll-contain pointer-events-auto"
+            transition:surface
         >
-            <div class="p-8 flex flex-col justify-center items-center">
+            <div class="p-4 sm:p-8 flex flex-col justify-center items-center">
                 <div class="flex-row flex items-start w-full justify-between gap-4">
                     <div class="p-2" id={titleId}>
                         {@render title?.()}
@@ -139,7 +141,7 @@
             </div>
             {#if confirmingDiscard}
                 <div
-                    class="flex flex-col gap-3 sm:flex-row sm:items-center w-full px-8 pb-4"
+                    class="flex flex-col gap-3 sm:flex-row sm:items-center w-full px-4 sm:px-8 pb-4"
                     role="alert"
                     data-testid="popupDiscardConfirm"
                 >
@@ -161,7 +163,9 @@
                 </div>
             {/if}
             {#if withAction}
-                <div class="footer flex flex-row justify-evenly items-center bg-contrast w-full p-4 gap-3 rounded-b-lg">
+                <div
+                    class="footer flex flex-row justify-evenly items-center bg-(--k-card) border-t border-solid border-(--k-border-subtle) w-full p-4 gap-3 rounded-b-(--k-radius-surface)"
+                >
                     {@render action?.()}
                 </div>
             {/if}

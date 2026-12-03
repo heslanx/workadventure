@@ -29,11 +29,12 @@
 </script>
 
 <div class="flex flex-col gap-1.5">
-    <label for={id} class="m-0 text-sm font-bold text-white/80">{label}</label>
+    <label for={id} class="m-0 text-sm font-bold text-(--k-fg)">{label}</label>
     <div
-        class="flex items-center rounded-md border border-solid bg-contrast {invalid
-            ? 'border-danger-400'
-            : 'border-white/20 focus-within:border-white/70'}"
+        data-invalid={invalid || undefined}
+        class="secret-input-box flex items-center rounded-md border border-solid bg-(--k-well) {invalid
+            ? 'border-(--k-danger-text)'
+            : 'border-(--k-border) focus-within:border-(--k-border-strong)'}"
     >
         <input
             {id}
@@ -42,7 +43,7 @@
             spellcheck="false"
             data-testid={dataTestId}
             aria-invalid={invalid}
-            class="grow min-w-0 bg-transparent border-0 outline-none focus-visible:outline-none focus:ring-0 focus:shadow-none text-white placeholder:text-sm px-3 py-2 {mono
+            class="grow min-w-0 bg-transparent border-0 outline-none focus-visible:outline-none focus:ring-0 focus:shadow-none text-(--k-fg) placeholder:text-sm placeholder:text-(--k-fg-muted) px-3 py-2 {mono
                 ? 'font-mono tracking-wide'
                 : ''}"
             {placeholder}
@@ -55,12 +56,26 @@
         />
         <button
             type="button"
-            class="px-3 py-2 text-white/60 hover:text-white"
+            class="k-focus-ring hit-area flex items-center justify-center px-3 py-2 text-(--k-fg-muted) hover:text-(--k-fg) rounded-md"
             aria-label={revealed ? $LL.chat.e2ee.hideSecret() : $LL.chat.e2ee.showSecret()}
             aria-pressed={revealed}
             onclick={() => (revealed = !revealed)}
         >
-            {#if revealed}<IconEyeOff font-size="18" />{:else}<IconEye font-size="18" />{/if}
+            {#if revealed}<IconEyeOff font-size="18" aria-hidden="true" />{:else}<IconEye
+                    font-size="18"
+                    aria-hidden="true"
+                />{/if}
         </button>
     </div>
 </div>
+
+<style>
+    .secret-input-box:has(input:focus-visible) {
+        outline: var(--k-focus);
+        outline-offset: var(--k-focus-offset);
+    }
+
+    .secret-input-box[data-invalid="true"]:has(input:focus-visible) {
+        outline-color: var(--k-danger-text);
+    }
+</style>

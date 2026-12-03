@@ -3,6 +3,7 @@
     import type { ChatQuestionItem } from "../../Connection/ChatConnection";
     import { roomSidePanelStore } from "../../Stores/RoomSidePanelStore";
     import Button from "../../../Components/UI/Button.svelte";
+    import Alert from "../../../Components/UI/Alert.svelte";
     import { IconCheck, IconHelpCircle, IconList, IconLoader, IconThumbUp, IconTrash } from "@wa-icons";
 
     type PendingAction = "upvote" | "answer" | "delete";
@@ -15,6 +16,8 @@
 
     let questionState = $derived(question.state);
     let pending: PendingAction | undefined = $state();
+    // Stays under the question until the next press, so a refusal is read where it happened.
+    let failed = $state(false);
 
     function run(action: PendingAction, request: () => Promise<void>) {
         if (pending) {
@@ -22,8 +25,12 @@
         }
 
         pending = action;
+        failed = false;
         request()
-            .catch((error) => console.error(`Failed to ${action} question`, error))
+            .catch((error) => {
+                console.error(`Failed to ${action} question`, error);
+                failed = true;
+            })
             .finally(() => {
                 pending = undefined;
             });
@@ -64,6 +71,12 @@
                 $questionState.createdAt,
             ).toLocaleTimeString($locale, { hour: "2-digit", minute: "2-digit" })}
         </div>
+
+        {#if failed}
+            <div class="mt-3" role="alert" data-testid="questionActionError">
+                <Alert variant="danger" class="w-full">{$LL.chat.questionActionFailed()}</Alert>
+            </div>
+        {/if}
 
         <div class="mt-3 flex flex-wrap items-center gap-2">
             <Button

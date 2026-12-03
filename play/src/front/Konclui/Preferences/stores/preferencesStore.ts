@@ -1,5 +1,6 @@
 import { get, writable, type Readable } from "svelte/store";
 import { DEFAULT_PANE, paneFrom, type PaneId } from "../domain/panes";
+import { stopAsking } from "./leaveGuard";
 
 export interface PreferencesState {
     readonly open: boolean;
@@ -39,6 +40,8 @@ export function showPane(pane: PaneId): void {
 /** Closes the dialog and gives the focus back to the control that opened it. */
 export function closePreferences(): void {
     if (!get(state).open) return;
+    // A question about leaving the office does not wait for the next time the dialog opens.
+    stopAsking();
     state.update((current) => ({ ...current, open: false }));
     const target = opener;
     opener = undefined;

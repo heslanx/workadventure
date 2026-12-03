@@ -58,7 +58,7 @@
             {#if matrixChatConnection}
                 <button
                     type="button"
-                    class="p-3 mt-2 rounded hover:bg-white/10 transition-all flex items-center justify-center text-white aspect-square w-12 h-12 shrink-0"
+                    class="k-focus-ring k-press p-3 mt-2 rounded-(--k-radius-inner) hover:bg-(--k-hover) transition-colors flex items-center justify-center text-(--k-fg) aspect-square w-12 h-12 shrink-0"
                     onclick={openMatrixSettings}
                     aria-label={$LL.chat.matrixSettings.title()}
                     title={$LL.chat.matrixSettings.title()}
@@ -67,7 +67,7 @@
                 </button>
             {/if}
             <button
-                class="p-2 mt-2 rounded hover:bg-white/10 transition-all flex items-center justify-center text-white"
+                class="k-focus-ring k-press p-2 mt-2 min-h-11 min-w-11 rounded-(--k-radius-inner) hover:bg-(--k-hover) transition-colors flex items-center justify-center text-(--k-fg)"
                 onclick={toggleMenu}
                 aria-label={$LL.chat.a11y.menuActions()}
             >

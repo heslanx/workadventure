@@ -41,6 +41,8 @@
     import { draftMessageService } from "../../Services/DraftMessageService";
     import { analyticsClient } from "../../../Administration/AnalyticsClient";
     import { showFloatingUi } from "../../../Utils/svelte-floatingui-show";
+    import Alert from "../../../Components/UI/Alert.svelte";
+    import Button from "../../../Components/UI/Button.svelte";
     import { formatFileSize } from "../../../Utils/FileSize";
     import PollCreateDialog from "../PollCreateDialog.svelte";
     import LazyEmote from "../../../Components/EmoteMenu/LazyEmote.svelte";
@@ -55,22 +57,16 @@
     import cardsPng from "../../../Components/images/applications/icon_cards.svg";
     import tldrawJpeg from "../../../Components/images/applications/icon_tldraw.jpeg";
     import { decodeHtmlEntities } from "../../decodeHtmlEntities";
-    import { shouldDisableMessageInput, shouldDisableSendButton } from "./MessageInputBarDisabling";
+    import { shouldDisableMessageInput } from "./MessageInputBarDisabling";
+    import { sendBlockReason } from "./sendBlockReason";
+    import { restoreFailedMessage } from "./restoreFailedMessage";
     import { messageInputText } from "./messageInputText";
     import ApplicationFormWrapper from "./Application/ApplicationFormWrapper.svelte";
     import MessageFileInput from "./Message/MessageFileInput.svelte";
     import MessageInput from "./MessageInput.svelte";
+    import ComposerActions, { type ComposerAction } from "./ComposerActions.svelte";
     import MentionSuggestions from "./MentionSuggestions.svelte";
-    import {
-        IconAlertTriangle,
-        IconHelpCircle,
-        IconList,
-        IconLoader,
-        IconMoodSmile,
-        IconPaperclip,
-        IconSend,
-        IconX,
-    } from "@wa-icons";
+    import { IconAlertTriangle, IconLoader, IconMoodSmile, IconPaperclip, IconSend, IconX } from "@wa-icons";
     import { modals } from "@wa-modals";
 
     const chatInteraction = getChatInteraction();
@@ -98,6 +94,8 @@
     let typingRequests: Promise<unknown> = Promise.resolve();
     let files: { id: string; file: File }[] = $state([]);
     let sendingFiles = $state(false);
+    // A message the server did not take: its text is back in the box, and the member is told, with a retry.
+    let sendFailed = $state(false);
     let filesPreview: {
         id: string;
         size: number;
@@ -110,10 +108,10 @@
     const TYPING_REFRESH_INTERVAL = 5000;
     const inactiveProximityState = readable(false);
 
-    let applicationComponentOpened = $state(false);
     let fileAttachmentComponentOpened = $state(false);
     let fileAttachementEnabled = $state(false);
     let applicationProperty: ApplicationProperty | undefined = $state(undefined);
+    let applicationPropertyInProcessing = $state(false);
     // `room` is snapshotted into a non-reactive const above (the parent keys this component), so all the
     // values below derived purely from `room` are computed once and never recompute. They are plain consts,
     // not `$derived`. The stores they hold (e.g. canSendMessages) are still auto-subscribed with `$` at use sites.
@@ -186,6 +184,40 @@
             !tooManyUsersForFiles,
     );
     const canOpenQuestions = canOpenQuestionsPanel(room);
+    let hasSendableContent = $derived.by(
+        () =>
+            message.trim().length !== 0 ||
+            files.length !== 0 ||
+            (applicationProperty !== undefined && applicationProperty.link.length !== 0),
+    );
+    // Why the composer cannot take a message now: the box shows it as its placeholder, the buttons point at it.
+    let inputDisabledText = $derived(
+        isProximityChatRoom && !$proximityRoomJoined
+            ? $LL.chat.getCloserToWrite()
+            : !$canSendMessages
+              ? $LL.chat.cannotSendHere()
+              : isProximityChatRoom && $proximityChatDisabled
+                ? $LL.chat.chatTurnedOffInArea()
+                : $LL.chat.cannotSendNow(),
+    );
+    let sendBlock = $derived(
+        sendBlockReason({
+            isMessageInputDisabled: messageInputDisabled,
+            sendingFiles,
+            applicationPropertyInProcessing,
+            hasFileErrors: fileErrors.length > 0,
+        }),
+    );
+    // The file problems already have their own alert above the box: it is the reason there.
+    let sendBlockText = $derived(
+        sendBlock === "input-disabled"
+            ? inputDisabledText
+            : sendBlock === "uploading"
+              ? $LL.chat.sendWaitUploading()
+              : sendBlock === "link-check"
+                ? $LL.chat.sendWaitLinkCheck()
+                : undefined,
+    );
     let replyMessageId: string | null = null;
     const draftId = `${chatInteraction.compact ? "companion-" : ""}${room.id}-${localUserStore.getChatId() ?? "0"}`;
 
@@ -227,16 +259,16 @@
     async function sendMessage(messageToSend: string) {
         // The files are only removed from the preview once uploaded: a second Enter or click during the
         // upload would send them again.
-        if (!$canSendMessages || sendingFiles || fileErrors.length > 0) {
+        if (!$canSendMessages || sendBlock !== undefined) {
             return;
         }
+        sendFailed = false;
         stopTyping();
         if (applicationProperty && applicationProperty.link.length !== 0) {
-            room?.sendMessage(applicationProperty.link);
+            sendText(applicationProperty.link);
         }
         // close application part
         applicationProperty = undefined;
-        applicationComponentOpened = false;
 
         // send files
         if (files && files.length > 0) {
@@ -266,15 +298,13 @@
                     { closable: true },
                 );
             }
-            // A second send cannot start while this guarded upload is in progress.
-            // eslint-disable-next-line require-atomic-updates
             sendingFiles = false;
         }
 
         // send message
         const text = messageInputText(messageToSend);
         if (text !== undefined) {
-            room?.sendMessage(text);
+            sendText(text);
             analyticsClient.trackAdminEvent("chat.message_sent", {
                 chatContext: room instanceof ProximityChatRoom ? "proximity" : "room",
             });
@@ -283,6 +313,39 @@
             }
             message = "";
         }
+    }
+
+    // The box is cleared at once, so the message does not wait for the server. When the server refuses it, the text
+    // comes back in front of what was typed since (never a lost draft) and the member can retry from the alert.
+    function sendText(text: string) {
+        Promise.resolve(room.sendMessage(text)).catch((error) => recoverFailedSend(text, error));
+    }
+
+    function recoverFailedSend(text: string, error: unknown) {
+        console.error(error);
+        if (disposed) {
+            // The conversation was left meanwhile: the text goes back into its draft, and the toast says so.
+            draftMessageService
+                .loadDraft(draftId)
+                .then((draft) =>
+                    draftMessageService.saveDraft({
+                        id: draftId,
+                        roomId: room.id,
+                        userId: localUserStore.getChatId(),
+                        message: restoreFailedMessage(text, draft?.message ?? ""),
+                        replyingToMessageId: draft?.replyingToMessageId ?? null,
+                    }),
+                )
+                .catch((draftError) => console.error(draftError));
+            warningMessageStore.addWarningMessage($LL.chat.sendFailed(), { closable: true });
+            return;
+        }
+        message = restoreFailedMessage(text, message);
+        sendFailed = true;
+    }
+
+    function retrySend() {
+        sendMessage(message).catch((error) => console.error(error));
     }
 
     function unselectChatMessageToReply() {
@@ -355,6 +418,7 @@
     let closeEmojiPicker: (() => void) | undefined = undefined;
 
     function openCloseEmojiPicker() {
+        if (messageInputDisabled && !closeEmojiPicker) return;
         if (closeEmojiPicker) {
             closeEmojiPicker();
             closeEmojiPicker = undefined;
@@ -439,13 +503,12 @@
     }
 
     function openFileAttachmentComponent() {
+        if (messageInputDisabled) return;
         fileAttachmentComponentOpened = true;
-        applicationComponentOpened = false;
         applicationProperty = undefined;
     }
     function closeFileAttachmentComponent() {
         fileAttachmentComponentOpened = false;
-        applicationComponentOpened = false;
         applicationProperty = undefined;
     }
 
@@ -454,7 +517,6 @@
             return;
         }
 
-        applicationComponentOpened = false;
         applicationProperty = undefined;
         fileAttachmentComponentOpened = false;
         modals.open(PollCreateDialog, { pollCreation });
@@ -465,21 +527,16 @@
             return;
         }
 
-        applicationComponentOpened = false;
         applicationProperty = undefined;
         fileAttachmentComponentOpened = false;
         roomSidePanelStore.setActiveSection("questions");
     }
 
-    // This function open the application part to propose to the user to add a new application or close application part
-    function toggleApplicationComponent() {
-        applicationComponentOpened = !applicationComponentOpened;
-        applicationProperty = undefined;
-    }
     // This function open form to send a link to the user
     let setTimeOutProperty: ReturnType<typeof setTimeout>;
     function openLinkForm(appName: string) {
         applicationProperty = undefined;
+        fileAttachmentComponentOpened = false;
         // Use setTimeout to force the component to be updated
         if (setTimeOutProperty) clearTimeout(setTimeOutProperty);
         setTimeOutProperty = setTimeout(() => {
@@ -608,7 +665,6 @@
         applicationProperty = nextApplicationProperty;
     }
 
-    let applicationPropertyInProcessing = $state(false);
     function onProcessingApplicationProperty() {
         applicationPropertyInProcessing = true;
     }
@@ -619,14 +675,114 @@
 
     let quotedMessageContent = $derived($selectedChatMessageToReply?.content);
 
-    const applicationButtonClass =
-        "p-2 m-0 flex flex-col w-36 min-h-32 items-center justify-start hover:bg-white/10 rounded-lg gap-2 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent text-center";
-    const applicationTitleClass = "text-sm p-0 m-0 w-full leading-tight whitespace-normal break-words";
-    const applicationDescriptionClass =
-        "text-xs p-0 m-0 min-h-12 w-full leading-5 whitespace-normal break-words text-white/60";
-    // A faint tint and a ring, not a mint fill: the title is white and the description white at 60%, and both
-    // stay above 4.5:1 on it.
-    const selectedApplicationClass = "bg-secondary/10 ring-1 ring-inset ring-secondary";
+    let composerActions = $derived.by(() => {
+        const actions: ComposerAction[] = [];
+        if (canAttachFiles) {
+            actions.push({
+                id: "fileAttachmentButton",
+                label: isProximityChatRoom ? $LL.chat.fileAttachment.proximityTitle() : $LL.chat.fileAttachment.title(),
+                description: isProximityChatRoom ? $LL.chat.fileAttachment.proximityDescription() : undefined,
+                icon: "file",
+                run: openFileAttachmentComponent,
+            });
+        }
+        if (pollCreation && $canCreatePoll) {
+            actions.push({
+                id: "createPollButton",
+                label: $LL.chat.poll.create.title(),
+                icon: "poll",
+                run: openPollCreationModal,
+            });
+        }
+        if (canOpenQuestions) {
+            actions.push({
+                id: "openQuestionsPanelButton",
+                label: $LL.chat.question.title(),
+                icon: "questions",
+                run: openQuestionsPanel,
+            });
+        }
+        const apps = [
+            {
+                key: "youtube",
+                enabled: applicationManager.youtubeToolActivated,
+                label: $LL.chat.form.application.youtube.title(),
+                image: youtubeSvg,
+            },
+            {
+                key: "klaxoon",
+                enabled: applicationManager.klaxoonToolActivated,
+                label: $LL.chat.form.application.klaxoon.title(),
+                image: klaxoonSvg,
+            },
+            {
+                key: "googleSheets",
+                enabled: applicationManager.googleSheetsToolActivated,
+                label: $LL.chat.form.application.googleSheets.title(),
+                image: googleSheetsSvg,
+            },
+            {
+                key: "googleDocs",
+                enabled: applicationManager.googleDocsToolActivated,
+                label: $LL.chat.form.application.googleDocs.title(),
+                image: googleDocsSvg,
+            },
+            {
+                key: "googleSlides",
+                enabled: applicationManager.googleSlidesToolActivated,
+                label: $LL.chat.form.application.googleSlides.title(),
+                image: googleSlidesSvg,
+            },
+            {
+                key: "googleDrive",
+                enabled: applicationManager.googleDriveToolActivated,
+                label: $LL.chat.form.application.googleDrive.title(),
+                image: googleDriveSvg,
+            },
+            {
+                key: "eraser",
+                enabled: applicationManager.eraserToolActivated,
+                label: $LL.chat.form.application.eraser.title(),
+                image: eraserSvg,
+            },
+            {
+                key: "excalidraw",
+                enabled: applicationManager.excalidrawToolActivated,
+                label: $LL.chat.form.application.excalidraw.title(),
+                image: excalidrawSvg,
+            },
+            {
+                key: "cards",
+                enabled: applicationManager.cardsToolActivated,
+                label: $LL.chat.form.application.cards.title(),
+                image: cardsPng,
+            },
+            {
+                key: "tldraw",
+                enabled: applicationManager.tldrawToolActivated,
+                label: $LL.chat.form.application.tldraw.title(),
+                image: tldrawJpeg,
+            },
+        ];
+        for (const app of apps) {
+            if (app.enabled)
+                actions.push({
+                    id: `${app.key}ApplicationButton`,
+                    label: app.label,
+                    image: app.image,
+                    run: () => openLinkForm(app.key),
+                });
+        }
+        for (const app of applicationManager.applications) {
+            actions.push({
+                id: `${app.name}ApplicationButton`,
+                label: app.name,
+                image: app.image,
+                run: () => openLinkForm(app.name),
+            });
+        }
+        return actions;
+    });
 </script>
 
 <!-- Closing or leaving the tab while typing: the others would otherwise wait for the timeout. -->
@@ -634,8 +790,10 @@
 
 {#if files.length > 0}
     <div class="w-full min-w-0 p-1">
-        <div class="rounded-lg bg-contrast/80">
-            <div class="flex flex-row flex-nowrap gap-2 w-full min-w-[200px] overflow-x-auto no-scroll-bar p-2">
+        <div class="rounded-lg bg-(--k-elevated)">
+            <div
+                class="flex flex-row flex-nowrap gap-2 w-full min-w-[200px] overflow-x-auto k-scroll-x no-scroll-bar p-2"
+            >
                 {#each filesPreview as preview (preview.id)}
                     <div
                         class="relative shrink-0 content-center {preview.type.includes('image')
@@ -646,7 +804,7 @@
                         data-testid="filePreview"
                     >
                         <button
-                            class="hit-area border-2 border-white border-solid absolute flex items-center justify-center rounded-full bg-secondary hover:bg-secondary-800 p-0.5 -start-2 -top-2"
+                            class="hit-area-lg k-focus-ring border-2 border-white border-solid absolute flex items-center justify-center rounded-full bg-secondary hover:bg-secondary-800 p-0.5 -start-2 -top-2"
                             aria-label={$LL.a11y.chatRemoveFile({ name: preview.name })}
                             onclick={() => deleteFile(preview.id)}
                         >
@@ -678,289 +836,25 @@
                     </div>
                 {/each}
             </div>
-            {#each fileErrors as fileError (fileError.title)}
-                <div
-                    class="mx-2 mb-2 flex items-start gap-2 rounded-lg border border-solid border-danger bg-danger/15 px-2.5 py-1.5 text-sm text-white"
-                    role="alert"
-                    data-testid="fileError"
-                >
-                    <IconAlertTriangle aria-hidden="true" class="mt-0.5 shrink-0 text-danger-200" font-size={16} />
-                    <div class="leading-normal">
-                        <div class="font-bold">{fileError.title}</div>
+            {#each fileErrors as fileError, index (fileError.title)}
+                <div class="mx-2 mb-2">
+                    <Alert
+                        id={index === 0 ? "composer-file-error" : undefined}
+                        variant="danger"
+                        role="alert"
+                        dataTestId="fileError"
+                        title={fileError.title}
+                        class="w-full"
+                    >
+                        {#snippet icon()}
+                            <IconAlertTriangle font-size={16} />
+                        {/snippet}
                         {#if fileError.hint}
-                            <div class="text-white/85">{fileError.hint}</div>
+                            <span class="text-white/85">{fileError.hint}</span>
                         {/if}
-                    </div>
+                    </Alert>
                 </div>
             {/each}
-        </div>
-    </div>
-{/if}
-{#if applicationComponentOpened}
-    <div class="w-full bg-contrast/50 rounded-t-lg">
-        <div class="flex flex-wrap w-full justify-between items-center p-2 gap-2">
-            <button
-                data-testid="youtubeApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "youtube" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.youtubeToolActivated) return;
-                    openLinkForm("youtube");
-                }}
-                aria-disabled={!applicationManager.youtubeToolActivated}
-            >
-                <img draggable="false" class="w-8" src={youtubeSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.youtube.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.youtubeToolActivated
-                        ? $LL.chat.form.application.youtube.description()
-                        : $LL.mapEditor.properties.youtube.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="klaxoonApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "klaxoon" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.klaxoonToolActivated) return;
-                    openLinkForm("klaxoon");
-                }}
-                aria-disabled={!applicationManager.klaxoonToolActivated}
-            >
-                <img draggable="false" class="w-8" src={klaxoonSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.klaxoon.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.klaxoonToolActivated
-                        ? $LL.chat.form.application.klaxoon.description()
-                        : $LL.mapEditor.properties.klaxoon.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="googleSheetsApplicationButton"
-                class={[
-                    applicationButtonClass,
-                    applicationProperty?.name === "googleSheets" && selectedApplicationClass,
-                ]}
-                onclick={() => {
-                    if (!applicationManager.googleSheetsToolActivated) return;
-                    openLinkForm("googleSheets");
-                }}
-                aria-disabled={!applicationManager.googleSheetsToolActivated}
-            >
-                <img draggable="false" class="w-8" src={googleSheetsSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.googleSheets.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.googleSheetsToolActivated
-                        ? $LL.chat.form.application.googleSheets.description()
-                        : $LL.mapEditor.properties.googleSheets.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="googleDocsApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "googleDocs" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.googleDocsToolActivated) return;
-                    openLinkForm("googleDocs");
-                }}
-                aria-disabled={!applicationManager.googleDocsToolActivated}
-            >
-                <img draggable="false" class="w-8" src={googleDocsSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.googleDocs.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.googleDocsToolActivated
-                        ? $LL.chat.form.application.googleDocs.description()
-                        : $LL.mapEditor.properties.googleDocs.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="googleSlidesApplicationButton"
-                class={[
-                    applicationButtonClass,
-                    applicationProperty?.name === "googleSlides" && selectedApplicationClass,
-                ]}
-                onclick={() => {
-                    if (!applicationManager.googleSlidesToolActivated) return;
-                    openLinkForm("googleSlides");
-                }}
-                aria-disabled={!applicationManager.googleSlidesToolActivated}
-            >
-                <img draggable="false" class="w-8" src={googleSlidesSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.googleSlides.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.googleSlidesToolActivated
-                        ? $LL.chat.form.application.googleSlides.description()
-                        : $LL.mapEditor.properties.googleSlides.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="googleDriveApplicationButton"
-                class={[
-                    applicationButtonClass,
-                    applicationProperty?.name === "googleDrive" && selectedApplicationClass,
-                ]}
-                onclick={() => {
-                    if (!applicationManager.googleDriveToolActivated) return;
-                    openLinkForm("googleDrive");
-                }}
-                aria-disabled={!applicationManager.googleDriveToolActivated}
-            >
-                <img draggable="false" class="w-8" src={googleDriveSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.googleDrive.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.googleDriveToolActivated
-                        ? $LL.chat.form.application.googleDrive.description()
-                        : $LL.mapEditor.properties.googleDrive.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="eraserApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "eraser" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.eraserToolActivated) return;
-                    openLinkForm("eraser");
-                }}
-                aria-disabled={!applicationManager.eraserToolActivated}
-            >
-                <img draggable="false" class="w-8" src={eraserSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.eraser.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.eraserToolActivated
-                        ? $LL.chat.form.application.eraser.description()
-                        : $LL.mapEditor.properties.eraser.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="excalidrawApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "excalidraw" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.excalidrawToolActivated) return;
-                    openLinkForm("excalidraw");
-                }}
-                aria-disabled={!applicationManager.excalidrawToolActivated}
-            >
-                <img draggable="false" class="w-8" src={excalidrawSvg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.excalidraw.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.excalidrawToolActivated
-                        ? $LL.chat.form.application.excalidraw.description()
-                        : $LL.mapEditor.properties.excalidraw.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="cardsApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "cards" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.cardsToolActivated) return;
-                    openLinkForm("cards");
-                }}
-                aria-disabled={!applicationManager.cardsToolActivated}
-            >
-                <img draggable="false" class="w-8" src={cardsPng} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.cards.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.cardsToolActivated
-                        ? $LL.chat.form.application.cards.description()
-                        : $LL.mapEditor.properties.cards.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="tldrawApplicationButton"
-                class={[applicationButtonClass, applicationProperty?.name === "tldraw" && selectedApplicationClass]}
-                onclick={() => {
-                    if (!applicationManager.tldrawToolActivated) return;
-                    openLinkForm("tldraw");
-                }}
-                aria-disabled={!applicationManager.tldrawToolActivated}
-            >
-                <img draggable="false" class="w-8" src={tldrawJpeg} alt="" />
-                <h2 class={applicationTitleClass}>{$LL.chat.form.application.tldraw.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {applicationManager.tldrawToolActivated
-                        ? $LL.chat.form.application.tldraw.description()
-                        : $LL.mapEditor.properties.tldraw.disabled()}
-                </p>
-            </button>
-        </div>
-
-        <div class="flex flex-wrap w-full justify-between items-center p-2 gap-2">
-            {#each applicationManager.applications as app, index (`my-own-app-${index}`)}
-                <button
-                    data-testid="{app.name}ApplicationButton"
-                    class={[applicationButtonClass, applicationProperty?.name === app.name && selectedApplicationClass]}
-                    onclick={() => openLinkForm(app.name)}
-                >
-                    <img draggable="false" class="w-8" src={app.image} alt="" />
-                    <h2 class={applicationTitleClass}>{app.name}</h2>
-                    <p class={applicationDescriptionClass}>{app.description}</p>
-                </button>
-            {/each}
-        </div>
-
-        <div class="flex flex-wrap w-full justify-between items-center p-2 gap-2">
-            <button
-                data-testid="fileAttachmentButton"
-                class={[applicationButtonClass, fileAttachmentComponentOpened && selectedApplicationClass]}
-                onclick={() => {
-                    if (!canAttachFiles) return;
-                    openFileAttachmentComponent();
-                }}
-                aria-disabled={!canAttachFiles}
-            >
-                <IconPaperclip aria-hidden="true" font-size={32} />
-                <h2 class={applicationTitleClass}>
-                    {isProximityChatRoom ? $LL.chat.fileAttachment.proximityTitle() : $LL.chat.fileAttachment.title()}
-                </h2>
-                <p class={applicationDescriptionClass}>
-                    {#if !fileAttachementEnabled}
-                        {$LL.chat.fileAttachment.featureComingSoon()}
-                    {:else if tooManyUsersForFiles}
-                        {$LL.chat.fileAttachment.tooManyUsers({ max: PROXIMITY_FILE_TRANSFER_MAX_USERS })}
-                    {:else if isProximityChatRoom}
-                        {$LL.chat.fileAttachment.proximityDescription()}
-                    {:else}
-                        {$LL.chat.fileAttachment.description()}
-                    {/if}
-                </p>
-            </button>
-
-            <button
-                data-testid="createPollButton"
-                class={applicationButtonClass}
-                onclick={() => {
-                    if (!pollCreation || !$canCreatePoll) return;
-                    openPollCreationModal();
-                }}
-                aria-disabled={!pollCreation || !$canCreatePoll}
-            >
-                <IconList aria-hidden="true" font-size={32} />
-                <h2 class={applicationTitleClass}>{$LL.chat.poll.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {pollCreation && $canCreatePoll ? $LL.chat.poll.create.description() : $LL.chat.disabled()}
-                </p>
-            </button>
-
-            <button
-                data-testid="openQuestionsPanelButton"
-                class={applicationButtonClass}
-                onclick={() => {
-                    if (!canOpenQuestions) return;
-                    openQuestionsPanel();
-                }}
-                aria-disabled={!canOpenQuestions}
-            >
-                <IconHelpCircle aria-hidden="true" font-size={32} />
-                <h2 class={applicationTitleClass}>{$LL.chat.question.title()}</h2>
-                <p class={applicationDescriptionClass}>
-                    {canOpenQuestions ? $LL.chat.question.description() : $LL.chat.question.proximityOnly()}
-                </p>
-            </button>
         </div>
     </div>
 {/if}
@@ -985,20 +879,54 @@
         fileUploaded={() => closeFileAttachmentComponent()}
     />
 {/if}
+{#if sendFailed}
+    <div class="w-full min-w-0 px-2 pb-2" role="alert" data-testid="sendFailedAlert">
+        <Alert variant="danger" class="w-full">
+            {#snippet icon()}
+                <IconAlertTriangle font-size={16} />
+            {/snippet}
+            <span>{$LL.chat.sendFailed()}</span>
+            {#snippet action()}
+                <Button
+                    variant="danger"
+                    appearance="border"
+                    size="xs"
+                    dataTestId="retrySendMessage"
+                    onclick={retrySend}
+                >
+                    {$LL.chat.retrySending()}
+                </Button>
+            {/snippet}
+        </Alert>
+    </div>
+{/if}
+{#if hasSendableContent && sendBlockText !== undefined}
+    <!-- The send button below stays focusable: this line says why it cannot send yet, in words, not on hover. -->
+    <p
+        id="composer-send-reason"
+        class="m-0 w-full px-3 pb-1 text-xs text-(--k-fg-2)"
+        role="status"
+        data-testid="sendBlockReason"
+    >
+        {sendBlockText}
+    </p>
+{/if}
 <div
-    class="flex w-full flex-none items-center border border-solid border-b-0 border-x-0 border-t-1 border-white/10 bg-contrast/50 relative pr-2"
+    class="message-composer flex w-full min-w-0 flex-none items-end gap-1 bg-contrast/50 relative p-2"
     bind:this={messageBarRef}
 >
     {#if $selectedChatMessageToReply !== null}
         <div class="flex p-2 items-start absolute top-0 -translate-y-full w-full">
-            <div class="flex flex-row gap-2 items-center justify-between bg-contrast rounded-lg w-full backdrop-blur">
+            <div
+                class="flex flex-row gap-2 items-center justify-between bg-(--k-elevated) border border-solid border-(--k-border) rounded-lg w-full"
+            >
                 <div class="flex flex-col p-2 rounded-lg w-full">
                     <span class="flex flex-row justify-between">
-                        <span class="text-sm text-gray-400">
+                        <span class="text-sm text-(--k-fg-muted)">
                             {$LL.chat.replyTo()}
                         </span>
                         <button
-                            class="p-2 m-0"
+                            class="hit-area-lg k-focus-ring p-2 m-0 rounded-(--k-radius-inner) text-(--k-fg-muted) hover:text-(--k-fg) hover:bg-(--k-hover)"
                             aria-label={$LL.a11y.chatCancelReply()}
                             onclick={unselectChatMessageToReply}
                         >
@@ -1006,9 +934,9 @@
                             <IconX aria-hidden="true" font-size={18} />
                         </button>
                     </span>
-                    <div class="flex row w-full border-l border-l-white/10 ml-1 border-solid border-0">
+                    <div class="flex row w-full border-l border-l-(--k-border) ml-1 border-solid border-0">
                         <p
-                            class=" text-xs text-white/60 rounded-md p-2 m-0 truncate w-full text-ellipsis"
+                            class="text-xs text-(--k-fg-muted) rounded-md p-2 m-0 truncate w-full text-ellipsis"
                             style:overflow-wrap="anywhere"
                         >
                             {decodeHtmlEntities($quotedMessageContent?.body ?? "")}
@@ -1035,23 +963,21 @@
         bind:message
         bind:messageInput
         disabled={messageInputDisabled}
-        inputClass="message-input flex-grow !m-0 px-4 py-2.5 max-h-36 overflow-auto h-full rounded-md block text-sm text-white placeholder:text-white/60 placeholder:text-sm border border-white/10 !bg-white/5 resize-none outline-none shadow-none focus:ring-0 focus:border-white/60"
+        inputClass="message-input composer-message flex-1 min-w-0 !m-0 px-3 py-2.5 min-h-11 max-h-36 overflow-auto rounded-md block text-sm text-(--k-fg) resize-none"
         dataText={$LL.chat.enter()}
-        disabledText={isProximityChatRoom && !$proximityRoomJoined
-            ? $LL.chat.getCloserToWrite()
-            : !$canSendMessages
-              ? $LL.chat.cannotSendHere()
-              : isProximityChatRoom && $proximityChatDisabled
-                ? $LL.chat.chatTurnedOffInArea()
-                : $LL.chat.cannotSendNow()}
+        disabledText={inputDisabledText}
         dataTestid="messageInput"
     />
+    {#if messageInputDisabled}
+        <span id="composer-input-reason" class="sr-only">{inputDisabledText}</span>
+    {/if}
     {#if chatInteraction.compact}
         {#if fileAttachementEnabled && !fileAttachmentComponentOpened}
             <button
                 type="button"
-                class="p-2 m-0 shrink-0 hover:bg-white/10 rounded-md disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                disabled={messageInputDisabled}
+                class="k-focus-ring k-focus-inset k-press p-0 m-0 h-11 w-11 flex items-center justify-center shrink-0 hover:bg-(--k-hover) rounded-md aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent"
+                aria-disabled={messageInputDisabled}
+                aria-describedby={messageInputDisabled ? "composer-input-reason" : undefined}
                 aria-label={$LL.chat.fileAttachment.title()}
                 onclick={openFileAttachmentComponent}
             >
@@ -1059,43 +985,33 @@
             </button>
         {/if}
     {:else}
-        <button
-            data-testid="addApplicationButton"
-            class={[
-                "p-0 m-0 h-11 w-11 flex items-center justify-center hover:bg-white/10 rounded-md shrink-0 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent",
-                applicationComponentOpened && selectedApplicationClass,
-            ]}
+        <ComposerActions
+            actions={composerActions}
+            label={$LL.a11y.chatApplications()}
             disabled={messageInputDisabled}
-            aria-label={$LL.a11y.chatApplications()}
-            aria-expanded={applicationComponentOpened}
-            onclick={toggleApplicationComponent}
-        >
-            <IconX
-                aria-hidden="true"
-                font-size={18}
-                class={applicationComponentOpened ? "rotate-0" : "rotate-45"}
-                style="transition: all .2s ease-out;"
-            />
-        </button>
+            describedBy="composer-input-reason"
+            onopen={() => (applicationProperty = undefined)}
+        />
     {/if}
     <button
-        class="p-0 m-0 h-11 w-11 flex items-center justify-center hover:bg-white/10 rounded-md shrink-0 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-        disabled={messageInputDisabled}
+        class="k-focus-ring k-focus-inset k-press p-0 m-0 h-11 w-11 flex items-center justify-center hover:bg-(--k-hover) rounded-md shrink-0 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent"
+        aria-disabled={messageInputDisabled}
+        aria-describedby={messageInputDisabled ? "composer-input-reason" : undefined}
         aria-label={$LL.a11y.chatEmojiPicker()}
         onclick={openCloseEmojiPicker}
     >
         <IconMoodSmile aria-hidden="true" font-size={18} />
     </button>
-    {#if message.trim().length !== 0 || files.length !== 0 || (applicationProperty && applicationProperty.link.length !== 0)}
+    {#if hasSendableContent}
         <button
             data-testid="sendMessageButton"
-            class="disabled:opacity-30 disabled:!cursor-not-allowed disabled:text-white p-0 m-0 h-11 w-11 shrink-0 flex items-center justify-center bg-secondary rounded-md"
-            disabled={sendingFiles ||
-                shouldDisableSendButton({
-                    applicationPropertyInProcessing,
-                    isMessageInputDisabled: messageInputDisabled,
-                }) ||
-                fileErrors.length > 0}
+            class="k-focus-ring k-focus-inset k-press aria-disabled:opacity-30 aria-disabled:!cursor-not-allowed aria-disabled:text-(--k-fg) p-0 m-0 h-11 w-11 shrink-0 flex items-center justify-center bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) rounded-md"
+            aria-disabled={sendBlock !== undefined}
+            aria-describedby={sendBlock === "files"
+                ? "composer-file-error"
+                : sendBlockText !== undefined
+                  ? "composer-send-reason"
+                  : undefined}
             aria-label={$LL.chat.userList.sendMessage()}
             onclick={() => sendMessage(message).catch((error) => console.error(error))}
         >
@@ -1105,6 +1021,22 @@
 </div>
 
 <style>
+    :global(.composer-message) {
+        background: transparent !important;
+        border: 0 !important;
+        box-shadow: none !important;
+        outline: none;
+    }
+    :global(.composer-message:focus-visible) {
+        outline: var(--k-focus);
+        outline-offset: calc(var(--k-focus-offset) * -1);
+    }
+
+    .message-composer {
+        border: 0;
+        border-top: 1px solid var(--k-border-subtle);
+    }
+
     .no-scroll-bar {
         max-width: calc(100% + 15px);
     }

@@ -58,6 +58,18 @@ vi.mock("../../../Rules/StatusRules/statusChangerFunctions", () => ({ resetAllSt
 vi.mock("../../../Utils/AvailabilityStatus", () => ({ getColorHexOfStatus: () => "#68e97a" }));
 vi.mock("../../../Administration/AnalyticsClient", () => ({ analyticsClient: { trackAdminEvent: vi.fn() } }));
 vi.mock("../../Preferences/stores/generalSettings", () => ({ nameIsEditable: vi.fn(), reportLinkCopied: vi.fn() }));
+// What upstream's rules do to each status, as they stand: statusEffects.test.ts reads them from the real rules.
+vi.mock("../stores/statusEffects", async () => {
+    const { AvailabilityStatus } = await import("@workadventure/messages");
+    const cutsMedia = [AvailabilityStatus.BUSY, AvailabilityStatus.BACK_IN_A_MOMENT, AvailabilityStatus.DO_NOT_DISTURB];
+    const silent = [AvailabilityStatus.BACK_IN_A_MOMENT, AvailabilityStatus.DO_NOT_DISTURB];
+    return {
+        statusEffectsOf: (status: AvailabilityStatus) => ({
+            mediaOff: cutsMedia.includes(status),
+            notificationsOff: silent.includes(status),
+        }),
+    };
+});
 
 const clipboard = { writeText: vi.fn<(text: string) => Promise<void>>() };
 
@@ -126,7 +138,8 @@ describe("the office menu", () => {
         if (!found) throw new Error(`no row ${name}`);
         return found;
     };
-    const rowTexts = () => rows().map((element) => element.textContent?.trim());
+    // The name of a row, without the line under it that some rows have.
+    const rowTexts = () => rows().map((element) => element.querySelector(".k-menu-label")?.textContent?.trim());
     const press = (element: Element, key: string, init: KeyboardEventInit = {}) => {
         element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
         flushSync();
@@ -272,6 +285,26 @@ describe("the office menu", () => {
                     .slice(0, 4)
                     .map((element) => element.getAttribute("aria-checked")),
             ).toEqual(["false", "false", "false", "true"]);
+        });
+
+        it("says under each status what it turns off, and nothing under the one that turns nothing off", () => {
+            open();
+
+            const hint = (name: string) =>
+                row(`status-${name}`).querySelector('[data-testid="status-hint"]')?.textContent?.trim();
+            expect(hint("online")).toBeUndefined();
+            expect(hint("busy")).toBe("konclui.menu.statusHintMediaOff");
+            expect(hint("away")).toBe("konclui.menu.statusHintMediaAndNotificationsOff");
+            expect(hint("doNotDisturb")).toBe("konclui.menu.statusHintMediaAndNotificationsOff");
+        });
+
+        it("keeps a status row's name to its own words and puts the line in the row, so the row reads it", () => {
+            open();
+
+            const busy = row("status-busy");
+            expect(busy.querySelector(".k-menu-label")?.textContent?.trim()).toBe("konclui.menu.busy");
+            expect(busy.textContent).toContain("konclui.menu.statusHintMediaOff");
+            expect(busy.getAttribute("role")).toBe("menuitemradio");
         });
 
         it("writes the choice with the setter upstream's status list uses, and shows the new mark as the status follows", () => {

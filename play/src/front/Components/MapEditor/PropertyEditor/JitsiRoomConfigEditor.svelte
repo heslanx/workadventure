@@ -1,6 +1,8 @@
 <script lang="ts">
     import { onMount } from "svelte";
     import type { JitsiRoomConfigData } from "@workadventure/map-editor";
+    import { focusTrap } from "../../../Utils/focusTrap";
+    import { surface } from "../../../Utils/surfaceTransition";
     import { LL } from "../../../../i18n/i18n-svelte";
     import InputSwitch from "../../Input/InputSwitch.svelte";
     import Input from "../../Input/Input.svelte";
@@ -51,6 +53,9 @@
         }
     });
 
+    const uid = $props.id();
+    const titleId = `jitsi-config-title-${uid}`;
+
     function close() {
         visibilityValue = false;
         modals.close();
@@ -64,6 +69,8 @@
 
     function onKeyDown(e: KeyboardEvent) {
         if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
             close();
         }
     }
@@ -71,18 +78,33 @@
 
 <svelte:window onkeydown={onKeyDown} />
 {#if isOpen}
-    <div class="absolute flex items-center justify-center w-full h-full">
+    <div
+        class="k-scrim z-[2001]"
+        role="presentation"
+        onpointerdown={(event) => {
+            if (event.target === event.currentTarget) {
+                close();
+            }
+        }}
+    >
+        <div class="k-scrim-dim" aria-hidden="true" transition:surface={{ x: 0, y: 0, scale: 1 }}></div>
         <div
-            class="backdrop-blur-md text-white z-[2001] w-[90%] m-auto left-0 right-0 sm:max-w-[668px] rounded-lg max-h-full overflow-y-auto pointer-events-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            tabindex="-1"
+            use:focusTrap
+            transition:surface
+            class="k-chrome k-dialog max-w-[668px] text-(--k-fg) k-scroll-y overscroll-contain pointer-events-auto"
         >
             <PopUpContainer fullContent={true}>
                 <div class="flex items-center justify-between">
-                    <span class="font-bold text-xl pl-4">
+                    <span id={titleId} class="font-bold text-xl pl-4 text-(--k-fg)">
                         {$LL.mapEditor.properties.jitsiRoomProperty.moreOptionsLabel()}
                     </span>
                     <ButtonClose onclick={close} />
                 </div>
-                <div class="config-element-container mt-5">
+                <div class="config-element-container k-scroll-y overscroll-contain mt-5">
                     {#each defaultConfigKeys as configKey (configKey)}
                         <div class="config-element">
                             {#if typeof defaultConfig[configKey] === "string"}
@@ -108,10 +130,10 @@
 
                 {#snippet buttons()}
                     <div class="w-full flex justify-between gap-2 p-2">
-                        <Button variant="light" appearance="border" class="w-full h-12" onclick={() => modals.close()}>
+                        <Button variant="light" appearance="border" class="w-full min-h-11 h-12" onclick={close}>
                             {$LL.mapEditor.properties.jitsiRoomProperty.jitsiRoomConfig.cancel()}
                         </Button>
-                        <Button variant="secondary" class="w-full h-12" onclick={saveAndClose}>
+                        <Button variant="secondary" class="w-full min-h-11 h-12" onclick={saveAndClose}>
                             {$LL.mapEditor.properties.jitsiRoomProperty.jitsiRoomConfig.validate()}
                         </Button>
                     </div>

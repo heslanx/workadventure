@@ -45,11 +45,18 @@
             !hasInvalidAnswerLength &&
             !isSubmitting,
     );
-    // The blocks a person can fix in this form; the others (no right, sending) keep a plain disabled button.
+    // The blocks a person can fix in this form; submitting shows a spinner and aria-busy instead of a hint.
     let submitBlockedReason = $derived(
-        question.trim().length === 0 || normalizedAnswers.length < limits.minAnswers
-            ? $LL.chat.poll.create.validationError()
-            : undefined,
+        isSubmitting
+            ? undefined
+            : !$canCreatePoll || supportedKinds.length === 0
+              ? $LL.chat.disabled()
+              : question.trim().length === 0 ||
+                  normalizedAnswers.length < limits.minAnswers ||
+                  question.length > limits.questionMaxLength ||
+                  hasInvalidAnswerLength
+                ? $LL.chat.poll.create.validationError()
+                : undefined,
     );
 
     function focusChatInput() {
@@ -223,6 +230,7 @@
                 icon={isSubmitting ? submitSpinner : undefined}
                 disabled={!canSubmit}
                 disabledReason={submitBlockedReason}
+                aria-busy={isSubmitting}
                 onclick={createPoll}
             >
                 {$LL.chat.poll.create.submit()}

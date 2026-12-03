@@ -44,6 +44,11 @@ export function statusStateOf(status: AvailabilityStatus): StatusState {
 
 export const statusStateStore: Readable<StatusState> = derived(availabilityStatusStore, statusStateOf);
 
+/** The status a choice stands for, as upstream names it. */
+export function statusOfChoice(choice: StatusChoice): AvailabilityStatus {
+    return SHOWN[choice];
+}
+
 /** The dot colour of a choice: upstream's own, so the dock's profile button and this menu agree. */
 export function dotColorOf(choice: StatusChoice): string {
     return getColorHexOfStatus(SHOWN[choice]);

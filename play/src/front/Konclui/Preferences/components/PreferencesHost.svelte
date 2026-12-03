@@ -1,6 +1,10 @@
 <script lang="ts">
     import { untrack } from "svelte";
+    import { get } from "svelte/store";
+    import { gameSceneStore } from "../../../Stores/GameSceneStore";
     import { preferencesStore } from "../stores/preferencesStore";
+    import OfficeAvatarEditor from "../../../Components/Woka/OfficeAvatarEditor.svelte";
+    import { applyWokaEditor, avatarEditorOpen } from "../stores/gameCommands";
     import PreferencesDialog from "./PreferencesDialog.svelte";
 
     let dialog = $state<ReturnType<typeof PreferencesDialog>>();
@@ -13,8 +17,20 @@
     $effect(() => {
         if (open) untrack(() => dialog?.focusTab());
     });
+
+    $effect(() => {
+        if (!$avatarEditorOpen) return;
+        const scene = get(gameSceneStore);
+        return gameSceneStore.subscribe((current) => {
+            if (current !== scene) avatarEditorOpen.set(false);
+        });
+    });
 </script>
 
 {#if $preferencesStore.open}
     <PreferencesDialog bind:this={dialog} pane={$preferencesStore.pane} />
+{/if}
+
+{#if $avatarEditorOpen}
+    <OfficeAvatarEditor close={() => avatarEditorOpen.set(false)} apply={applyWokaEditor} />
 {/if}

@@ -158,6 +158,7 @@ export interface EffectsHost {
     };
     readonly cameras: { readonly main: Phaser.Cameras.Scene2D.Camera };
     readonly game: { readonly canvas: HTMLCanvasElement };
+    readonly usernameDomContainer?: HTMLElement;
     readonly MapPlayersByKey: ReadonlyMap<number, RemotePlayer>;
     readonly fullDetailPlayers?: ReadonlySet<RemotePlayer>;
     /** The scene creates the current player after the map: undefined until then. */
@@ -442,8 +443,7 @@ export class SceneEffects {
     private labelCrowd = 0;
     private readonly labelView: [number, number, number, number] = [Number.NaN, 0, 0, 0];
     private shownTags: (HTMLElement | undefined)[] = [];
-    // every name tag of the page: live, so each frame reads it by index and makes no list of them
-    private readonly nameTags = document.getElementsByClassName("username-display");
+    private readonly tagCoords: [number, number] = [0, 0];
     // 32 steps 9 px apart: the trail's old length (48 x 6 px) in two thirds of the shader's vectors (plans/decor/001).
     private readonly trail = new Trail({ spacing: 9, max: 32 });
     private readonly clouds = new CloudClock();
@@ -1767,33 +1767,30 @@ export class SceneEffects {
     }
 
     /**
-     * Who is inside a locked room stays private from outside: their name tags hide too. A tag's place is read from the
-     * page (a layout read for each tag), so it is read when something that moves a tag changed, not on each frame: at
-     * once when a locked room comes into view or leaves it or when tags are added or dropped, and at most every
-     * `LABEL_MEASURE_MS` for a camera or a crowd that moved (a tag that walks into a locked room shows for up to that
-     * long, six frames at 60 Hz). While nothing moves, a frame reads nothing.
+     * Who is inside a locked room stays private from outside: their name tags hide too. Each tag's world position is
+     * read from its inline `translate3d(x, y, 0)` transform (set by UsernameDisplay) without forcing DOM layout reads
+     * (`getBoundingClientRect`). Measured at once when a locked room or tag count changes, and at most every
+     * `LABEL_MEASURE_MS` while the camera or crowd moves.
      */
     private hideLabels(locks: readonly Rect[], lockN: number, lockMask: number): void {
         if (lockN === 0 && this.hiddenCount === 0) {
             this.labelLocks = -1; // the next locked room in view is measured at once
             return; // nothing to hide, nothing to give back
         }
-        const tags = this.nameTags;
+        const tags = this.scene.usernameDomContainer?.children;
+        const tagCount = tags ? tags.length : 0;
         // with no locked room in view or no tag, what was measured is gone: the next tags in a room are measured at once
-        if (lockN === 0 || tags.length === 0) this.labelLocks = -1;
-        else if (!this.labelsDue(lockMask, tags.length)) return;
+        if (lockN === 0 || tagCount === 0) this.labelLocks = -1;
+        else if (!this.labelsDue(lockMask, tagCount)) return;
         const shown = this.shownTags;
         let shownCount = 0;
-        if (lockN > 0 && tags.length > 0) {
-            const canvas = this.scene.game.canvas.getBoundingClientRect();
-            const cam = this.scene.cameras.main;
-            const v = cam.worldView;
-            const scale = canvas.width / cam.width;
-            for (let t = 0; t < tags.length; t++) {
+        if (lockN > 0 && tags !== undefined && tagCount > 0) {
+            const coords = this.tagCoords;
+            for (let t = 0; t < tagCount; t++) {
                 const label = tags[t] as HTMLElement;
-                const r = label.getBoundingClientRect();
-                const x = v.x + (r.left + r.width / 2 - canvas.left) / scale / cam.zoom;
-                const y = v.y + (r.bottom + 12 - canvas.top) / scale / cam.zoom;
+                if (!parseTranslate3d(label.style.transform, coords)) continue;
+                const x = coords[0];
+                const y = coords[1] + 12;
                 for (let i = 0; i < lockN; i++) {
                     if (inside(x, y, locks[i])) {
                         shown[shownCount++] = label;
@@ -1805,7 +1802,7 @@ export class SceneEffects {
         const hidden = this.hiddenTags;
         for (let i = 0; i < this.hiddenCount; i++) {
             const label = hidden[i];
-            if (label && !shown.includes(label)) label.style.visibility = "";
+            if (label && !containsElement(shown, shownCount, label)) label.style.visibility = "";
             hidden[i] = undefined; // the array is the next frame's to fill: it keeps no tag the page has dropped
         }
         for (let i = 0; i < shownCount; i++) {
@@ -2327,6 +2324,76 @@ export class SceneEffects {
         if (this.shading) this.shading.uniformsInto(u);
         return u;
     }
+}
+
+function containsElement(list: readonly (HTMLElement | undefined)[], count: number, target: HTMLElement): boolean {
+    for (let i = 0; i < count; i++) {
+        if (list[i] === target) return true;
+    }
+    return false;
+}
+
+/** Parses `translate3d(Xpx, Ypx, ...)` without string slicing or layout reads. */
+function parseTranslate3d(transform: string, out: [number, number]): boolean {
+    if (!transform.startsWith("translate3d(")) {
+        return false;
+    }
+    const comma1 = transform.indexOf(",", 12);
+    if (comma1 < 0) {
+        return false;
+    }
+    const x = parseNumberAt(transform, 12, comma1);
+    if (!Number.isFinite(x)) {
+        return false;
+    }
+    const comma2 = transform.indexOf(",", comma1 + 1);
+    const end = comma2 >= 0 ? comma2 : transform.indexOf(")", comma1 + 1);
+    if (end < 0) {
+        return false;
+    }
+    const y = parseNumberAt(transform, comma1 + 1, end);
+    if (!Number.isFinite(y)) {
+        return false;
+    }
+    out[0] = x;
+    out[1] = y;
+    return true;
+}
+
+function parseNumberAt(str: string, start: number, limit: number): number {
+    let i = start;
+    while (i < limit && str.charCodeAt(i) === 32) i += 1;
+    if (i >= limit) return Number.NaN;
+    let sign = 1;
+    const first = str.charCodeAt(i);
+    if (first === 45) {
+        sign = -1;
+        i += 1;
+    } else if (first === 43) {
+        i += 1;
+    }
+    let value = 0;
+    let digits = 0;
+    while (i < limit) {
+        const c = str.charCodeAt(i);
+        if (c < 48 || c > 57) break;
+        value = value * 10 + (c - 48);
+        digits += 1;
+        i += 1;
+    }
+    if (i < limit && str.charCodeAt(i) === 46) {
+        i += 1;
+        let frac = 0.1;
+        while (i < limit) {
+            const c = str.charCodeAt(i);
+            if (c < 48 || c > 57) break;
+            value += (c - 48) * frac;
+            frac *= 0.1;
+            digits += 1;
+            i += 1;
+        }
+    }
+    return digits > 0 ? sign * value : Number.NaN;
 }
 
 const FROST = [0.59, 0.8, 0.76];

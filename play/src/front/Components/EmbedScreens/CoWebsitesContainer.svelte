@@ -157,6 +157,31 @@
     let tabsContainerWidth = $state(0);
     let tabsOverflowing = $derived(tabsContainerWidth >= 0 && $coWebsites.length >= 0 && areTabsOverflowing());
     let tabsScrollX = $state(0);
+    let tabElements: Partial<Record<string, HTMLButtonElement>> = $state({});
+
+    function handleTabKeydown(event: KeyboardEvent, index: number) {
+        const list = $coWebsites;
+        if (list.length === 0) return;
+        const isRtl = document.documentElement.dir === "rtl";
+        const nextKey = isRtl ? "ArrowLeft" : "ArrowRight";
+        const prevKey = isRtl ? "ArrowRight" : "ArrowLeft";
+        let nextIndex: number | undefined;
+        if (event.key === nextKey) {
+            nextIndex = (index + 1) % list.length;
+        } else if (event.key === prevKey) {
+            nextIndex = (index - 1 + list.length) % list.length;
+        } else if (event.key === "Home") {
+            nextIndex = 0;
+        } else if (event.key === "End") {
+            nextIndex = list.length - 1;
+        }
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        const target = list[nextIndex];
+        if (!target) return;
+        setActiveCowebsite(target);
+        tabElements[target.getId()]?.focus();
+    }
 
     function areTabsOverflowing(): boolean {
         if (!tabsContainer) {
@@ -207,10 +232,7 @@
 
 <div
     id="cowebsites-container"
-    class="w-full h-full bg-contrast/50 backdrop-blur relative {!$fullScreenCowebsite
-        ? 'cowebsite-normal'
-        : 'cowebsite-fullscreen'}"
-    style="transition: background-color 0.2s ease-in-out, backdrop-filter 0.2s ease-in-out;"
+    class="w-full h-full bg-(--k-chrome) relative {!$fullScreenCowebsite ? 'cowebsite-normal' : 'cowebsite-fullscreen'}"
 >
     <div class="h-full w-full flex flex-col">
         <div class="flex py-2 ms-3 items-center height-tab overflow-hidden flex-none">
@@ -219,7 +241,7 @@
                     <button
                         type="button"
                         aria-label={$LL.a11y.compScrollTabsLeft()}
-                        class="w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
+                        class="hit-area-lg k-focus-ring w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
                         onclick={scrollTabsLeft}
                     >
                         <IconChevronLeft font-size="20" class="text-white" aria-hidden="true" />
@@ -232,6 +254,7 @@
                 <div
                     bind:this={tabsContainer}
                     role="tablist"
+                    aria-orientation="horizontal"
                     class="flex items-stretch overflow-x-hidden space-x-2 snap-x touch-pan-x"
                     onscroll={onTabsScroll}
                 >
@@ -241,8 +264,10 @@
                                 {coWebsite}
                                 isLoading={false}
                                 active={activeCowebsite === coWebsite}
+                                bind:tabElement={tabElements[coWebsite.getId()]}
                                 onclose={() => coWebsites.remove(coWebsite)}
                                 onclick={() => setActiveCowebsite(coWebsite)}
+                                onkeydown={(event) => handleTabKeydown(event, index)}
                             />
                         </div>
                     {/each}
@@ -254,7 +279,7 @@
                     <button
                         type="button"
                         aria-label={$LL.a11y.compScrollTabsRight()}
-                        class="w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
+                        class="hit-area-lg k-focus-ring w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
                         onclick={scrollTabsRight}
                     >
                         <IconChevronRight font-size="20" class="text-white" aria-hidden="true" />
@@ -267,7 +292,7 @@
                     type="button"
                     aria-label={$LL.menu.settings.fullscreen()}
                     aria-pressed={$fullScreenCowebsite}
-                    class="ms-full h-10 w-10 rounded flex items-center justify-center hover:bg-white/10 me-2 cursor-pointer"
+                    class="hit-area-lg k-focus-ring ms-full h-10 w-10 rounded flex items-center justify-center hover:bg-white/10 me-2 cursor-pointer"
                     onclick={toggleFullScreen}
                 >
                     {#if !$fullScreenCowebsite}
@@ -315,8 +340,8 @@
         aria-valuemax={100}
         onkeydown={handleResizeKeydown}
         class={$screenOrientationStore === "portrait"
-            ? "-mt-1.5 mx-auto w-40 h-1 bg-white rounded cursor-row-resize relative after:content-[''] after:absolute after:-start-4 after:-top-1  after:w-48 after:h-6 select-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-            : "absolute start-1 top-0 bottom-0 m-auto w-1 h-40 bg-white rounded cursor-col-resize after:content-[''] after:absolute after:-start-4 after:-top-4 after:h-48 after:w-6 select-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"}
+            ? "k-focus-ring -mt-1.5 mx-auto w-40 h-1 bg-white rounded cursor-row-resize relative after:content-[''] after:absolute after:-start-4 after:-top-1  after:w-48 after:h-6 select-none"
+            : "k-focus-ring absolute start-1 top-0 bottom-0 m-auto w-1 h-40 bg-white rounded cursor-col-resize after:content-[''] after:absolute after:-start-4 after:-top-4 after:h-48 after:w-6 select-none"}
         class:hidden={$fullScreenCowebsite}
         bind:this={resizeBar}
         onmousedown={addDivForResize}

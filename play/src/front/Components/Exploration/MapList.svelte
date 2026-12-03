@@ -19,6 +19,8 @@
     import PopUpContainer from "../PopUp/PopUpContainer.svelte";
     import Button from "../UI/Button.svelte";
     import Chip from "../UI/Chip.svelte";
+    import EmptyState from "../UI/EmptyState.svelte";
+    import Skeleton from "../UI/Skeleton.svelte";
     import InputSearch from "../Input/InputSearch.svelte";
 
     interface RoomData {
@@ -138,7 +140,7 @@
                                     class="grow peer w-full"
                                 />
                                 <svg
-                                    class="icon icon-tabler icon-tabler-search stroke-contrast-400 absolute top-0 bottom-0 right-5 m-auto peer-focus:stroke-secondary peer-hover:stroke-secondary-500 transition-all peer-focus:-translate-x-1"
+                                    class="icon icon-tabler icon-tabler-search stroke-contrast-400 absolute top-0 bottom-0 right-5 m-auto peer-focus:stroke-secondary peer-hover:stroke-secondary-500 transition-[stroke,transform] motion-reduce:transition-none peer-focus:-translate-x-1"
                                     aria-hidden="true"
                                     fill="none"
                                     height="20"
@@ -157,33 +159,58 @@
                         </div>
                         <div class="flex flex-row flex-nowrap space-x-4 justify-center items-center w-full min-h-52">
                             {#if $isFetching}
-                                <h3>{$LL.mapEditor.listRoom.isFetching()}</h3>
+                                <div
+                                    class="flex w-full gap-4 overflow-hidden px-6"
+                                    role="status"
+                                    aria-busy="true"
+                                    data-testid="map-list-skeleton"
+                                >
+                                    <span class="sr-only">{$LL.mapEditor.listRoom.isFetching()}</span>
+                                    {#each [0, 1, 2] as index (index)}
+                                        <Skeleton
+                                            variant="rect"
+                                            width="100%"
+                                            height="13rem"
+                                            class="max-w-80 shrink-0"
+                                        />
+                                    {/each}
+                                </div>
                             {:else if fetchError}
-                                <div class="flex flex-col items-center gap-3 px-6 text-center" role="alert">
-                                    <h3 class="m-0">{$LL.mapEditor.listRoom.fetchFailedTitle()}</h3>
-                                    <p class="m-0 text-sm opacity-80">{$LL.mapEditor.listRoom.fetchFailedDetail()}</p>
-                                    <Button variant="secondary" onclick={fetchMaps}>
-                                        {$LL.mapEditor.listRoom.retryFetch()}
-                                    </Button>
-                                </div>
+                                <EmptyState
+                                    role="alert"
+                                    title={$LL.mapEditor.listRoom.fetchFailedTitle()}
+                                    description={$LL.mapEditor.listRoom.fetchFailedDetail()}
+                                    class="px-6"
+                                >
+                                    {#snippet action()}
+                                        <Button variant="secondary" onclick={fetchMaps}>
+                                            {$LL.mapEditor.listRoom.retryFetch()}
+                                        </Button>
+                                    {/snippet}
+                                </EmptyState>
                             {:else if $roomListFiltered.size === 0 && search.trim() !== ""}
-                                <div class="flex flex-col items-center gap-3 px-6 text-center" role="status">
-                                    <h3 class="m-0">{$LL.mapEditor.listRoom.noRoomMatch({ search: search.trim() })}</h3>
-                                    <Button variant="light" onclick={clearSearch}>
-                                        {$LL.mapEditor.listRoom.clearSearch()}
-                                    </Button>
-                                </div>
+                                <EmptyState
+                                    role="status"
+                                    title={$LL.mapEditor.listRoom.noRoomMatch({ search: search.trim() })}
+                                    class="px-6"
+                                >
+                                    {#snippet action()}
+                                        <Button variant="light" onclick={clearSearch}>
+                                            {$LL.mapEditor.listRoom.clearSearch()}
+                                        </Button>
+                                    {/snippet}
+                                </EmptyState>
                             {:else if $roomListFiltered.size === 0}
-                                <h3 role="status">{$LL.mapEditor.listRoom.noRoomAvailable()}</h3>
+                                <EmptyState role="status" title={$LL.mapEditor.listRoom.noRoomAvailable()} />
                             {:else}
-                                <div class="relative w-full flex space-x-6 snap-mandatory snap-x overflow-x-auto">
+                                <div class="k-scroll-x relative w-full flex space-x-6 snap-mandatory snap-x">
                                     <div class="snap-center shrink-0">
                                         <div class="shrink-0"></div>
                                     </div>
                                     {#each Array.from($roomListFiltered) as [roomUrl, roomData] (roomUrl)}
                                         <div
                                             id={roomUrl}
-                                            class="flex flex-col items-center snap-center shrink-0 first:pl-8 last:pr-8 rounded-lg overflow-hidden cursor-pointer"
+                                            class="k-focus-ring flex flex-col items-center snap-center shrink-0 w-full max-w-80 first:pl-4 sm:first:pl-8 last:pr-4 sm:last:pr-8 rounded-lg overflow-hidden cursor-pointer"
                                             role="button"
                                             tabindex="0"
                                             onclick={() => clickRoom(roomData.roomUrl, roomData.name)}
@@ -197,7 +224,7 @@
                                                 class="w-full rounded-lg relative overflow-hidden group cursor-pointer"
                                             >
                                                 <div
-                                                    class="absolute z-10 left-0 bottom-0-0 w-full h-full bg-gradient-to-t to-90% to-transparent {currentRoomUrl ===
+                                                    class="absolute z-10 left-0 bottom-0 w-full h-full bg-gradient-to-t to-90% to-transparent {currentRoomUrl ===
                                                     new URL(roomData.roomUrl, window.location.href).toString()
                                                         ? 'from-secondary-900'
                                                         : 'from-contrast'}"
@@ -206,7 +233,7 @@
                                                     draggable="false"
                                                     src={roomData.thumbnail ?? defaultMapImg}
                                                     alt=""
-                                                    class="shrink-0 w-80 h-52 bg-white object-cover group-hover:scale-110 motion-reduce:group-hover:scale-100 transition-all z-0"
+                                                    class="shrink-0 w-full max-w-80 h-52 bg-white object-cover group-hover:scale-110 motion-reduce:group-hover:scale-100 transition-transform motion-reduce:transition-none z-0"
                                                     onerror={(e) => {
                                                         const img = e.currentTarget as HTMLImageElement;
                                                         img.onerror = null;
@@ -221,9 +248,9 @@
                                                 {#if currentRoomUrl === new URL(roomData.roomUrl, window.location.href).toString()}
                                                     <Chip
                                                         variant="secondary"
-                                                        class="z-20 bg-secondary text-white rounded absolute top-3 right-3"
+                                                        class="z-20 bg-secondary text-(--k-on-accent) rounded absolute top-3 right-3"
                                                     >
-                                                        <div class="px-2">Active</div>
+                                                        <div class="px-2">{$LL.mapEditor.listRoom.active()}</div>
                                                     </Chip>
                                                 {/if}
                                             </div>

@@ -38,6 +38,8 @@
 
     function handleSettingsOpened() {
         mediaSettingsDisplayed = false;
+        // The settings screen stands over this popover: a host that keeps the popover in its own state closes it too.
+        onclose?.();
     }
 </script>
 

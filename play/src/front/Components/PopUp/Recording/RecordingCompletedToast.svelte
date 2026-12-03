@@ -21,7 +21,7 @@
     }
 </script>
 
-<ToastContainer extraClasses="recording-completed-modal" duration={10000} {toastUuid} theme="success">
+<ToastContainer extraClasses="recording-completed-modal" duration={10000} {toastUuid} theme="success" showIcon={false}>
     <div class="recording-content" data-testid="recording-completed-modal">
         <!-- Main content -->
         <div class="flex flex-col gap-4 px-2 py-4">
@@ -68,13 +68,10 @@
     </div>
 
     {#snippet buttons()}
-        <Button appearance="ghost" size="sm" class="w-1/2" onclick={() => recordingStore.hideCompletedPopup()}>
-            {$LL.recording.close()}
-        </Button>
+        <!-- One action. Closing the toast is its close button, which removes it the same way. -->
         <Button
             variant="secondary"
             size="sm"
-            class="w-1/2"
             dataTestId="recording-completed-modal-open-recordings-list-button"
             onclick={openRecordingList}
         >
@@ -97,17 +94,17 @@
     .recording-icon-container {
         position: relative;
         z-index: 2;
-        background: rgba(34, 197, 94, 0.15);
+        background: color-mix(in srgb, var(--k-success) 15%, transparent);
         border-radius: 12px;
         padding: 10px;
         display: flex;
         align-items: center;
         justify-content: center;
-        border: 2px solid rgba(34, 197, 94, 0.3);
+        border: 2px solid color-mix(in srgb, var(--k-success) 30%, transparent);
 
         &.completed {
-            background: rgba(34, 197, 94, 0.2);
-            border-color: rgba(34, 197, 94, 0.4);
+            background: color-mix(in srgb, var(--k-success) 20%, transparent);
+            border-color: color-mix(in srgb, var(--k-success) 40%, transparent);
         }
     }
 
@@ -119,7 +116,7 @@
         margin: 0;
 
         &.completed {
-            color: #22c55e;
+            color: var(--k-success-text);
         }
     }
 
@@ -168,8 +165,8 @@
         justify-content: center;
         width: 24px;
         height: 24px;
-        background: rgba(34, 197, 94, 0.2);
-        color: #4ade80;
+        background: color-mix(in srgb, var(--k-success) 20%, transparent);
+        color: var(--k-success-text);
         border-radius: 50%;
         font-weight: 600;
         font-size: 0.75rem;

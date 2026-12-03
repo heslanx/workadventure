@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
-    import { blur } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import { iframeListener } from "../../Api/IframeListener";
     import { modalIframeStore, modalVisibilityStore } from "../../Stores/ModalStore";
     import { isMediaBreakpointUp } from "../../Utils/BreakpointsUtils";
@@ -70,19 +70,19 @@
 <svelte:window onkeydown={onKeyDown} />
 
 <div
-    class="menu-container fixed h-dvh w-dvw z-[2000] pointer-events-auto top-0 transition-all {isMobile
+    class="menu-container fixed h-dvh w-dvw z-[2000] pointer-events-auto top-0 {isMobile
         ? 'mobile'
         : $modalIframeStore?.position} {isFullScreened ? 'fullscreened' : ''}"
     bind:this={mainModal}
     role="dialog"
     aria-modal={isBlocking}
-    aria-label={$modalIframeStore?.title || "WorkAdventure"}
+    aria-label={$modalIframeStore?.title || "Koncluí"}
     tabindex="-1"
     use:focusTrap={{ cycle: isBlocking }}
 >
-    <div class="w-full h-full bg-contrast/95 backdrop-blur rounded" transition:blur={{ amount: 10, duration: 250 }}>
+    <div class="w-full h-full k-chrome rounded-lg" transition:surface>
         <div
-            class={`flex justify-center items-center content-center bg-contrast/80 backdrop-blur p-2 space-y-0 @lg/main-layout:space-y-2 rounded-lg absolute z-50 hover:opacity-100 focus-within:opacity-100 opacity-60 transition-opacity duration-300
+            class={`flex justify-center items-center content-center k-chrome p-2 space-y-0 @lg/main-layout:space-y-2 rounded-lg absolute z-50 hover:opacity-100 focus-within:opacity-100 opacity-85 transition-opacity duration-200 motion-reduce:transition-none
                 ${
                     isFullScreened || isMobile
                         ? "top-4 right-4"
@@ -141,7 +141,7 @@
                 height="100%"
                 width="100%"
                 allow={$modalIframeStore?.allow}
-                title={$modalIframeStore?.title || "WorkAdventure"}
+                title={$modalIframeStore?.title || "Koncluí"}
                 src={modalUrl}
                 class="border-0 relative z-40"
                 allowtransparency

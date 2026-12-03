@@ -1,3 +1,7 @@
+import { writable } from "svelte/store";
+
+export const avatarEditorOpen = writable(false);
+
 // What the dialog asks of the running game: open an editor scene, pause the map's animations, read the map's start
 // positions and the player's place. The components may not reach the Phaser layer (AGENTS.md, layer table), so
 // `installKonclui()` hands the Phaser implementation (`phaser/gameActions.ts`) to this registry, and the
@@ -10,7 +14,8 @@ export interface MapPosition {
 
 export interface GameCommands {
     openNameEditor(): void;
-    openWokaEditor(): void;
+    openWokaEditor(from?: HTMLElement): void;
+    applyWokaEditor?(ids: string[]): Promise<void>;
     openCompanionEditor(): void;
     openPwaInstall(): void;
     /** Pauses or resumes the map's tile animations now. */
@@ -36,8 +41,14 @@ export function openNameEditor(): void {
     commands()?.openNameEditor();
 }
 
-export function openWokaEditor(): void {
-    commands()?.openWokaEditor();
+export function openWokaEditor(from?: HTMLElement): void {
+    commands()?.openWokaEditor(from);
+}
+
+export async function applyWokaEditor(ids: string[]): Promise<void> {
+    const game = commands();
+    if (!game?.applyWokaEditor) throw new Error("Avatar editing is not available");
+    await game.applyWokaEditor(ids);
 }
 
 export function openCompanionEditor(): void {

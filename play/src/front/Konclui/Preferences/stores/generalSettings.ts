@@ -56,7 +56,7 @@ export function restartTour(): void {
 }
 
 /**
- * Opens one of upstream's menu views (its credits, report, contact, account, shortcut editor or a map's own menu).
+ * Opens one of upstream's menu views (report, contact, account or a map's own menu).
  * `showMenuItem` closes the menu when it is already open; this switches it to the view instead.
  */
 export function openUpstreamMenu(key: string): void {

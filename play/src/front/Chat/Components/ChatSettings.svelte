@@ -4,6 +4,10 @@
     import type { MatrixUserSettingsDiagnostics } from "../Connection/ChatConnection";
     import { hasMatrixChatCapabilities } from "../Connection/ChatConnection";
     import Button from "../../Components/UI/Button.svelte";
+    import Collapsible from "../../Components/UI/Collapsible.svelte";
+    import CopyButton from "../../Components/UI/CopyButton.svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
+    import Skeleton from "../../Components/UI/Skeleton.svelte";
     import InputCheckbox from "../../Components/Input/InputCheckbox.svelte";
     import resetKeyStorageConfirmationModal from "../../Components/Menu/ResetKeyStorageConfirmationModal.svelte";
     import LL from "../../../i18n/i18n-svelte";
@@ -25,8 +29,9 @@
     let syncing = $state(false);
     let loadError: string | undefined = $state();
     let data: MatrixUserSettingsDiagnostics | undefined = $state();
-    let copiedField: string | undefined = $state();
     let avatarFailed = $state(false);
+    let userIdElement: HTMLElement | undefined = $state();
+    let homeserverElement: HTMLElement | undefined = $state();
 
     function flashSuccess(action: FooterAction) {
         if (successFlashTimer) {
@@ -75,24 +80,12 @@
         }
     }
 
-    function copyText(label: string, text: string) {
-        navigator.clipboard
-            .writeText(text)
-            .then(() => {
-                copiedField = label;
-                setTimeout(() => {
-                    copiedField = undefined;
-                }, 2000);
-            })
-            .catch(() => undefined);
-    }
-
     function back() {
         navChat.switchToChat();
     }
 
     onMount(() => {
-        loadDiagnostics().catch(() => undefined);
+        loadDiagnostics().catch((error) => console.error(error));
     });
 
     onDestroy(() => {
@@ -105,16 +98,16 @@
 <!-- Escape only goes back while the focus is inside the view, so it never fights the game or a modal. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-    class="flex h-full min-h-0 flex-col text-white"
+    class="flex h-full min-h-0 flex-col text-(--k-fg)"
     data-testid="chatSettings"
     onkeydown={(event) => {
         if (event.key === "Escape") back();
     }}
 >
-    <div class="flex items-center gap-2 border border-solid border-x-0 border-t-0 border-white/10 p-2">
+    <div class="flex items-center gap-2 border border-solid border-x-0 border-t-0 border-(--k-border-subtle) p-2">
         <button
             type="button"
-            class="m-0 flex aspect-square h-12 w-12 shrink-0 items-center justify-center rounded hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
+            class="k-focus-ring k-press m-0 flex aspect-square h-11 w-11 shrink-0 items-center justify-center rounded-(--k-radius-inner) hover:bg-(--k-hover) transition-colors"
             data-testid="chatSettingsBackButton"
             title={$LL.chat.roomPanel.back()}
             aria-label={$LL.chat.roomPanel.back()}
@@ -125,145 +118,195 @@
         <h2 class="m-0 min-w-0 flex-1 truncate text-base font-bold">{$LL.chat.matrixSettings.title()}</h2>
     </div>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 text-sm">
-        <section class="flex flex-col gap-2">
-            <h3 class="m-0 text-xs font-semibold uppercase tracking-wide text-white/60">
-                {$LL.chat.matrixSettings.notificationsSection()}
-            </h3>
-            <InputCheckbox
-                dataTestId="chatSounds"
-                bind:value={chatSounds}
-                onchange={() => localUserStore.setChatSounds(chatSounds)}
-                label={$LL.menu.settings.chatSounds()}
-            />
-            <p class="m-0 text-xs text-white/60">{$LL.chat.matrixSettings.browserNotificationsHint()}</p>
+    <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto k-scroll-y overscroll-contain px-4 py-4 text-sm">
+        <section class="k-box" data-density="sm">
+            <div class="k-box-header">
+                <h3 class="k-box-title text-xs uppercase tracking-wide text-(--k-fg-muted)">
+                    {$LL.chat.matrixSettings.notificationsSection()}
+                </h3>
+            </div>
+            <div class="k-box-panel flex flex-col gap-2">
+                <InputCheckbox
+                    dataTestId="chatSounds"
+                    bind:value={chatSounds}
+                    onchange={() => localUserStore.setChatSounds(chatSounds)}
+                    label={$LL.menu.settings.chatSounds()}
+                />
+                <p class="m-0 text-xs text-(--k-fg-muted)">{$LL.chat.matrixSettings.browserNotificationsHint()}</p>
+            </div>
         </section>
 
         {#if loading}
-            <div class="flex flex-col items-center justify-center gap-3 py-8 text-white/80">
-                <IconLoader aria-hidden="true" class="animate-spin" font-size="2rem" />
-                <span class="text-sm">{$LL.chat.loader()}</span>
+            <div class="k-box" data-density="sm" role="status" aria-busy="true" aria-label={$LL.chat.loader()}>
+                <div class="k-box-panel flex flex-col gap-3">
+                    <Skeleton class="h-12 w-full" />
+                    <Skeleton lines={3} />
+                </div>
             </div>
         {:else if loadError}
-            <p class="m-0 rounded-lg border border-red-400/40 bg-red-500/15 px-3 py-2 text-sm text-red-100">
-                {loadError}
-            </p>
+            <div class="k-box" data-density="sm">
+                <div class="k-box-panel">
+                    <EmptyState role="alert" size="sm" description={loadError}>
+                        {#snippet action()}
+                            <Button variant="secondary" size="sm" onclick={() => loadDiagnostics()}>
+                                {$LL.chat.timeLine.retry()}
+                            </Button>
+                        {/snippet}
+                    </EmptyState>
+                </div>
+            </div>
         {:else if data}
             {@const snapshot = data}
-            <section class="flex flex-col gap-2">
-                <h3 class="m-0 text-xs font-semibold uppercase tracking-wide text-white/60">
-                    {$LL.chat.matrixSettings.profileSection()}
-                </h3>
-                <div class="flex items-center gap-3 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2">
-                    {#if snapshot.profileAvatarPreviewUrl && !avatarFailed}
-                        <img
-                            src={snapshot.profileAvatarPreviewUrl}
-                            alt={$LL.chat.matrixSettings.avatar()}
-                            class="h-10 w-10 shrink-0 rounded-lg object-cover"
-                            onerror={() => (avatarFailed = true)}
-                        />
-                    {/if}
-                    <span class="min-w-0 flex-1 truncate font-medium"
-                        >{snapshot.profileDisplayName ?? $LL.chat.matrixSettings.notSet()}</span
-                    >
+            <section class="k-box" data-density="sm">
+                <div class="k-box-header">
+                    <h3 class="k-box-title text-xs uppercase tracking-wide text-(--k-fg-muted)">
+                        {$LL.chat.matrixSettings.profileSection()}
+                    </h3>
                 </div>
-                <p class="m-0 text-xs text-white/60">
-                    {#if snapshot.profileNeedsSync}
-                        {$LL.chat.matrixSettings.needsSyncHint()}
-                    {:else}
-                        {$LL.chat.matrixSettings.upToDateHint()}
-                    {/if}
-                </p>
-                <Button
-                    type="button"
-                    variant={successFlash === "syncAccount" ? "success" : "secondary"}
-                    class={`transition-all duration-200 active:scale-[0.98] disabled:opacity-50 ${
-                        successFlash === "syncAccount" ? "matrix-settings-btn-success" : ""
-                    }`}
-                    disabled={syncing}
-                    onclick={syncAccountData}
-                >
-                    {#if syncing}
-                        <IconLoader aria-hidden="true" class="animate-spin" font-size="1.25rem" />
-                        {$LL.chat.matrixSettings.syncing()}
-                    {:else if successFlash === "syncAccount"}
-                        <span
-                            class="flex items-center justify-center gap-2"
-                            in:scale={{ duration: 200, delay: 0, opacity: 0.5, start: 0.85 }}
-                        >
-                            <IconCheck aria-hidden="true" font-size="1.25rem" class="shrink-0" />
-                            {$LL.chat.matrixSettings.actionDone()}
+                <div class="k-box-panel flex flex-col gap-3">
+                    <div class="flex items-center gap-3">
+                        {#if snapshot.profileAvatarPreviewUrl && !avatarFailed}
+                            <img
+                                src={snapshot.profileAvatarPreviewUrl}
+                                alt={$LL.chat.matrixSettings.avatar()}
+                                class="h-10 w-10 shrink-0 rounded-lg object-cover"
+                                onerror={() => (avatarFailed = true)}
+                            />
+                        {/if}
+                        <span class="min-w-0 flex-1 truncate font-medium text-(--k-fg)">
+                            {snapshot.profileDisplayName ?? $LL.chat.matrixSettings.notSet()}
                         </span>
-                    {:else}
-                        {$LL.chat.matrixSettings.syncButton()}
-                    {/if}
-                </Button>
-            </section>
-
-            <section class="flex flex-col gap-2">
-                <h3 class="m-0 text-xs font-semibold uppercase tracking-wide text-white/60">
-                    {$LL.chat.matrixSettings.securitySection()}
-                </h3>
-                <p class="m-0 text-xs text-white/60">{$LL.chat.matrixSettings.securityHint()}</p>
-                <Button
-                    type="button"
-                    variant="danger"
-                    appearance="border"
-                    dataTestId="resetKeyStorageButton"
-                    onclick={() => modals.open(resetKeyStorageConfirmationModal)}
-                >
-                    {$LL.menu.chat.resetKeyStorageUpButtonLabel()}
-                </Button>
-            </section>
-
-            <details class="flex flex-col gap-2">
-                <summary
-                    class="hit-area cursor-pointer select-none text-xs font-semibold uppercase tracking-wide text-white/60 hover:text-white/80"
-                >
-                    {$LL.chat.matrixSettings.advancedSection()}
-                </summary>
-                <div class="mt-2 flex flex-col gap-2">
-                    {#each [{ key: "id", label: $LL.chat.matrixSettings.matrixUserId(), value: snapshot.matrixUserId }, { key: "hs", label: $LL.chat.matrixSettings.homeserver(), value: snapshot.homeserverUrl }] as row (row.key)}
-                        <button
-                            type="button"
-                            class="group flex w-full flex-col gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-left transition hover:border-white/20 hover:bg-white/[0.07] focus-visible:ring-2 focus-visible:ring-white/60"
-                            onclick={() => copyText(row.key, row.value)}
-                        >
-                            <span class="flex w-full justify-between gap-2 text-xs">
-                                <span class="text-white/60">{row.label}</span>
-                                <span class="text-light-blue opacity-80 group-hover:opacity-100">
-                                    {copiedField === row.key
-                                        ? $LL.chat.matrixSettings.copied()
-                                        : $LL.chat.matrixSettings.copy()}
-                                </span>
-                            </span>
-                            <span class="w-full break-all text-sm text-white/90">{row.value}</span>
-                        </button>
-                    {/each}
-                    <p class="m-0 text-xs text-white/60">{$LL.chat.matrixSettings.clearSuggestedRoomsHint()}</p>
+                    </div>
+                    <p class="m-0 text-xs text-(--k-fg-muted)">
+                        {#if snapshot.profileNeedsSync}
+                            {$LL.chat.matrixSettings.needsSyncHint()}
+                        {:else}
+                            {$LL.chat.matrixSettings.upToDateHint()}
+                        {/if}
+                    </p>
                     <Button
                         type="button"
-                        variant={successFlash === "clearSuggested" ? "success" : "light"}
-                        appearance={successFlash === "clearSuggested" ? "filled" : "border"}
-                        class={`transition-all duration-200 active:scale-[0.98] ${
-                            successFlash === "clearSuggested" ? "matrix-settings-btn-success" : ""
+                        variant={successFlash === "syncAccount" ? "success" : "secondary"}
+                        class={`k-press transition-colors duration-200 ${
+                            successFlash === "syncAccount" ? "matrix-settings-btn-success" : ""
                         }`}
-                        onclick={handleClearSuggested}
+                        disabled={syncing}
+                        aria-busy={syncing}
+                        onclick={syncAccountData}
                     >
-                        {#if successFlash === "clearSuggested"}
+                        {#if syncing}
+                            <IconLoader aria-hidden="true" class="animate-spin" font-size="1.25rem" />
+                            {$LL.chat.matrixSettings.syncing()}
+                        {:else if successFlash === "syncAccount"}
                             <span
                                 class="flex items-center justify-center gap-2"
                                 in:scale={{ duration: 200, delay: 0, opacity: 0.5, start: 0.85 }}
                             >
-                                <IconCheck aria-hidden="true" font-size="1.25rem" class="shrink-0" />
+                                <IconCheck aria-hidden="true" font-size="1.25rem" class="shrink-0 k-icon-pop" />
                                 {$LL.chat.matrixSettings.actionDone()}
                             </span>
                         {:else}
-                            {$LL.chat.matrixSettings.clearSuggestedRoomsButton()}
+                            {$LL.chat.matrixSettings.syncButton()}
                         {/if}
                     </Button>
                 </div>
-            </details>
+            </section>
+
+            <section class="k-box" data-density="sm">
+                <div class="k-box-header">
+                    <h3 class="k-box-title text-xs uppercase tracking-wide text-(--k-fg-muted)">
+                        {$LL.chat.matrixSettings.securitySection()}
+                    </h3>
+                </div>
+                <div class="k-box-panel flex flex-col gap-3">
+                    <p class="m-0 text-xs text-(--k-fg-muted)">{$LL.chat.matrixSettings.securityHint()}</p>
+                    <Button
+                        type="button"
+                        variant="danger"
+                        appearance="border"
+                        dataTestId="resetKeyStorageButton"
+                        onclick={() => modals.open(resetKeyStorageConfirmationModal)}
+                    >
+                        {$LL.menu.chat.resetKeyStorageUpButtonLabel()}
+                    </Button>
+                </div>
+            </section>
+
+            <div class="k-box" data-density="sm">
+                <Collapsible
+                    title={$LL.chat.matrixSettings.advancedSection()}
+                    triggerClass="text-xs uppercase tracking-wide text-(--k-fg-muted)"
+                >
+                    <div class="mt-2 flex flex-col gap-2">
+                        <div class="k-box-panel flex items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs text-(--k-fg-muted)">
+                                    {$LL.chat.matrixSettings.matrixUserId()}
+                                </div>
+                                <div bind:this={userIdElement} class="break-all text-sm text-(--k-fg)">
+                                    {snapshot.matrixUserId}
+                                </div>
+                            </div>
+                            <CopyButton
+                                text={snapshot.matrixUserId}
+                                fallbackElement={userIdElement}
+                                label={$LL.chat.matrixSettings.copy()}
+                                copiedLabel={$LL.chat.matrixSettings.copied()}
+                                failedLabel={$LL.chat.copyFailed()}
+                                size="sm"
+                                variant="ghost"
+                                showStatus
+                            />
+                        </div>
+                        <div class="k-box-panel flex items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs text-(--k-fg-muted)">
+                                    {$LL.chat.matrixSettings.homeserver()}
+                                </div>
+                                <div bind:this={homeserverElement} class="break-all text-sm text-(--k-fg)">
+                                    {snapshot.homeserverUrl}
+                                </div>
+                            </div>
+                            <CopyButton
+                                text={snapshot.homeserverUrl}
+                                fallbackElement={homeserverElement}
+                                label={$LL.chat.matrixSettings.copy()}
+                                copiedLabel={$LL.chat.matrixSettings.copied()}
+                                failedLabel={$LL.chat.copyFailed()}
+                                size="sm"
+                                variant="ghost"
+                                showStatus
+                            />
+                        </div>
+                        <div class="k-box-panel flex flex-col gap-2">
+                            <p class="m-0 text-xs text-(--k-fg-muted)">
+                                {$LL.chat.matrixSettings.clearSuggestedRoomsHint()}
+                            </p>
+                            <Button
+                                type="button"
+                                variant={successFlash === "clearSuggested" ? "success" : "light"}
+                                appearance={successFlash === "clearSuggested" ? "filled" : "border"}
+                                class={`k-press transition-colors duration-200 ${
+                                    successFlash === "clearSuggested" ? "matrix-settings-btn-success" : ""
+                                }`}
+                                onclick={handleClearSuggested}
+                            >
+                                {#if successFlash === "clearSuggested"}
+                                    <span
+                                        class="flex items-center justify-center gap-2"
+                                        in:scale={{ duration: 200, delay: 0, opacity: 0.5, start: 0.85 }}
+                                    >
+                                        <IconCheck aria-hidden="true" font-size="1.25rem" class="shrink-0 k-icon-pop" />
+                                        {$LL.chat.matrixSettings.actionDone()}
+                                    </span>
+                                {:else}
+                                    {$LL.chat.matrixSettings.clearSuggestedRoomsButton()}
+                                {/if}
+                            </Button>
+                        </div>
+                    </div>
+                </Collapsible>
+            </div>
         {/if}
     </div>
 </div>

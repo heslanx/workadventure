@@ -5,11 +5,14 @@ import {
     registerAppFrame,
     registerMapTools,
     registerSceneExtension,
+    registerSettingsOpener,
+    registerSharedMenu,
     registerWorldSpaceExtension,
     setEmbeddedChatHost,
 } from "../ExternalModule/ClientExtensionPoints";
 import { registerCustomEmoteProvider } from "../Phaser/Entity/CustomEmotes";
 import { registerReactionsMenu } from "../ExternalModule/ReactionsMenuPort";
+import { menuVisiblilityStore } from "../Stores/MenuStore";
 import Frame from "./Shell/components/Frame.svelte";
 import Dock from "./Shell/components/Dock.svelte";
 import { shellActiveStore, shellEnabledStore } from "./Shell/stores/shellStore";
@@ -23,8 +26,10 @@ import { createSeatedPoseExtension } from "./Workplace/phaser/seatedPoseExtensio
 import { createBrowserEffectsPort } from "./Ambience/phaser/browserEffectsPort";
 import { createSceneEffectsExtension } from "./Ambience/phaser/sceneEffectsExtension";
 import PreferencesHost from "./Preferences/components/PreferencesHost.svelte";
+import { openPreferences } from "./Preferences/stores/preferencesStore";
 import { gameActions } from "./Preferences/phaser/gameActions";
 import { installGameCommands } from "./Preferences/stores/gameCommands";
+import { sharedMenu } from "./OfficeMenu/components/sharedMenu";
 import { cameraSceneAdapter } from "./OfficeMenu/phaser/cameraSceneAdapter";
 import { mapToolsAdapter } from "./OfficeMenu/phaser/mapToolsAdapter";
 import { installCameraScene } from "./OfficeMenu/stores/cameraScene";
@@ -103,6 +108,15 @@ export function installKonclui(): void {
     // is one of them, and the reactions menu shows their grid and names its favourites through the menu's port.
     registerCustomEmoteProvider(customEmoteProvider);
     registerReactionsMenu({ section: EmoteSection, describeReaction: describeNativeReaction });
+    // Every "settings" entry of upstream's bars and menus (the profile menu's, the media popover's gear) opens the
+    // preferences dialog, on the section it asks for, and not upstream's settings menu.
+    registerSettingsOpener(({ pane, from }) => {
+        menuVisiblilityStore.set(false);
+        openPreferences(pane, from);
+    });
+    // The dock avatar's profile menu (upstream's) lists the rows the logo's office menu lists: it reads their words, icons
+    // and actions from the same place, so the two menus are one row each, not two.
+    registerSharedMenu(sharedMenu);
     // The preferences dialog lives beside the app, over everything: the rail opens it with `openPreferences()`.
     const preferences = document.createElement("div");
     document.body.append(preferences);

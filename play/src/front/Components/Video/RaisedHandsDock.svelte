@@ -23,11 +23,11 @@
         data-testid="raised-hands-dock"
         transition:fly={{ x: 210, duration: 500 }}
     >
-        <div class="w-2 shrink-0 rounded-lg bg-secondary my-1"></div>
-        <div class="grow overflow-hidden rounded-lg bg-contrast/80 text-white backdrop-blur-md">
+        <div class="w-2 shrink-0 rounded-lg bg-(--k-accent) my-1"></div>
+        <div class="grow overflow-hidden rounded-lg k-chrome text-(--k-fg)">
             <button
                 type="button"
-                class="flex w-full items-center gap-2 p-2 transition-colors hover:bg-white/10"
+                class="k-focus-ring k-focus-inset flex min-h-11 w-full cursor-pointer items-center gap-2 p-2 transition-colors motion-reduce:transition-none hover:bg-(--k-hover)"
                 aria-expanded={open}
                 aria-controls="raised-hands-dock-body"
                 aria-label={$LL.actionbar.raisedHands.title()}
@@ -40,7 +40,7 @@
                     <Badge variant="secondary" size="sm">{handCount}</Badge>
                 {/if}
                 <span
-                    class="inline-flex transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]"
+                    class="inline-flex transition-transform duration-200 ease-(--k-ease-spring-turn) motion-reduce:transition-none"
                     class:rotate-180={open}
                 >
                     <ChevronDownIcon height="h-5" width="w-5" hover="" />
@@ -48,7 +48,10 @@
             </button>
 
             {#if open}
-                <div id="raised-hands-dock-body" class="max-h-[60vh] overflow-y-auto p-2 pt-0">
+                <div
+                    id="raised-hands-dock-body"
+                    class="k-scroll-y max-h-[60vh] overflow-y-auto overscroll-contain p-2 pt-0"
+                >
                     <RaisedHandsPanel />
                 </div>
             {/if}

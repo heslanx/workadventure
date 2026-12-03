@@ -49,7 +49,7 @@
 
 <div
     class={[
-        "wa-chat-item group/chatItem relative mb-[1px] text-md m-0 flex gap-2 flex-row items-center transition-all hover:bg-white/10 hover:rounded hover:!cursor-pointer pe-2 cursor-pointer w-full",
+        "wa-chat-item group/chatItem relative mb-[1px] text-md m-0 flex gap-2 flex-row items-center transition-colors hover:bg-white/10 hover:rounded hover:!cursor-pointer pe-2 cursor-pointer w-full",
         {
             "bg-white/15 rounded before:absolute before:start-0 before:inset-y-2 before:w-[3px] before:rounded-full before:bg-secondary":
                 $selectedRoomStore?.id === room.id,
@@ -74,7 +74,7 @@
                 {#if usesDefaultProximityPicture}
                     <div class="absolute overflow-hidden w-full h-full rounded-full">
                         <div
-                            class="flex items-center justify-center translate-y-[3px] group-hover/chatItem:translate-y-[0] transition-all"
+                            class="flex items-center justify-center translate-y-[3px] group-hover/chatItem:translate-y-[0] transition-transform"
                         >
                             <WokaFromUserId userId={-1} customWidth="32px" placeholderSrc="" />
                         </div>
@@ -89,8 +89,10 @@
                 <span
                     class="{chunk.match ? 'text-light-blue' : ''} {$hasUnreadMessages
                         ? 'text-white'
-                        : 'text-white/75'} cursor-default text-sm font-bold">{chunk.text}</span
+                        : 'text-white/75'} cursor-default text-sm font-bold"
                 >
+                    {chunk.text}
+                </span>
             {/each}
         </span>
     </button>

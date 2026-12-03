@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrefNote from "./PrefNote.svelte";
+
     interface Props {
         title: string;
         hint?: string;
@@ -16,13 +18,14 @@
 </script>
 
 <div class="k-pref-item">
-    <span class="k-pref-text">
+    <!-- The title and the note are the switch's label: a press on them is a press on the switch. Its name stays the
+         title alone, and the note its description. -->
+    <label class="k-pref-text" for="{id}-control">
         <b id="{id}-title">{title}</b>
-        {#if note}<small id="{id}-hint" class:k-pref-error={error !== undefined && unavailable === undefined}
-                >{note}</small
-            >{/if}
-    </span>
+        <PrefNote id="{id}-hint" text={note} error={error !== undefined && unavailable === undefined} />
+    </label>
     <button
+        id="{id}-control"
         type="button"
         class="k-pref-switch"
         role="switch"
@@ -32,6 +35,8 @@
         aria-disabled={unavailable === undefined ? undefined : "true"}
         onclick={() => {
             if (unavailable === undefined) onchange(!checked);
-        }}><i aria-hidden="true"></i></button
+        }}
     >
+        <i aria-hidden="true"></i>
+    </button>
 </div>

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from "svelte";
     import { type Writable, writable } from "svelte/store";
     import { FilterType } from "@workadventure/messages";
     import MicrophoneCloseSvg from "../images/microphone-close.svg";
@@ -13,6 +14,8 @@
     import RangeSlider from "../Input/RangeSlider.svelte";
     import { toastStore } from "../../Stores/ToastStoreSingleton";
     import TextToast from "../Toasts/TextToast.svelte";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import type { StreamCategory } from "../../Space/Streamable";
     import { IconAlertTriangle, IconUser, IconMute, IconUnMute, IconMicrophone, IconMicrophoneOff } from "@wa-icons";
 
@@ -44,8 +47,6 @@
     let canModerateFloor = $derived(
         ($userIsAdminStore || $canAskToMuteAudioOrTurnOffVideo) && spaceUser.space.filterType !== FilterType.ALL_USERS,
     );
-
-    let moreActionOpened = $state(false);
 
     function notifyMuted(message: string) {
         toastStore.addToast(TextToast, { message, theme: "success" });
@@ -111,18 +112,26 @@
 
     function giveFloor(spaceUser: SpaceUserExtended) {
         analyticsClient.trackAdminEvent("meeting.floor.given");
-        spaceUser.space.state.giveFloor(spaceUser.spaceUserId).catch((error) => console.error(error));
+        spaceUser.space.state.giveFloor(spaceUser.spaceUserId).catch((error) => {
+            console.error(error);
+            toastStore.addToast(TextToast, {
+                message: $LL.actionbar.raisedHands.actionError(),
+                theme: "danger",
+            });
+        });
         close();
     }
 
     function revokeFloor(spaceUser: SpaceUserExtended) {
         analyticsClient.trackAdminEvent("meeting.floor.revoked");
-        spaceUser.space.state.revokeFloor(spaceUser.spaceUserId).catch((error) => console.error(error));
+        spaceUser.space.state.revokeFloor(spaceUser.spaceUserId).catch((error) => {
+            console.error(error);
+            toastStore.addToast(TextToast, {
+                message: $LL.actionbar.raisedHands.actionError(),
+                theme: "danger",
+            });
+        });
         close();
-    }
-
-    function toggleActionMenu(value: boolean) {
-        moreActionOpened = value;
     }
 
     function openBlockOrReportPopup(spaceUser: SpaceUserExtended) {
@@ -140,55 +149,63 @@
     function close() {
         onClose();
     }
+
+    onMount(() => {
+        analyticsClient.trackAdminEvent("meeting.actions.opened", meetingOf(spaceUser.space));
+    });
 </script>
 
 <div
-    class="flex flex-col p-1 w-48 k-chrome rounded-lg max-h-max z-50 cursor-pointer select-none"
+    class="flex flex-col p-1 w-48 k-chrome rounded-lg max-h-max z-50 select-none"
     class:mt-[0.2rem]={!videoEnabled}
+    role="menu"
+    aria-label={$LL.camera.menu.moreAction()}
+    tabindex="-1"
+    use:focusTrap={{ cycle: false }}
+    transition:surface
     onclick={(event) => {
-        event.preventDefault();
         event.stopPropagation();
-        analyticsClient.trackAdminEvent("meeting.actions.opened", meetingOf(spaceUser.space));
-        toggleActionMenu(!moreActionOpened);
     }}
-    role="button"
-    tabindex="0"
     onkeydown={(event) => {
-        if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-        event.preventDefault();
-        toggleActionMenu(!moreActionOpened);
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        }
     }}
     onmouseleave={() => close()}
 >
     <!-- Volume control -->
     <div
-        class="flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded leading-4 text-left text-white disabled:opacity-50"
+        class="flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg) disabled:opacity-50"
         role="group"
         aria-label={$LL.audio.volumeCtrl()}
     >
         {#if $volumeStore === 0}
             <button
+                type="button"
                 onclick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
                     volumeStore.set(1);
                 }}
-                class="p-0 m-0 hit-area"
+                class="k-focus-ring p-0 m-0 hit-area-lg"
                 aria-label={$LL.a11y.videoUnmuteAudio()}
             >
-                <IconMute class="w-4 h-4 text-white flex-shrink-0" aria-hidden="true" />
+                <IconMute class="w-4 h-4 text-(--k-fg) flex-shrink-0" aria-hidden="true" />
             </button>
         {:else}
             <button
+                type="button"
                 onclick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
                     volumeStore.set(0);
                 }}
-                class="p-0 m-0 hit-area"
+                class="k-focus-ring p-0 m-0 hit-area-lg"
                 aria-label={$LL.audio.mute()}
             >
-                <IconUnMute class="w-4 h-4 text-white flex-shrink-0" aria-hidden="true" />
+                <IconUnMute class="w-4 h-4 text-(--k-fg) flex-shrink-0" aria-hidden="true" />
             </button>
         {/if}
         <div class="w-[80%] mx-auto">
@@ -208,7 +225,9 @@
     <!-- Mute audio user -->
     {#if (isModerator || $canAskToMuteAudioOrTurnOffVideo) && !isScreenSharing}
         <button
-            class="action-button mute-audio-user flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button mute-audio-user flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             onclick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -233,7 +252,7 @@
                     {/if}
                 </span>
                 {#if !$isMicrophoneEnabled}
-                    <span class="text-xs text-white/80">{$LL.camera.menu.alreadyMuted()}</span>
+                    <span class="text-xs text-(--k-fg-muted)">{$LL.camera.menu.alreadyMuted()}</span>
                 {/if}
             </span>
         </button>
@@ -242,7 +261,9 @@
     <!-- Give the floor (to a user who raised their hand) -->
     {#if canModerateFloor && !isScreenSharing && isHandRaised && !$hasFloor}
         <button
-            class="action-button give-floor-user flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button give-floor-user flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             data-testid="give-floor-user"
             onclick={(event) => {
                 event.preventDefault();
@@ -250,7 +271,7 @@
                 giveFloor(spaceUser);
             }}
         >
-            <IconMicrophone class="w-4 h-4 text-white flex-shrink-0" aria-hidden="true" />
+            <IconMicrophone class="w-4 h-4 text-(--k-fg) flex-shrink-0" aria-hidden="true" />
             {$LL.camera.menu.giveFloor()}
         </button>
     {/if}
@@ -258,7 +279,9 @@
     <!-- Revoke the floor (take it back from a current speaker) -->
     {#if canModerateFloor && !isScreenSharing && $hasFloor}
         <button
-            class="action-button revoke-floor-user flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button revoke-floor-user flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             data-testid="revoke-floor-user"
             onclick={(event) => {
                 event.preventDefault();
@@ -266,7 +289,7 @@
                 revokeFloor(spaceUser);
             }}
         >
-            <IconMicrophoneOff class="w-4 h-4 text-white flex-shrink-0" aria-hidden="true" />
+            <IconMicrophoneOff class="w-4 h-4 text-(--k-fg) flex-shrink-0" aria-hidden="true" />
             {$LL.camera.menu.revokeFloor()}
         </button>
     {/if}
@@ -274,7 +297,9 @@
     <!-- Mute audio every body -->
     {#if isModerator}
         <button
-            class="action-button flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             onclick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -289,8 +314,10 @@
     <!-- Mute video -->
     {#if (isModerator || $canAskToMuteAudioOrTurnOffVideo) && !isScreenSharing}
         <button
+            type="button"
+            role="menuitem"
             id="mute-video-user"
-            class="action-button flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            class="k-menu-row k-focus-ring action-button flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             onclick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -310,7 +337,7 @@
                     {/if}
                 </span>
                 {#if !$isVideoEnabled}
-                    <span class="text-xs text-white/80">{$LL.camera.menu.videoAlreadyOff()}</span>
+                    <span class="text-xs text-(--k-fg-muted)">{$LL.camera.menu.videoAlreadyOff()}</span>
                 {/if}
             </span>
         </button>
@@ -319,7 +346,9 @@
     <!-- Mute video every body -->
     {#if isModerator}
         <button
-            class="action-button flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             onclick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -348,7 +377,9 @@
     <!-- Show visit card-->
     {#if spaceUser.visitCardUrl}
         <button
-            class="action-button flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+            type="button"
+            role="menuitem"
+            class="k-menu-row k-focus-ring action-button flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
             onclick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -361,7 +392,9 @@
     {/if}
     <!-- Block or report user -->
     <button
-        class="action-button flex gap-2 items-center hover:bg-white/10 aria-disabled:hover:bg-transparent aria-disabled:cursor-not-allowed m-0 p-2 w-full text-sm rounded leading-4 text-left text-white"
+        type="button"
+        role="menuitem"
+        class="k-menu-row k-focus-ring action-button flex gap-2 items-center m-0 p-2 w-full text-sm rounded leading-4 text-left text-(--k-fg)"
         onclick={(event) => {
             event.preventDefault();
             event.stopPropagation();

@@ -7,10 +7,12 @@
         ChatMessageType,
         ChatReadReceipts,
         ChatRoomMember,
+        ChatThread,
         ChatThreadSummary,
     } from "../../Connection/ChatConnection";
     import type { WorkAdventureComponent } from "../../../../types/component";
     import LL, { locale } from "../../../../i18n/i18n-svelte";
+    import { warningMessageStore } from "../../../Stores/ErrorStore";
     import AvatarBox from "../../../Components/UI/Avatar.svelte";
     import Avatar from "../Avatar.svelte";
 
@@ -163,8 +165,18 @@
     );
 
     async function openThread() {
-        const thread = await message.openThread?.();
+        if (!message.openThread) {
+            return;
+        }
+        let thread: ChatThread | undefined;
+        try {
+            thread = await message.openThread();
+        } catch (error) {
+            console.error(error);
+        }
+        // Every way in (the options, the sheet, the summary under the message) lands here: say it did not open.
         if (!thread) {
+            warningMessageStore.addWarningMessage($LL.chat.thread.openError(), { closable: true });
             return;
         }
 
@@ -262,15 +274,15 @@
     <span
         class="float-right ms-2 mt-1 inline-flex items-center gap-1 text-xxs leading-4 {isMyMessage
             ? 'text-white/85'
-            : 'text-white/60'}"
+            : 'text-(--k-fg-muted)'}"
     >
         {#if $isModified && !$isDeleted}
             <span>({$LL.chat.messageEdited()})</span>
         {/if}
         {#if showTime}
-            <time class="font-condensed text-nowrap" datetime={date?.toISOString()} title={fullDateLabel}
-                >{timeLabel}</time
-            >
+            <time class="font-condensed text-nowrap" datetime={date?.toISOString()} title={fullDateLabel}>
+                {timeLabel}
+            </time>
         {/if}
         {#if showTime && hasReadReceipt && !hasReaders && readReceipts !== undefined}
             <MessageReadReceipt messageId={id} receipts={readReceipts} showReaders={false} members={roomMembersList} />
@@ -284,7 +296,7 @@
     tabindex="-1"
     class={`${isMyMessage && "self-end flex-row-reverse relative"} ${
         messageFromSystem && "justify-center"
-    } select-text block-user-action messageContainer items-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/70`}
+    } k-focus-ring k-focus-inset select-text block-user-action messageContainer items-center rounded`}
     class:selecting
     bind:this={messageRef}
     use:longPress={openActionSheet}
@@ -324,11 +336,13 @@
             {#if showNameHeader}
                 <div class="w-full h-fit text-xs px-2 flex items-end gap-2 overflow-x-hidden" data-options-obstacle>
                     {#snippet senderName()}
-                        <span class="text-nowrap text-sm font-bold text-white"
-                            >{sender?.username}{#if waDisplayNameParens}<span
-                                    class="text-xs font-normal opacity-75 ml-0.5">({waDisplayNameParens})</span
-                                >{/if}</span
-                        >
+                        <span class="text-nowrap text-sm font-bold text-white">
+                            {sender?.username}{#if waDisplayNameParens}<span
+                                    class="text-xs font-normal opacity-75 ml-0.5"
+                                >
+                                    ({waDisplayNameParens})
+                                </span>{/if}
+                        </span>
                     {/snippet}
                     <!-- The name is a door to the same actions as the user list (talk, follow, invite, card). -->
                     {#if sender}
@@ -342,7 +356,7 @@
                     {/if}
                     {#if mentionsMe}
                         <span
-                            class="flex items-center gap-1 text-nowrap text-xs font-medium text-danger-500"
+                            class="flex items-center gap-1 text-nowrap text-xs font-medium text-(--k-danger-text)"
                             data-testid="messageMentionsMe"
                         >
                             <IconAt aria-hidden="true" font-size={14} />
@@ -384,11 +398,13 @@
                 {:else}
                     {#if replyDepth > 0}
                         {#snippet quotedSenderName()}
-                            <span
-                                >{isMyMessage ? $LL.chat.you() : sender?.username}{#if waDisplayNameParens}<span
-                                        class="text-xxs font-normal ml-0.5">({waDisplayNameParens})</span
-                                    >{/if}</span
-                            >
+                            <span>
+                                {isMyMessage ? $LL.chat.you() : sender?.username}{#if waDisplayNameParens}<span
+                                        class="text-xxs font-normal ml-0.5"
+                                    >
+                                        ({waDisplayNameParens})
+                                    </span>{/if}
+                            </span>
                         {/snippet}
                         <div class="px-2 pt-1 text-xxs font-bold">
                             {#if sender && !isMyMessage}
@@ -435,9 +451,7 @@
                             ? 'start-0'
                             : 'end-0'}"
                     >
-                        <div
-                            class="rounded-lg p-0.5 bg-contrast border border-solid border-white/15 shadow-lg ring-2 ring-contrast"
-                        >
+                        <div class="k-chrome rounded-lg p-0.5">
                             <MessageOptions {message} {messageRef} onOpenThread={openThread} />
                         </div>
                     </div>
@@ -499,7 +513,7 @@
 
     /* Hidden, it must not catch the pointer: it sits over the message above. Keyboard focus still reaches it. */
     .options {
-        transition: all 0.2s ease-in-out;
+        transition: opacity 0.2s ease-in-out;
         opacity: 0;
         pointer-events: none;
     }
@@ -521,7 +535,9 @@
         min-width: 180px;
         overflow-wrap: anywhere;
         position: relative;
-        transition: all 0.2s ease-in-out 0s;
+        transition:
+            background-color 0.2s ease-in-out 0s,
+            opacity 0.2s ease-in-out 0s;
     }
 
     .message.my:hover {

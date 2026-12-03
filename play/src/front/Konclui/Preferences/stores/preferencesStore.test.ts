@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { get } from "svelte/store";
+import { askedToLeave, askToLeave, stopAsking } from "./leaveGuard";
 import { closePreferences, openPreferences, preferencesStore, showPane } from "./preferencesStore";
 
 describe("preferencesStore", () => {
     afterEach(() => {
         closePreferences();
+        stopAsking();
         document.body.replaceChildren();
     });
 
@@ -48,5 +50,25 @@ describe("preferencesStore", () => {
 
         expect(get(preferencesStore).open).toBe(false);
         expect(document.activeElement).toBe(gear);
+    });
+
+    it("drops the question a row asked about leaving the office when the dialog closes", () => {
+        openPreferences("profile");
+        askToLeave("avatar");
+        expect(get(askedToLeave)).toBe("avatar");
+
+        closePreferences();
+
+        expect(get(askedToLeave)).toBeUndefined();
+    });
+
+    it("keeps the question open while the dialog switches to another section's rows, until that row's section goes", () => {
+        openPreferences("profile");
+        askToLeave("avatar");
+
+        showPane("shortcuts");
+
+        // The section's own rows close it when they unmount (LeaveRow); the store alone keeps the one that asked.
+        expect(get(askedToLeave)).toBe("avatar");
     });
 });

@@ -42,6 +42,7 @@
     import CloseChatMenuItem from "../../../Components/ActionBar/MenuIcons/CloseChatMenuItem.svelte";
     import MediaSettingsList from "../../../Components/ActionBar/MediaSettingsList/MediaSettingsList.svelte";
     import SilentBlock from "../../../Components/ActionBar/SilentBlock.svelte";
+    import Tooltip from "../../../Components/UI/Tooltip.svelte";
     import CallIndicator from "../../Presence/components/CallIndicator.svelte";
     import AmbientSoundButton from "../../Focus/components/AmbientSoundButton.svelte";
     import DeskButton from "../../Focus/components/DeskButton.svelte";
@@ -136,21 +137,23 @@
                 {#if !$inExternalServiceStore && $proximityMeetingStore && $myMicrophoneStore}
                     <MicrophoneMenuItem />
                 {/if}
-                <button
-                    class="media-settings k-press"
-                    type="button"
-                    aria-label={$LL.konclui.mediaSettings()}
-                    aria-expanded={$mediaSettingsOpenStore}
-                    data-testid="media-settings-toggle-button"
-                    onclick={(event) => {
-                        // The panel closes on a click outside it: this click must not reach it as the first one.
-                        event.stopPropagation();
-                        event.preventDefault();
-                        mediaSettingsOpenStore.set(!$mediaSettingsOpenStore);
-                    }}
-                >
-                    <IconChevronUp font-size="16" />
-                </button>
+                <Tooltip text={$LL.konclui.mediaSettings()} placement="top">
+                    <button
+                        class="media-settings k-press"
+                        type="button"
+                        aria-label={$LL.konclui.mediaSettings()}
+                        aria-expanded={$mediaSettingsOpenStore}
+                        data-testid="media-settings-toggle-button"
+                        onclick={(event) => {
+                            // The panel closes on a click outside it: this click must not reach it as the first one.
+                            event.stopPropagation();
+                            event.preventDefault();
+                            mediaSettingsOpenStore.set(!$mediaSettingsOpenStore);
+                        }}
+                    >
+                        <IconChevronUp font-size="16" aria-hidden="true" />
+                    </button>
+                </Tooltip>
                 {#if !$inExternalServiceStore && $myCameraStore}
                     <CameraMenuItem />
                 {/if}
@@ -274,7 +277,7 @@
         width: 36px;
         height: 36px;
         min-width: 36px;
-        border-radius: 10px;
+        border-radius: var(--k-radius-control);
         padding: 4px;
         margin: 0;
     }
@@ -292,8 +295,11 @@
         border: 0;
         cursor: pointer;
     }
-    .media-settings:hover {
-        background: var(--k-hover);
+    /* A hover fill only where there is a pointer to hover: a tap would leave it behind (konclui.css, `.k-lift`). */
+    @media (hover: hover) {
+        .media-settings:hover {
+            background: var(--k-hover);
+        }
     }
     /* The reference's chevron beside the microphone: a narrow button that opens the media settings. */
     .dock-controls .media-settings {
@@ -310,13 +316,15 @@
         background: transparent;
         color: var(--k-fg);
     }
-    .dock-controls > :global(div > button.bg-danger:hover),
-    .dock-devices > :global(div > button.bg-danger:hover) {
-        background: var(--k-hover);
+    @media (hover: hover) {
+        .dock-controls > :global(div > button.bg-danger:hover),
+        .dock-devices > :global(div > button.bg-danger:hover) {
+            background: var(--k-hover);
+        }
     }
     .dock-profile {
         flex: 0 0 auto;
-        border-radius: 10px;
+        border-radius: var(--k-radius-control);
     }
     .dock-profile :global([data-testid="action-user"] > div) {
         height: 36px;
@@ -387,7 +395,7 @@
         outline-offset: 2px;
     }
     /*
-     * A phone keeps the 36px buttons, so the dock stays on one row, and widens what a finger can hit to 42x44.
+     * A phone keeps the 36px buttons, so the dock stays on one row, and widens what a finger can hit to 44x44.
      * Only a button that is positioned takes the wider area: on any other one it would cover an ancestor instead.
      */
     @media (max-width: 767px) {
@@ -412,12 +420,34 @@
             width: 36px;
             min-width: 36px;
         }
+        .dock-profile :global([role="button"]) {
+            position: relative;
+        }
         .dock-controls > :global(div > button.relative[data-testid]::after),
         .dock-devices > :global(div > button.relative[data-testid]::after),
+        .dock-profile :global([role="button"]::after),
         .media-settings::after {
             content: "";
             position: absolute;
-            inset: -4px -3px;
+            inset: -4px;
+        }
+    }
+    @media (pointer: coarse) {
+        .media-settings,
+        .dock-profile :global([role="button"]) {
+            position: relative;
+        }
+        .dock-controls .media-settings {
+            width: 36px;
+            min-width: 36px;
+        }
+        .dock-controls > :global(div > button.relative[data-testid]::after),
+        .dock-devices > :global(div > button.relative[data-testid]::after),
+        .dock-profile :global([role="button"]::after),
+        .media-settings::after {
+            content: "";
+            position: absolute;
+            inset: -4px;
         }
     }
     @media (prefers-reduced-motion: reduce) {

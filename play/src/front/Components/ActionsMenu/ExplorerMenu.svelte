@@ -199,7 +199,7 @@
             >
                 <IconPlus aria-hidden="true" />
                 <div
-                    class="-right-60 opacity-0 group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-all text-white pointer-events-none select-none"
+                    class="right-11 translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-[opacity,transform] motion-reduce:transition-none text-white pointer-events-none select-none"
                 >
                     {$LL.mapEditor.explorer.zoomIn()}
                 </div>
@@ -218,7 +218,7 @@
             >
                 <IconMinus aria-hidden="true" />
                 <div
-                    class="-right-60 opacity-0 group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-all text-white pointer-events-none select-none"
+                    class="right-11 translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-[opacity,transform] motion-reduce:transition-none text-white pointer-events-none select-none"
                 >
                     {$LL.mapEditor.explorer.zoomOut()}
                 </div>
@@ -233,7 +233,7 @@
             >
                 <IconMapSearch aria-hidden="true" />
                 <div
-                    class="-right-60 opacity-0 group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-all text-white pointer-events-none select-none"
+                    class="right-11 translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-[opacity,transform] motion-reduce:transition-none text-white pointer-events-none select-none"
                 >
                     {$LL.mapEditor.explorer.title()}
                 </div>
@@ -248,7 +248,7 @@
             >
                 <IconFocusCentered aria-hidden="true" />
                 <div
-                    class="-right-60 opacity-0 group-hover:opacity-100 group-hover:right-11 group-focus-visible:opacity-100 group-focus-visible:right-11 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-all text-white pointer-events-none select-none"
+                    class="right-11 translate-x-2 opacity-0 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0 absolute bg-contrast/90 text-sm px-2 py-1 rounded whitespace-nowrap transition-[opacity,transform] motion-reduce:transition-none text-white pointer-events-none select-none"
                 >
                     {$LL.mapEditor.explorer.showMyLocation()}
                 </div>

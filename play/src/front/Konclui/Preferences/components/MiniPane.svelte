@@ -30,6 +30,7 @@
 <PrefRow
     title={$LL.konclui.preferences.mini.openNow()}
     hint={$LL.konclui.preferences.mini.openNowHint()}
+    kind="outside"
     unavailable={openNowUnavailable}
     onclick={() => {
         closePreferences();

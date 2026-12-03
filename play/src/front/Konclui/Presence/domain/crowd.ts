@@ -31,6 +31,7 @@ export function isSameCrowd(a: CrowdReading | undefined, b: CrowdReading | undef
                 person.spaceUserId === other.spaceUserId &&
                 person.name === other.name &&
                 person.status === other.status &&
+                person.chatId === other.chatId &&
                 isSamePlace(person.place, other.place)
             );
         })

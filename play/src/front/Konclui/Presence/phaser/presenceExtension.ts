@@ -53,6 +53,8 @@ function crowdOf(
             name: person.name,
             status: context.remotePlayers.get(person.id)?.availabilityStatus,
             place: placeOf(areas, character),
+            // What a direct conversation with the person is opened by; the scene holds it for the people it sees.
+            chatId: context.remotePlayers.get(person.id)?.chatID,
         });
     }
     return {

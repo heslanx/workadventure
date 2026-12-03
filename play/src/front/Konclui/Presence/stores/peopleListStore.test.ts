@@ -165,6 +165,14 @@ describe("the people panel's state, everyone", () => {
         expect(state.users.get(`${ROOM}_2`)).toBe(people[2]);
     });
 
+    it("carries each session's chat account into its row", () => {
+        const ana = { ...user(2, "Ana"), chatID: "@ana:chat.example" } as unknown as SpaceUserExtended;
+        view.set(everyone([user(1, "Eu"), ana, user(3, "Zeca")]));
+        publishCrowd(crowd());
+
+        expect(get(peoplePanelStore).rows.map((row) => row.chatId)).toEqual(["@ana:chat.example", undefined]);
+    });
+
     it("says the player is alone when the roster holds nobody else", () => {
         view.set(everyone([user(1, "Eu")]));
         publishCrowd(crowd());

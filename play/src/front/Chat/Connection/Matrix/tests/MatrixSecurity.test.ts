@@ -392,7 +392,8 @@ describe("MatrixSecurity", () => {
             const matrixSecurity = new MatrixSecurity(undefined);
 
             matrixSecurity.updateMatrixClientStore(mockMatrixClient);
-            matrixSecurity["restoreBackupMessages"] = vi.fn();
+            const restoreBackupMessages = vi.fn();
+            matrixSecurity["restoreBackupMessages"] = restoreBackupMessages;
 
             await matrixSecurity.initClientCryptoConfiguration();
 
@@ -401,7 +402,7 @@ describe("MatrixSecurity", () => {
             expect(mockCrypto.bootstrapCrossSigning).toHaveBeenCalledOnce();
             expect(mockCrypto.bootstrapSecretStorage).toHaveBeenCalledOnce();
 
-            expect(matrixSecurity["restoreBackupMessages"]).toHaveBeenCalledOnce();
+            expect(restoreBackupMessages).toHaveBeenCalledOnce();
         });
         it("should call bootstrap and should not restore backup message function when crossSigning is not ready and keybackupinfo is null ", async () => {
             const mockCrypto = {
@@ -419,7 +420,8 @@ describe("MatrixSecurity", () => {
             const matrixSecurity = new MatrixSecurity(undefined);
 
             matrixSecurity.updateMatrixClientStore(mockMatrixClient);
-            matrixSecurity["restoreBackupMessages"] = vi.fn();
+            const restoreBackupMessages = vi.fn();
+            matrixSecurity["restoreBackupMessages"] = restoreBackupMessages;
 
             await matrixSecurity.initClientCryptoConfiguration();
 
@@ -428,7 +430,7 @@ describe("MatrixSecurity", () => {
             expect(mockCrypto.bootstrapCrossSigning).toHaveBeenCalledOnce();
             expect(mockCrypto.bootstrapSecretStorage).toHaveBeenCalledOnce();
 
-            expect(matrixSecurity["restoreBackupMessages"]).not.toHaveBeenCalledOnce();
+            expect(restoreBackupMessages).not.toHaveBeenCalledOnce();
         });
         it("should not call bootstrap and should not restore backup message function when crossSigning is not ready and keybackupinfo is null ", async () => {
             const mockCrypto = {
@@ -446,7 +448,8 @@ describe("MatrixSecurity", () => {
             const matrixSecurity = new MatrixSecurity(undefined);
 
             matrixSecurity.updateMatrixClientStore(mockMatrixClient);
-            matrixSecurity["restoreBackupMessages"] = vi.fn();
+            const restoreBackupMessages = vi.fn();
+            matrixSecurity["restoreBackupMessages"] = restoreBackupMessages;
 
             await matrixSecurity.initClientCryptoConfiguration();
 
@@ -455,7 +458,7 @@ describe("MatrixSecurity", () => {
             expect(mockCrypto.bootstrapCrossSigning).not.toHaveBeenCalledOnce();
             expect(mockCrypto.bootstrapSecretStorage).not.toHaveBeenCalledOnce();
 
-            expect(matrixSecurity["restoreBackupMessages"]).toHaveBeenCalledOnce();
+            expect(restoreBackupMessages).toHaveBeenCalledOnce();
         });
         it("should set initializingEncryptionPromise to undefined when we catch a error during the initialization", async () => {
             const mockCrypto = {

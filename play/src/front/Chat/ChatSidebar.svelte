@@ -148,9 +148,9 @@
         class="chatWindow p-0 {embedded ? '' : '!min-w-[320px] max-sm:!min-w-[150px] bg-contrast/95 backdrop-blur-md'}"
     >
         {#if $hideActionBarStoreBecauseOfChatBar && isInSpecificDiscussion}
-            <div class="close-window absolute end-2 top-3 rounded-sm p-1 bg-contrast/80 z-50">
+            <div class="close-window absolute end-2 top-3 rounded-sm p-1 bg-(--k-chrome) z-50">
                 <button
-                    class="hover:bg-white/10 rounded aspect-square w-8 h-8 m-0 flex items-center justify-center !text-white"
+                    class="hit-area-lg k-focus-ring k-press hover:bg-(--k-hover) rounded-(--k-radius-inner) aspect-square w-8 h-8 m-0 flex items-center justify-center !text-(--k-fg) transition-colors"
                     data-testid="closeChatButton"
                     aria-label={$LL.chat.closeChat()}
                     onclick={closeChat}
@@ -165,7 +165,7 @@
             <!-- A focusable separator is the WAI-ARIA window splitter pattern, which Svelte's a11y rules don't know. -->
             <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
             <div
-                class="!absolute !end-1 !top-0 !bottom-0 !z-20 !m-auto !w-1 !h-32 !bg-white !rounded !cursor-col-resize select-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                class="k-focus-ring !absolute !end-1 !top-0 !bottom-0 !z-20 !m-auto !w-1 !h-32 !bg-white/60 hover:!bg-white focus-visible:!bg-(--k-accent) !rounded !cursor-col-resize select-none"
                 id="resize-bar"
                 role="separator"
                 tabindex="0"

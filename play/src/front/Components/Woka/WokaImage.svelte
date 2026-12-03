@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount, onDestroy } from "svelte";
+    import { untrack } from "svelte";
     import type { WokaData, WokaTexture } from "./WokaTypes";
 
     interface Props {
@@ -22,12 +22,9 @@
 
     const bodyPartOrder = ["body", "eyes", "hair", "clothes", "hat", "accessory", "woka"];
 
-    let canvas: HTMLCanvasElement;
-    let ctx: CanvasRenderingContext2D;
+    let canvas: HTMLCanvasElement = $state()!;
+    let ctx: CanvasRenderingContext2D | null = null;
     let images: Record<string, HTMLImageElement> = {};
-    let frame: number = 0;
-
-    let raf: number;
 
     function findTextureUrl(bodyPart: string): string | null {
         const textureId = selectedTextures?.[bodyPart];
@@ -39,51 +36,46 @@
         return null;
     }
 
-    function loadImages() {
-        images = {};
-        for (const part of bodyPartOrder) {
-            const url = findTextureUrl(part);
-            if (url) {
-                const img = new window.Image();
-                img.src = url;
-                // Load image with CORS headers to populate the cache with CORS headers
-                img.crossOrigin = "user-credentials";
-                images[part] = img;
-            }
-        }
-    }
-
-    function draw() {
+    function draw(drawDirection: number, size: number) {
+        if (!ctx) return;
         ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = false;
         for (const part of bodyPartOrder) {
             const img = images[part];
-            ctx.imageSmoothingEnabled = false;
-            if (img && img.complete) {
-                ctx.drawImage(img, frame * 32, direction * 32, 32, 32, 0, 0, canvasSize, canvasSize);
+            if (img && img.complete && img.naturalWidth > 0) {
+                ctx.drawImage(img, 0, drawDirection * 32, 32, 32, 0, 0, size, size);
             }
         }
-    }
-
-    function animate() {
-        draw();
-        raf = requestAnimationFrame(animate);
     }
 
     $effect(() => {
-        if (selectedTextures) {
-            loadImages();
+        const textures = bodyPartOrder.map((part) => ({ part, url: findTextureUrl(part) }));
+        let active = true;
+        images = {};
+        for (const { part, url } of textures) {
+            if (!url) continue;
+            const img = new window.Image();
+            images[part] = img;
+            img.onload = img.onerror = () => {
+                if (active) untrack(() => draw(direction, canvasSize));
+            };
+            // An invalid crossorigin value was previously interpreted by browsers as anonymous.
+            img.crossOrigin = "anonymous";
+            img.src = url;
         }
+        untrack(() => draw(direction, canvasSize));
+
+        return () => {
+            active = false;
+            for (const img of Object.values(images)) {
+                img.onload = img.onerror = null;
+            }
+        };
     });
 
-    onMount(() => {
-        const context = canvas.getContext("2d");
-        if (!context) return;
-        ctx = context;
-        loadImages();
-        animate();
-    });
-    onDestroy(() => {
-        cancelAnimationFrame(raf);
+    $effect(() => {
+        ctx = canvas?.getContext("2d") ?? null;
+        draw(direction, canvasSize);
     });
 </script>
 

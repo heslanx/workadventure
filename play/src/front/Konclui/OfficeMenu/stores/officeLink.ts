@@ -1,5 +1,6 @@
 import { get } from "svelte/store";
 import { invitePreferencesStore } from "../../../Stores/InvitePreferencesStore";
+import { copyToClipboard } from "../../../Utils/copyToClipboard";
 import { inviteLink } from "../../Preferences/domain/mediaChoices";
 import { playerPosition, startPositionNames } from "../../Preferences/stores/gameCommands";
 import { reportLinkCopied } from "../../Preferences/stores/generalSettings";
@@ -22,6 +23,12 @@ export function currentOfficeLink(): string {
 
 /** Copies the office link to the clipboard. It rejects when the browser refuses, and nothing is counted then. */
 export async function copyOfficeLink(): Promise<void> {
-    await navigator.clipboard.writeText(currentOfficeLink());
+    const result = await copyToClipboard(currentOfficeLink());
+    if (!result.ok) {
+        if (result.reason === "unavailable") {
+            console.error("[konclui] office menu: clipboard is unavailable");
+        }
+        throw result.error instanceof Error ? result.error : new Error(`Clipboard copy ${result.reason}`);
+    }
     reportLinkCopied();
 }

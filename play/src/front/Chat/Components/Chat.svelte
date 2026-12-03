@@ -3,6 +3,8 @@
     import { navChat } from "../Stores/ChatStore";
     import { INITIAL_SIDEBAR_WIDTH } from "../../Stores/ChatStore";
     import LL from "../../../i18n/i18n-svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
+    import Skeleton from "../../Components/UI/Skeleton.svelte";
     import RoomUserList from "./UserList/RoomUserList.svelte";
     import RoomList from "./RoomList.svelte";
     import ChatLoader from "./ChatLoader.svelte";
@@ -50,9 +52,13 @@
             {/if}
         {:else if $navChat.key === "users"}
             {#await userProviderMergerPromise}
-                <div></div>
+                <div class="p-4" role="status" aria-busy="true" aria-label={$LL.chat.loadingUsers()}>
+                    <Skeleton lines={5} label={$LL.chat.loadingUsers()} />
+                </div>
             {:then userProviderMerger}
                 <RoomUserList {userProviderMerger} />
+            {:catch}
+                <EmptyState role="alert" size="sm" description={$LL.chat.matrixUserSelect.failedToLoadUsers()} />
             {/await}
         {:else if $navChat.key === "settings"}
             <ChatSettings />

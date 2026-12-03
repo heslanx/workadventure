@@ -102,17 +102,22 @@
                 <span class="k-pref-text">
                     <b>{t.version()}</b>
                     {#if status !== "unknown"}
-                        <small role="status" class:k-pref-warning={status === "belowMinimum"}
-                            >{t.status[status]()}</small
-                        >
+                        <small role="status" class:k-pref-warning={status === "belowMinimum"}>
+                            {t.status[status]()}
+                        </small>
                     {/if}
                 </span>
-                <span class="k-pref-value" data-testid="desktop-installed-version"
-                    >{installed ?? t.unknownVersion()}</span
-                >
+                <span class="k-pref-value" data-testid="desktop-installed-version">
+                    {installed ?? t.unknownVersion()}
+                </span>
             </div>
             {#if openDesktopSettings}
-                <PrefRow title={t.openSettings()} hint={t.openSettingsHint()} onclick={() => openDesktopSettings()} />
+                <PrefRow
+                    title={t.openSettings()}
+                    hint={t.openSettingsHint()}
+                    kind="outside"
+                    onclick={() => openDesktopSettings()}
+                />
             {/if}
             {#if startAtLogin !== undefined}
                 <PrefToggle
@@ -151,9 +156,9 @@
                             <b>{t.restartNeeded()}</b>
                             {#if windowMode.saved === "wayland"}<small>{t.waylandAfterRestart()}</small>{/if}
                         </span>
-                        <button type="button" class="k-pref-button" onclick={() => desktop?.windowMode?.restart()}
-                            >{t.restartNow()}</button
-                        >
+                        <button type="button" class="k-pref-button" onclick={() => desktop?.windowMode?.restart()}>
+                            {t.restartNow()}
+                        </button>
                     </div>
                 {/if}
             {/if}
@@ -161,16 +166,15 @@
         {#if policy.recommendedVersion || policy.minimumVersion}
             <div class="k-pref-item">
                 <span class="k-pref-text">
-                    {#if policy.recommendedVersion}<small>{t.recommendedVersion()}: {policy.recommendedVersion}</small
-                        >{/if}
+                    {#if policy.recommendedVersion}<small>
+                            {t.recommendedVersion()}: {policy.recommendedVersion}
+                        </small>{/if}
                     {#if policy.minimumVersion}<small>{t.minimumVersion()}: {policy.minimumVersion}</small>{/if}
                 </span>
             </div>
         {/if}
         {#if downloadUrl}
-            <a class="k-pref-row" href={downloadUrl} target="_blank" rel="noopener noreferrer">
-                <span class="k-pref-text"><b>{t.download()}</b><small>{t.downloadHint()}</small></span>
-            </a>
+            <PrefRow title={t.download()} hint={t.downloadHint()} kind="outside" href={downloadUrl} />
         {/if}
     </PrefSection>
     <p class="k-pref-note">{t.managed()}</p>

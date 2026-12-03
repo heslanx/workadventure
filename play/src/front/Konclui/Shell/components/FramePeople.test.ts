@@ -9,9 +9,13 @@ import type { SpaceInterface } from "../../../Space/SpaceInterface";
 // page is replaced: the game manager and the chat sidebar, the office menu and the two chips over the map.
 const managed = vi.hoisted((): { room: Room | undefined } => ({ room: undefined }));
 
-vi.mock("../../../Phaser/Game/GameManager", () => ({
-    gameManager: { getCurrentGameScene: () => ({ room: managed.room }) },
-}));
+vi.mock("../../../Phaser/Game/GameManager", async () => {
+    const { readable } = await import("svelte/store");
+    return {
+        // No chat connection: the rail's chat button reads the unread count from it, and counts nothing.
+        gameManager: { getCurrentGameScene: () => ({ room: managed.room }), chatConnectionStore: readable(undefined) },
+    };
+});
 vi.mock("../../../Phaser/Game/GameScene", () => ({}));
 vi.mock("../../../Chat/Connection/Matrix/getMatrixSecurity", () => ({ getMatrixSecurity: vi.fn() }));
 vi.mock("../../../Stores/PwaInstallStore", async () => {
@@ -128,7 +132,8 @@ describe("the shell's people panel", () => {
         return button;
     };
     const peopleButton = () => {
-        const button = target.querySelector<HTMLButtonElement>('nav.rail button[aria-label="konclui.people"]');
+        // The name carries the headcount ("konclui.people, ..."): the comma tells it from the search button.
+        const button = target.querySelector<HTMLButtonElement>('nav.rail button[aria-label^="konclui.people,"]');
         if (!button) throw new Error("no people button in the rail");
         return button;
     };
@@ -179,7 +184,7 @@ describe("the shell's people panel", () => {
             flushSync();
 
             expect(panelOpen()).toBe(false);
-            expect(target.querySelector('[role="status"]')?.textContent).toBe("konclui.rosterUnavailable");
+            expect(target.querySelector('[role="status"]')?.textContent?.trim()).toBe("konclui.rosterUnavailable");
             expect(target.contains(document.activeElement) && document.activeElement !== searchButton()).toBe(false);
         });
     });

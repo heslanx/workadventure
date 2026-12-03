@@ -11,6 +11,8 @@
     } from "../../Connection/ChatConnection";
     import Button from "../../../Components/UI/Button.svelte";
     import Alert from "../../../Components/UI/Alert.svelte";
+    import EmptyState from "../../../Components/UI/EmptyState.svelte";
+    import Skeleton from "../../../Components/UI/Skeleton.svelte";
     import { notificationPlayingStore } from "../../../Stores/NotificationStore";
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import SelectMatrixUser from "../SelectMatrixUser.svelte";
@@ -30,7 +32,7 @@
     let canInvite = $derived(room.hasPermissionTo("invite"));
 
     let loadingMembers = $state(true);
-    let membersLoadingError: string | undefined = $state(undefined);
+    let membersLoadFailed = $state(false);
     let invitations: { value: string; label: string }[] = $state([]);
     let sendingInvitations = $state(false);
     let invitationError: string | undefined = $state(undefined);
@@ -55,11 +57,11 @@
     async function loadMembers() {
         try {
             loadingMembers = true;
-            membersLoadingError = undefined;
+            membersLoadFailed = false;
             await room.ensureMembersInitialized();
         } catch (error) {
             console.error(error);
-            membersLoadingError = error instanceof Error ? error.message : String(error);
+            membersLoadFailed = true;
         } finally {
             loadingMembers = false;
         }
@@ -146,33 +148,36 @@
     {/if}
 
     <div
-        class="flex-1 overflow-y-auto px-3 py-3"
+        class="flex-1 overflow-y-auto k-scroll-y overscroll-contain px-3 py-3"
         use:rovingFocus={{ items: "[data-member-row]", arrowRightOpensMenu: true }}
     >
         {#if loadingMembers}
             <div
-                class="flex flex-col items-center justify-center gap-3 py-10"
+                class="flex flex-col gap-3 py-4"
+                role="status"
+                aria-busy="true"
+                aria-label={$LL.chat.loadingUsers()}
                 data-testid="roomSidePanelParticipantsLoading"
             >
-                <div class="animate-[spin_2s_linear_infinite] text-white/80">
-                    <IconLoader aria-hidden="true" font-size="2em" />
-                </div>
-                <p class="text-sm text-white/60">{$LL.chat.loadingUsers()}</p>
+                <Skeleton lines={4} label={$LL.chat.loadingUsers()} />
             </div>
-        {:else if membersLoadingError}
-            <div class="flex flex-col items-center justify-center gap-3 py-8 px-2 text-center">
-                <p class="text-sm text-red-100">{$LL.chat.manageRoomUsers.error()} : {membersLoadingError}</p>
+        {:else if membersLoadFailed}
+            <div
+                class="flex flex-col items-center justify-center gap-3 py-8 px-2 text-center"
+                role="alert"
+                data-testid="roomSidePanelParticipantsError"
+            >
+                <p class="m-0 text-sm text-(--k-danger-text)">{$LL.chat.participantsLoadFailed()}</p>
                 <Button variant="secondary" onclick={() => loadMembers().catch((e) => console.error(e))}>
-                    {$LL.chat.load()}
+                    {$LL.chat.connectionErrorRetry()}
                 </Button>
             </div>
         {:else if joined.length === 0}
-            <div
-                class="rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-sm opacity-60"
-                data-testid="roomSidePanelParticipantsEmpty"
-            >
-                {$LL.chat.roomPanel.participantsEmpty()}
-            </div>
+            <EmptyState
+                size="sm"
+                dataTestId="roomSidePanelParticipantsEmpty"
+                description={$LL.chat.roomPanel.participantsEmpty()}
+            />
         {:else}
             <div class="flex flex-col gap-4">
                 {#each [{ key: "joined", title: $LL.chat.manageRoomUsers.sectionJoined(), list: joined }, { key: "invited", title: $LL.chat.manageRoomUsers.sectionInvited(), list: invited }] as section (section.key)}

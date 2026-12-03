@@ -34,6 +34,7 @@
         statusDotColor,
         type MiniWindowStatus,
     } from "./desktopMiniWindowState";
+    import { IconCheck } from "@wa-icons";
 
     /**
      * The desktop mini window, mounted by PictureInPicture.svelte into a child window of the world page. People,
@@ -167,29 +168,30 @@
 
     // The app's looks (ActionBarButton, AwayPausedOverlay): theme colors, so the admin's colors apply here too.
     const iconButton =
-        "relative inline-flex size-8 shrink-0 items-center justify-center rounded p-0 text-white transition-colors [-webkit-app-region:no-drag] [&>svg]:size-4.5";
-    const activeButton = "bg-secondary hover:bg-secondary-800";
-    const textButton = "min-h-7 shrink-0 rounded px-3 py-1 text-xs font-bold text-white";
+        "hit-area-lg k-focus-ring relative inline-flex size-8 shrink-0 items-center justify-center rounded-(--k-radius-inner) p-0 text-(--k-fg) transition-colors motion-reduce:transition-none [-webkit-app-region:no-drag] [&>svg]:size-4.5";
+    const activeButton = "bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover)";
+    const textButton =
+        "hit-area-lg k-focus-ring min-h-8 pointer-coarse:min-h-11 shrink-0 rounded-(--k-radius-inner) px-3 py-1 text-xs font-bold text-(--k-fg)";
     const navBadge =
         "absolute top-0.5 right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-xxs leading-none font-bold";
     const count =
-        "inline-flex h-4.5 min-w-5 items-center justify-center rounded-full bg-white/10 px-1.5 text-xxs font-bold text-white/60";
-    const listRow = "flex items-center gap-2.5 rounded px-2 py-1.5 hover:bg-white/5";
+        "inline-flex h-4.5 min-w-5 items-center justify-center rounded-full bg-(--k-elevated) px-1.5 text-xxs font-bold text-(--k-fg-muted)";
+    const listRow = "flex items-center gap-2.5 rounded-(--k-radius-inner) px-2 py-1.5 hover:bg-(--k-hover)";
     const rowButton =
-        "inline-flex size-7 items-center justify-center rounded text-white/60 hover:bg-white/10 hover:text-white [&>svg]:size-3.75";
+        "hit-area-lg k-focus-ring inline-flex size-7 shrink-0 items-center justify-center rounded-(--k-radius-row) text-(--k-fg-muted) hover:bg-(--k-hover) hover:text-(--k-fg) [&>svg]:size-3.75";
     const wokaImage = "size-full object-contain [image-rendering:pixelated]";
     const due: Record<MiniWindowAgendaTask["urgency"], string> = {
-        late: "bg-danger/20 text-danger-400",
+        late: "bg-(--k-danger)/20 text-(--k-danger-text)",
         today: "bg-warning/15 text-warning",
-        later: "bg-white/10 text-white/60",
+        later: "bg-(--k-elevated) text-(--k-fg-muted)",
     };
 
     /** People, Chat and Today: a side panel sliding in over the meeting, the whole window out of a meeting. */
     function viewClass(open: boolean): string {
         return [
-            "absolute inset-y-0 left-0 z-20 flex flex-col bg-contrast-900 transition-transform duration-200",
+            "absolute inset-y-0 left-0 z-20 flex flex-col bg-(--k-page) transition-transform duration-200 motion-reduce:transition-none",
             open ? "translate-x-0" : "-translate-x-full",
-            inMeeting ? "w-[min(320px,66%)] border-r border-white/10 shadow-lg" : "w-full",
+            inMeeting ? "w-[min(320px,66%)] border-r border-(--k-border-subtle) shadow-lg" : "w-full",
         ].join(" ");
     }
 </script>
@@ -202,8 +204,10 @@
         stroke-width="2"
         stroke-linecap="round"
         stroke-linejoin="round"
-        aria-hidden="true"><path d="M18 6l-12 12" /><path d="M6 6l12 12" /></svg
+        aria-hidden="true"
     >
+        <path d="M18 6l-12 12" /><path d="M6 6l12 12" />
+    </svg>
 {/snippet}
 
 {#snippet viewHead(title: string, viewCount?: number)}
@@ -215,14 +219,16 @@
             type="button"
             title={$LL.desktop.miniWindow.close()}
             aria-label={$LL.desktop.miniWindow.close()}
-            onclick={() => (view = baseView)}>{@render closeIcon()}</button
+            onclick={() => (view = baseView)}
         >
+            {@render closeIcon()}
+        </button>
     </div>
 {/snippet}
 
-<div class="flex h-screen flex-col overflow-hidden bg-contrast-900 text-xs text-white">
+<div class="flex h-screen flex-col overflow-hidden bg-(--k-page) text-xs text-(--k-fg)">
     <header
-        class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-white/10 bg-contrast px-2.5 py-2 [-webkit-app-region:drag] max-[400px]:gap-1 max-[400px]:px-1.5"
+        class="grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-(--k-border-subtle) bg-(--k-chrome) px-2.5 py-2 [-webkit-app-region:drag] max-[400px]:gap-1 max-[400px]:px-1.5"
     >
         <div class="flex items-center gap-1 justify-self-start">
             <button
@@ -240,13 +246,14 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
-                    ><path
-                        d="M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1"
-                    /></svg
                 >
-                {#if highlights > 0}<span class="{navBadge} bg-danger text-contrast-900"
-                        >{highlights > 99 ? "99+" : highlights}</span
-                    >{/if}
+                    <path
+                        d="M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1"
+                    />
+                </svg>
+                {#if highlights > 0}<span class="{navBadge} bg-danger text-contrast-900">
+                        {highlights > 99 ? "99+" : highlights}
+                    </span>{/if}
             </button>
             <button
                 class="{iconButton} {view === 'people' ? activeButton : 'hover:bg-white/10'}"
@@ -263,13 +270,14 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
-                    ><path d="M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" /><path
-                        d="M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"
-                    /><path d="M16 3.13a4 4 0 0 1 0 7.75" /><path d="M21 21v-2a4 4 0 0 0 -3 -3.85" /></svg
                 >
-                {#if users.length > 0}<span class="{navBadge} bg-contrast-900 text-white/70"
-                        >{users.length > 99 ? "99+" : users.length}</span
-                    >{/if}
+                    <path d="M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" /><path
+                        d="M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2"
+                    /><path d="M16 3.13a4 4 0 0 1 0 7.75" /><path d="M21 21v-2a4 4 0 0 0 -3 -3.85" />
+                </svg>
+                {#if users.length > 0}<span class="{navBadge} bg-contrast-900 text-white/70">
+                        {users.length > 99 ? "99+" : users.length}
+                    </span>{/if}
             </button>
             {#if agenda}
                 <button
@@ -289,10 +297,11 @@
                         stroke-linecap="round"
                         stroke-linejoin="round"
                         aria-hidden="true"
-                        ><path d="M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path
-                            d="M16 3v4"
-                        /><path d="M8 3v4" /><path d="M4 11h16" /></svg
                     >
+                        <path d="M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path
+                            d="M16 3v4"
+                        /><path d="M8 3v4" /><path d="M4 11h16" />
+                    </svg>
                     {#if soonMeeting}<span class="absolute top-1 end-1 size-2 rounded-full bg-warning"></span>{/if}
                 </button>
             {/if}
@@ -327,15 +336,16 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
-                    ><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path
-                        d="M9 11l-4 4l4 4m-4 -4h11a4 4 0 0 0 0 -8h-1"
-                    /></svg
                 >
+                    <path stroke="none" d="M0 0h24v24H0z" fill="none" /><path
+                        d="M9 11l-4 4l4 4m-4 -4h11a4 4 0 0 0 0 -8h-1"
+                    />
+                </svg>
             </button>
             <!-- At the default width (340px), the name does not fit with the close button: the dot alone says the
                  status, the menu still opens on it. -->
             <button
-                class="inline-flex h-8 max-w-[140px] items-center gap-2 rounded border border-solid border-white/10 bg-white/10 px-2 text-white hover:bg-white/20 [-webkit-app-region:no-drag]"
+                class="hit-area-lg k-focus-ring inline-flex h-8 max-w-[140px] items-center gap-2 rounded-(--k-radius-inner) border border-solid border-(--k-border-subtle) bg-(--k-elevated) px-2 text-(--k-fg) hover:bg-(--k-hover) [-webkit-app-region:no-drag]"
                 type="button"
                 title={media.statusLabel}
                 aria-haspopup="true"
@@ -361,8 +371,10 @@
                     stroke-width="2"
                     stroke-linecap="round"
                     stroke-linejoin="round"
-                    aria-hidden="true"><path d="M6 9l6 6l6 -6" /></svg
+                    aria-hidden="true"
                 >
+                    <path d="M6 9l6 6l6 -6" />
+                </svg>
             </button>
             <button
                 class="{iconButton} hover:bg-white/10"
@@ -378,17 +390,14 @@
     </header>
 
     {#if statusMenuOpen}
-        <div
-            class="absolute top-[46px] right-2.5 z-40 min-w-44 rounded-md border border-solid border-white/15 bg-contrast p-1.5 shadow-lg"
-            role="menu"
-        >
+        <div class="k-chrome absolute top-[46px] right-2.5 z-40 min-w-44 rounded-(--k-radius-menu) p-1.5" role="menu">
             {#each statusChoices as choice (choice.status)}
                 {@const current = !media.statusLocked && media.status === choice.status}
                 <button
                     class={[
-                        "flex w-full items-center gap-2.5 rounded p-2 text-start text-white hover:bg-white/10",
+                        "k-focus-ring k-focus-inset flex min-h-11 w-full items-center gap-2.5 rounded-(--k-radius-inner) p-2 text-start text-(--k-fg) hover:bg-(--k-hover)",
                         current && "font-bold",
-                        media.statusLocked && "pointer-events-none opacity-40",
+                        media.statusLocked && "pointer-events-none opacity-50",
                     ]}
                     role="menuitemradio"
                     aria-checked={media.status === choice.status}
@@ -406,11 +415,11 @@
                         style:background-color={statusDotColor(choice.status)}
                     ></span>
                     <span>{choice.label()}</span>
-                    {#if current}<span class="ms-auto text-white/60" aria-hidden="true">✓</span>{/if}
+                    {#if current}<IconCheck class="ms-auto size-4 text-(--k-accent)" aria-hidden="true" />{/if}
                 </button>
             {/each}
             {#if media.statusLocked}
-                <div class="px-2 pt-2 pb-1 text-xxs text-white/60">{$LL.desktop.miniWindow.statusLocked()}</div>
+                <div class="px-2 pt-2 pb-1 text-xxs text-(--k-fg-muted)">{$LL.desktop.miniWindow.statusLocked()}</div>
             {/if}
         </div>
     {/if}
@@ -423,8 +432,8 @@
 
     {#if soonMeeting && !inMeeting && view !== "agenda"}
         <div class="flex items-center gap-2 border-b border-white/10 bg-white/5 py-2 ps-3 pe-2.5">
-            <span class="grid size-6.5 shrink-0 place-items-center rounded bg-secondary/20 text-secondary-300"
-                ><svg
+            <span class="grid size-6.5 shrink-0 place-items-center rounded bg-secondary/20 text-secondary-300">
+                <svg
                     class="size-4"
                     viewBox="0 0 24 24"
                     fill="none"
@@ -433,20 +442,21 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
-                    ><path d="M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path
+                >
+                    <path d="M4 7a2 2 0 0 1 2 -2h12a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2z" /><path
                         d="M16 3v4"
-                    /><path d="M8 3v4" /><path d="M4 11h16" /></svg
-                ></span
-            >
+                    /><path d="M8 3v4" /><path d="M4 11h16" />
+                </svg>
+            </span>
             <div class="flex min-w-0 flex-1 flex-col">
                 <span class="truncate text-sm font-bold">{soonMeeting.title}</span>
                 <span class="text-xs {soonMeeting.live ? 'text-success' : 'text-warning'}">{soonMeeting.detail}</span>
             </div>
             {#if soonMeeting.joinable}
                 {@const meeting = soonMeeting}
-                <button class="{textButton} {activeButton}" type="button" onclick={() => join(meeting)}
-                    >{$LL.desktop.miniWindow.join()}</button
-                >
+                <button class="{textButton} {activeButton}" type="button" onclick={() => join(meeting)}>
+                    {$LL.desktop.miniWindow.join()}
+                </button>
             {/if}
         </div>
     {/if}
@@ -454,9 +464,9 @@
     {#if $meetingInvitationRequestStore}
         <div class="flex items-center gap-2.5 border-b border-white/10 bg-secondary/20 px-3 py-2">
             <div>
-                {invitationParts[0]}<strong
-                    >{$meetingInvitationRequestStore.senderName || $LL.desktop.miniWindow.someone()}</strong
-                >{invitationParts.slice(1).join("")}
+                {invitationParts[0]}<strong>
+                    {$meetingInvitationRequestStore.senderName || $LL.desktop.miniWindow.someone()}
+                </strong>{invitationParts.slice(1).join("")}
             </div>
             <div class="ms-auto flex gap-1.5">
                 <button
@@ -465,13 +475,17 @@
                     onclick={() => {
                         windows.focusMain();
                         respondToInvitation(true);
-                    }}>{$LL.desktop.miniWindow.accept()}</button
+                    }}
                 >
+                    {$LL.desktop.miniWindow.accept()}
+                </button>
                 <button
                     class="{textButton} bg-white/10 hover:bg-white/20"
                     type="button"
-                    onclick={() => respondToInvitation(false)}>{$LL.desktop.miniWindow.decline()}</button
+                    onclick={() => respondToInvitation(false)}
                 >
+                    {$LL.desktop.miniWindow.decline()}
+                </button>
             </div>
         </div>
     {/if}
@@ -481,39 +495,41 @@
              its map backdrop would cover the whole window. -->
         <div
             bind:this={videoHost}
-            class="absolute inset-0 bg-contrast-900 [&_.pip-action-bar]:hidden [&_.pip-map-background]:hidden"
+            class="absolute inset-0 bg-(--k-page) [&_.pip-action-bar]:hidden [&_.pip-map-background]:hidden"
         ></div>
 
         <!-- A closed panel only slides out of view: inert keeps its buttons out of the Tab order and the reader. -->
         <section class={viewClass(view === "people")} inert={view !== "people"}>
             {@render viewHead($LL.desktop.miniWindow.onlineUsers(), users.length)}
-            <div class="min-h-0 flex-1 overflow-y-auto p-1.5" data-testid="mini-window-people">
+            <div
+                class="k-scroll-y min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
+                data-testid="mini-window-people"
+            >
                 {#each users as user (user.id)}
                     <div class="group {listRow}">
                         {#if user.woka}
-                            <span class="size-6.5 shrink-0 overflow-hidden rounded-full"
-                                ><img class={wokaImage} src={user.woka} alt="" /></span
-                            >
+                            <span class="size-6.5 shrink-0 overflow-hidden rounded-full">
+                                <img class={wokaImage} src={user.woka} alt="" />
+                            </span>
                         {:else}
                             {@const color = Color.getColorByString(user.name)}
                             <span
                                 class="grid size-6.5 shrink-0 place-items-center rounded-full text-xxs font-bold uppercase"
                                 style="background: {color}; color: {readableTextColor(color)}"
-                                >{initials(user.name)}</span
                             >
+                                {initials(user.name)}
+                            </span>
                         {/if}
-                        <span class="flex-1 truncate font-medium"
-                            >{user.isSelf
-                                ? $LL.desktop.miniWindow.you()
-                                : user.name || $LL.desktop.miniWindow.someone()}</span
-                        >
+                        <span class="flex-1 truncate font-medium">
+                            {user.isSelf ? $LL.desktop.miniWindow.you() : user.name || $LL.desktop.miniWindow.someone()}
+                        </span>
                         {#if user.isSelf}
                             <span class="shrink-0 text-xxs text-white/60">{$LL.desktop.miniWindow.youChip()}</span>
                         {:else}
                             <!-- Collapsed rather than display:none, so the buttons stay in the Tab order; focus or a
                                  touch screen opens them like hover does. -->
                             <div
-                                class="flex w-0 shrink-0 gap-0.5 overflow-hidden group-hover:w-auto group-focus-within:w-auto [@media(pointer:coarse)]:w-auto"
+                                class="flex w-0 shrink-0 gap-1 pointer-coarse:gap-4 overflow-hidden group-hover:w-auto group-focus-within:w-auto [@media(pointer:coarse)]:w-auto"
                             >
                                 <button
                                     class={rowButton}
@@ -521,7 +537,8 @@
                                     title={$LL.desktop.miniWindow.inviteToMeeting()}
                                     aria-label={$LL.desktop.miniWindow.inviteToMeeting()}
                                     onclick={() => inviteUser(user.id)}
-                                    ><svg
+                                >
+                                    <svg
                                         viewBox="0 0 24 24"
                                         fill="none"
                                         stroke="currentColor"
@@ -529,18 +546,20 @@
                                         stroke-linecap="round"
                                         stroke-linejoin="round"
                                         aria-hidden="true"
-                                        ><path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0" /><path d="M16 19h6" /><path
+                                    >
+                                        <path d="M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0" /><path d="M16 19h6" /><path
                                             d="M19 16v6"
-                                        /><path d="M6 21v-2a4 4 0 0 1 4 -4h4" /></svg
-                                    ></button
-                                >
+                                        /><path d="M6 21v-2a4 4 0 0 1 4 -4h4" />
+                                    </svg>
+                                </button>
                                 <button
                                     class={rowButton}
                                     type="button"
                                     title={$LL.desktop.miniWindow.message()}
                                     aria-label={$LL.desktop.miniWindow.message()}
                                     onclick={() => messageUser(user.id)}
-                                    ><svg
+                                >
+                                    <svg
                                         viewBox="0 0 24 24"
                                         fill="none"
                                         stroke="currentColor"
@@ -548,11 +567,12 @@
                                         stroke-linecap="round"
                                         stroke-linejoin="round"
                                         aria-hidden="true"
-                                        ><path
+                                    >
+                                        <path
                                             d="M3 20l1.3 -3.9c-2.324 -3.437 -1.426 -7.872 2.1 -10.374c3.526 -2.501 8.59 -2.296 11.845 .48c3.255 2.777 3.695 7.266 1.029 10.501c-2.666 3.235 -7.615 4.215 -11.574 2.293l-4.7 1"
-                                        /></svg
-                                    ></button
-                                >
+                                        />
+                                    </svg>
+                                </button>
                                 <button
                                     class={rowButton}
                                     type="button"
@@ -562,7 +582,8 @@
                                         windows.focusMain();
                                         locateUser(user.id);
                                     }}
-                                    ><svg
+                                >
+                                    <svg
                                         viewBox="0 0 24 24"
                                         fill="none"
                                         stroke="currentColor"
@@ -570,11 +591,12 @@
                                         stroke-linecap="round"
                                         stroke-linejoin="round"
                                         aria-hidden="true"
-                                        ><path d="M9 11a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path
+                                    >
+                                        <path d="M9 11a3 3 0 1 0 6 0a3 3 0 0 0 -6 0" /><path
                                             d="M17.657 16.657l-4.243 4.243a2 2 0 0 1 -2.827 0l-4.244 -4.243a8 8 0 1 1 11.314 0z"
-                                        /></svg
-                                    ></button
-                                >
+                                        />
+                                    </svg>
+                                </button>
                             </div>
                         {/if}
                         <span
@@ -596,17 +618,17 @@
             {@render viewHead($LL.desktop.miniWindow.chat())}
 
             {#if !inConversation}
-                <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
+                <div class="k-scroll-y min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
                     {#each $conversations as conversation (conversation.id)}
                         <button
-                            class="flex w-full items-center gap-2.5 rounded p-2 text-start text-white hover:bg-white/5"
+                            class="k-focus-ring k-focus-inset flex min-h-11 w-full items-center gap-2.5 rounded-(--k-radius-inner) p-2 text-start text-(--k-fg) hover:bg-(--k-hover)"
                             type="button"
                             onclick={() => openConversation(conversation.id)}
                         >
                             {#if conversation.woka}
-                                <span class="size-7.5 shrink-0 overflow-hidden rounded-full bg-white/10"
-                                    ><img class={wokaImage} src={conversation.woka} alt="" /></span
-                                >
+                                <span class="size-7.5 shrink-0 overflow-hidden rounded-full bg-white/10">
+                                    <img class={wokaImage} src={conversation.woka} alt="" />
+                                </span>
                             {:else}
                                 <span
                                     class="inline-flex size-7.5 shrink-0 items-center justify-center rounded bg-white/10 text-white/60"
@@ -648,8 +670,9 @@
                             {#if conversation.highlightCount > 0}
                                 <span
                                     class="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-xxs font-bold text-contrast-900"
-                                    >@{conversation.highlightCount > 99 ? "99+" : conversation.highlightCount}</span
                                 >
+                                    @{conversation.highlightCount > 99 ? "99+" : conversation.highlightCount}
+                                </span>
                             {:else if conversation.unreadCount > 0}
                                 <span
                                     class="size-2.5 shrink-0 rounded-full bg-success"
@@ -691,8 +714,10 @@
                                 stroke-width="2"
                                 stroke-linecap="round"
                                 stroke-linejoin="round"
-                                aria-hidden="true"><path d="M15 6l-6 6l6 6" /></svg
+                                aria-hidden="true"
                             >
+                                <path d="M15 6l-6 6l6 6" />
+                            </svg>
                         </button>
                         <div class="flex-1 truncate font-bold">
                             {shownConversation?.name || $LL.desktop.miniWindow.conversation()}
@@ -714,10 +739,11 @@
                                     stroke-linecap="round"
                                     stroke-linejoin="round"
                                     aria-hidden="true"
-                                    ><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" /><path
-                                        d="M11 13l9 -9"
-                                    /><path d="M15 4h5v5" /></svg
                                 >
+                                    <path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" /><path
+                                        d="M11 13l9 -9"
+                                    /><path d="M15 4h5v5" />
+                                </svg>
                             </button>
                         {/if}
                     </div>
@@ -733,7 +759,7 @@
         {#if agenda}
             <section class={viewClass(view === "agenda")} inert={view !== "agenda"}>
                 {@render viewHead($LL.desktop.miniWindow.today())}
-                <div class="min-h-0 flex-1 overflow-y-auto p-1.5">
+                <div class="k-scroll-y min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
                     {#if agenda.meetings}
                         {@const nextIndex = agenda.meetings[0]?.live ? 1 : 0}
                         <div
@@ -746,8 +772,10 @@
                                 <span
                                     class="w-10.5 shrink-0 text-end text-xxs tabular-nums {meeting.live
                                         ? 'font-bold text-success'
-                                        : 'text-white/60'}">{meeting.time}</span
+                                        : 'text-white/60'}"
                                 >
+                                    {meeting.time}
+                                </span>
                                 <span
                                     class="w-0.75 shrink-0 self-stretch rounded-sm {meeting.live
                                         ? 'bg-success'
@@ -765,19 +793,22 @@
                                             ? activeButton
                                             : 'bg-white/10 hover:bg-white/20'}"
                                         type="button"
-                                        onclick={() => join(meeting)}>{$LL.desktop.miniWindow.join()}</button
+                                        onclick={() => join(meeting)}
                                     >
+                                        {$LL.desktop.miniWindow.join()}
+                                    </button>
                                 {/if}
                             </div>
                         {:else}
                             <div class="px-2 pt-1 pb-1.5 text-white/60">{$LL.desktop.miniWindow.noMoreMeetings()}</div>
                         {/each}
                         <button
-                            class="mb-1.5 flex min-h-7 items-center gap-1.5 rounded px-2 py-1.5 font-bold text-secondary-300 hover:bg-white/5"
+                            class="hit-area-lg k-focus-ring mb-1.5 flex min-h-7 items-center gap-1.5 rounded-(--k-radius-inner) px-2 py-1.5 font-bold text-(--k-accent) hover:bg-(--k-hover)"
                             type="button"
                             onclick={() => openInApp(() => isCalendarVisibleStore.set(true))}
-                            >{$LL.desktop.miniWindow.fullAgenda()}</button
                         >
+                            {$LL.desktop.miniWindow.fullAgenda()}
+                        </button>
                     {/if}
                     {#if agenda.tasks}
                         <div
@@ -799,18 +830,20 @@
                                 </div>
                                 {#if task.due}<span
                                         class="shrink-0 rounded-full px-2 py-0.5 text-xxs font-bold {due[task.urgency]}"
-                                        >{task.due}</span
-                                    >{/if}
+                                    >
+                                        {task.due}
+                                    </span>{/if}
                             </div>
                         {:else}
                             <div class="px-2 pt-1 pb-1.5 text-white/60">{$LL.desktop.miniWindow.noTasks()}</div>
                         {/each}
                         <button
-                            class="mb-1.5 flex min-h-7 items-center gap-1.5 rounded px-2 py-1.5 font-bold text-secondary-300 hover:bg-white/5"
+                            class="hit-area-lg k-focus-ring mb-1.5 flex min-h-7 items-center gap-1.5 rounded-(--k-radius-inner) px-2 py-1.5 font-bold text-(--k-accent) hover:bg-(--k-hover)"
                             type="button"
                             onclick={() => openInApp(() => isTodoListVisibleStore.set(true))}
-                            >{$LL.desktop.miniWindow.allTasks()}</button
                         >
+                            {$LL.desktop.miniWindow.allTasks()}
+                        </button>
                     {/if}
                 </div>
             </section>

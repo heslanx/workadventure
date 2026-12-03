@@ -5,13 +5,12 @@ import type { GameScene } from "../../../Phaser/Game/GameScene";
 import type { Player } from "../../../Phaser/Player/Player";
 import { LoginScene, LoginSceneName } from "../../../Phaser/Login/LoginScene";
 import { PwaInstallScene, PwaInstallSceneName } from "../../../Phaser/Login/PwaInstallScene";
-import { SelectCharacterScene, SelectCharacterSceneName } from "../../../Phaser/Login/SelectCharacterScene";
 import { SelectCompanionScene, SelectCompanionSceneName } from "../../../Phaser/Login/SelectCompanionScene";
 import { gameSceneStore } from "../../../Stores/GameSceneStore";
+import { openedMenuStore } from "../../../Stores/MenuStore";
 import { loginSceneVisibleStore } from "../../../Stores/LoginSceneStore";
-import { selectCharacterSceneVisibleStore } from "../../../Stores/SelectCharacterStore";
 import { selectCompanionSceneVisibleStore } from "../../../Stores/SelectCompanionStore";
-import type { GameCommands, MapPosition } from "../stores/gameCommands";
+import { avatarEditorOpen, type GameCommands, type MapPosition } from "../stores/gameCommands";
 
 // What the dialog asks of the game, the way upstream's profile menu and settings ask it (ProfileMenuContent.svelte,
 // SettingsSubMenu.svelte, GuestSubMenu.svelte): the editors are scenes of their own, so opening one leaves the office.
@@ -23,10 +22,17 @@ export function openNameEditor(): void {
     analyticsClient.trackAdminEvent("profile.name_edit_opened");
 }
 
-export function openWokaEditor(): void {
-    selectCharacterSceneVisibleStore.set(true);
-    gameManager.leaveGame(SelectCharacterSceneName, new SelectCharacterScene());
+export function openWokaEditor(from?: HTMLElement): void {
+    openedMenuStore.close("profileMenu");
+    if (from?.isConnected) from.focus();
+    avatarEditorOpen.set(true);
     analyticsClient.trackAdminEvent("profile.woka_edit_opened");
+}
+
+export async function applyWokaEditor(ids: string[]): Promise<void> {
+    const scene = currentScene();
+    if (!scene) throw new Error("The room is not ready");
+    await scene.updateLocalAvatar(ids);
 }
 
 export function openCompanionEditor(): void {
@@ -65,6 +71,7 @@ export function playerPosition(): MapPosition | undefined {
 export const gameActions: GameCommands = {
     openNameEditor,
     openWokaEditor,
+    applyWokaEditor,
     openCompanionEditor,
     openPwaInstall,
     pauseTileAnimations,

@@ -111,10 +111,10 @@
     onfocus={() => (currentHeight = Math.min(Math.max(readHeightFromLayout(), minHeight), maxHeight))}
     onkeydown={handleKeydown}
     onkeyup={handleKeyup}
-    class="group/resize-handle relative drag-handle mx-auto mt-3 w-40 h-1 outline outline-4 outline-contrast bg-white cursor-ns-resize transition-colors rounded-lg select-none focus-visible:outline-secondary-300"
+    class="group/resize-handle relative drag-handle mx-auto mt-3 bg-white/50 hover:bg-white/90 focus-visible:bg-white/90 cursor-ns-resize transition-colors rounded-lg select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-(--k-accent)"
 >
     <div
-        class="absolute bottom-0 bg-contrast/80 backdrop-blur-xl p-2 px-4 rounded-md pointer-events-none w-fit left-1/2 -translate-x-1/2 group-active/resize-handle:opacity-0 group-hover/resize-handle:-translate-y-4 group-hover/resize-handle:opacity-100 opacity-0 transition-all duration-300 z-20 select-none"
+        class="absolute bottom-0 k-chrome p-2 px-4 rounded-md pointer-events-none w-fit left-1/2 -translate-x-1/2 group-active/resize-handle:opacity-0 group-hover/resize-handle:-translate-y-4 group-hover/resize-handle:opacity-100 opacity-0 transition-[opacity,transform] duration-300 motion-reduce:transition-none z-20 select-none"
     >
         <p class="text-white text-sm text-center whitespace-nowrap m-0 p-0 select-none">
             {$LL.video.click_and_drag_to_resize()}
@@ -125,17 +125,15 @@
 <style>
     .drag-handle {
         pointer-events: auto;
+        width: 28px;
+        height: 3px;
     }
 
     /* We make the drag handle bigger than it really is to make it more easily selectable (especially on mobile) */
     .drag-handle:after {
         content: "";
         position: absolute;
-        top: -20px;
-        left: -20px;
-        width: 122px;
-        height: 45px;
-        /*background-color: rgba(255, 0, 0, 0.5);*/
+        inset: -21px;
         border-radius: 4px;
     }
 </style>

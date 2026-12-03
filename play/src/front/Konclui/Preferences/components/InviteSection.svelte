@@ -1,7 +1,9 @@
 <script lang="ts">
-    import { onDestroy, tick } from "svelte";
+    import { tick } from "svelte";
     import { LL } from "../../../../i18n/i18n-svelte";
     import { invitePreferencesStore } from "../../../Stores/InvitePreferencesStore";
+    import CopyButton from "../../../Components/UI/CopyButton.svelte";
+    import type { CopyResult } from "../../../Utils/copyToClipboard";
     import { inviteLink } from "../domain/mediaChoices";
     import {
         reportLinkCopied,
@@ -20,19 +22,13 @@
     const id = $props.id();
     let t = $derived($LL.konclui.preferences.general);
     const entries = startPositionNames();
-    let copyState: "idle" | "copied" | "failed" = $state("idle");
+    let copyFailed = $state(false);
     let shownLink = $state("");
     let field: HTMLInputElement | undefined = $state();
-    let resetTimer: ReturnType<typeof setTimeout> | undefined;
 
     let entry = $derived(
         entries.includes($invitePreferencesStore.entryPoint) ? $invitePreferencesStore.entryPoint : (entries[0] ?? ""),
     );
-    let copyHint = $derived.by(() => {
-        if (copyState === "copied") return t.copied();
-        if (copyState === "failed") return t.copyFailed();
-        return t.copyLinkHint();
-    });
 
     function currentLink(): string {
         // Upstream names the entrance whenever the map has start positions: the saved one, or the map's first.
@@ -42,47 +38,44 @@
         });
     }
 
-    async function copy(): Promise<void> {
+    function takeLink(): string {
         shownLink = currentLink();
-        try {
-            await navigator.clipboard.writeText(shownLink);
-            reportLinkCopied();
-            copyState = "copied";
-            clearTimeout(resetTimer);
-            // The confirmation stays 5 s, as upstream's copy button keeps it.
-            resetTimer = setTimeout(() => {
-                copyState = "idle";
-            }, 5000);
-        } catch (error: unknown) {
-            console.error("[konclui] preferences: could not copy the office link", error);
-            copyState = "failed";
-            // The link stays in the field, focused and selected, for the keyboard copy.
-            await tick();
-            field?.focus();
-            field?.select();
-        }
+        return shownLink;
     }
 
-    onDestroy(() => clearTimeout(resetTimer));
+    async function handleCopyResult(result: CopyResult): Promise<void> {
+        if (result.ok) {
+            copyFailed = false;
+            reportLinkCopied();
+            return;
+        }
+        copyFailed = true;
+        // The link stays in the field, focused and selected, for the keyboard copy.
+        await tick();
+        field?.focus();
+        field?.select();
+    }
 </script>
 
 <PrefSection title={t.invite()}>
     <div class="k-pref-item k-pref-stack">
         <span class="k-pref-text">
             <b id="{id}-copy">{t.copyLink()}</b>
-            <small id="{id}-copy-hint" role="status">
-                {copyHint}
+            <small id="{id}-copy-hint">
+                {copyFailed ? t.copyFailed() : t.copyLinkHint()}
             </small>
         </span>
-        <button
-            type="button"
-            class="k-pref-button"
-            aria-describedby="{id}-copy-hint"
-            onclick={() => {
-                copy().catch((error: unknown) => console.error(error));
-            }}>{t.copy()}</button
-        >
-        {#if copyState === "failed"}
+        <CopyButton
+            text={takeLink}
+            label={t.copy()}
+            copiedLabel={t.copied()}
+            failedLabel={t.copyFailed()}
+            fallbackElement={field}
+            size="sm"
+            dataTestId="invite-copy-button"
+            oncopy={handleCopyResult}
+        />
+        {#if copyFailed}
             <input
                 bind:this={field}
                 class="k-pref-field"

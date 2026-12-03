@@ -4,6 +4,7 @@
     import { get, readable } from "svelte/store";
     import { defaultColor } from "@workadventure/shared-utils";
     import LL from "../../../../i18n/i18n-svelte";
+    import { copyToClipboard } from "../../../Utils/copyToClipboard";
     import Avatar from "../Avatar.svelte";
     import EncryptionBadge from "../EncryptionBadge.svelte";
     import type {
@@ -18,6 +19,7 @@
     } from "../../Connection/ChatConnection";
     import { roomSidePanelStore, type RoomSidePanelSection } from "../../Stores/RoomSidePanelStore";
     import { confirmLeaveRoom } from "./confirmLeaveRoom";
+    import { toggleRoomMute } from "./toggleRoomMute";
     import {
         IconBellOff,
         IconCheckList,
@@ -129,22 +131,23 @@
     }
 
     let roomIdCopied = $state(false);
-    function copyRoomId() {
-        navigator.clipboard
-            .writeText(room.id)
-            .then(() => {
-                roomIdCopied = true;
-                setTimeout(() => (roomIdCopied = false), 2000);
-            })
-            .catch((error) => console.error(error));
+    let roomIdCopyFailed = $state(false);
+    let roomIdTextElement: HTMLElement | undefined = $state();
+    async function copyRoomId() {
+        roomIdCopyFailed = false;
+        const result = await copyToClipboard(room.id, { fallbackElement: roomIdTextElement });
+        if (result.ok) {
+            roomIdCopied = true;
+            setTimeout(() => (roomIdCopied = false), 2000);
+        } else {
+            // The browser refused the clipboard: say so on the button itself, where the member pressed.
+            roomIdCopyFailed = true;
+            setTimeout(() => (roomIdCopyFailed = false), 4000);
+        }
     }
 
     function toggleMute() {
-        if ($areNotificationsMuted) {
-            room.unmuteNotification().catch(() => console.error("Failed to unmute room"));
-            return;
-        }
-        room.muteNotification().catch(() => console.error("Failed to mute room"));
+        toggleRoomMute(room, $areNotificationsMuted);
     }
 
     function leaveRoom() {
@@ -189,20 +192,22 @@
         <button
             type="button"
             data-testid="roomID"
-            class="group m-0 mt-3 flex w-full items-center gap-2 rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-2 text-start text-xs text-white/70 transition-colors hover:bg-white/[0.08]"
+            class="k-focus-ring k-press group m-0 mt-3 flex min-h-11 w-full items-center gap-2 rounded-lg border border-solid border-(--k-border) bg-(--k-elevated) px-3 py-2 text-start text-xs text-(--k-fg-2) transition-colors hover:bg-(--k-hover)"
             title={$LL.chat.roomPanel.home.copyRoomId()}
             onclick={copyRoomId}
         >
-            <span class="min-w-0 flex-1 break-all"
-                >{roomIdCopied
+            <span bind:this={roomIdTextElement} class="min-w-0 flex-1 break-all">
+                {roomIdCopied
                     ? $LL.chat.matrixSettings.copied()
-                    : $LL.chat.manageRoomUsers.roomID({ roomId: room.id })}</span
-            >
-            <IconLink class="h-4 w-4 shrink-0 opacity-50 group-hover:opacity-90" aria-hidden="true" />
+                    : roomIdCopyFailed
+                      ? $LL.chat.copyFailed()
+                      : $LL.chat.manageRoomUsers.roomID({ roomId: room.id })}
+            </span>
+            <IconLink class="h-4 w-4 shrink-0 text-(--k-fg-muted) group-hover:text-(--k-fg)" aria-hidden="true" />
         </button>
     </div>
 
-    <div class="flex-1 overflow-y-auto px-3 py-3">
+    <div class="flex-1 overflow-y-auto k-scroll-y overscroll-contain px-3 py-3">
         <div class="grid grid-cols-2 gap-2">
             <button
                 type="button"

@@ -5,14 +5,16 @@
     import { logout, nameIsEditable, openUpstreamMenu } from "../stores/generalSettings";
     import { closePreferences } from "../stores/preferencesStore";
     import { openCompanionEditor, openNameEditor, openWokaEditor } from "../stores/gameCommands";
+    import LeaveRow from "./LeaveRow.svelte";
     import PrefRow from "./PrefRow.svelte";
     import PrefSection from "./PrefSection.svelte";
 
     let t = $derived($LL.konclui.preferences.profile);
+    let leave = $derived($LL.konclui.preferences.leave);
     // An OpenID name policy can force the account's name: then there is no name to edit (ProfileMenuContent.svelte).
     const nameShown = nameIsEditable();
 
-    /** Closes the dialog, then opens the editor: each editor is a screen of its own. */
+    /** Closes the dialog, then opens the editor: each editor is a screen of its own, and the row asked before this. */
     function leaveFor(open: () => void): () => void {
         return () => {
             closePreferences();
@@ -23,10 +25,20 @@
 
 <PrefSection title={t.you()}>
     {#if nameShown}
-        <PrefRow title={t.name()} hint={t.nameHint()} onclick={leaveFor(openNameEditor)} />
+        <LeaveRow
+            title={t.name()}
+            hint={t.nameHint()}
+            reason={leave.reasonName()}
+            onconfirm={leaveFor(openNameEditor)}
+        />
     {/if}
-    <PrefRow title={t.avatar()} hint={t.avatarHint()} onclick={leaveFor(openWokaEditor)} />
-    <PrefRow title={t.companion()} hint={t.companionHint()} onclick={leaveFor(openCompanionEditor)} />
+    <PrefRow title={t.avatar()} hint={t.avatarHint()} kind="action" onclick={leaveFor(openWokaEditor)} />
+    <LeaveRow
+        title={t.companion()}
+        hint={t.companionHint()}
+        reason={leave.reasonCompanion()}
+        onconfirm={leaveFor(openCompanionEditor)}
+    />
 </PrefSection>
 {#if $profileAvailable || (ENABLE_OPENID && $userIsConnected)}
     <PrefSection title={t.account()}>
@@ -34,11 +46,12 @@
             <PrefRow
                 title={t.accountDetails()}
                 hint={t.accountDetailsHint()}
+                kind="outside"
                 onclick={leaveFor(() => openUpstreamMenu(SubMenusInterface.profile))}
             />
         {/if}
         {#if ENABLE_OPENID && $userIsConnected}
-            <PrefRow title={t.logout()} hint={t.logoutHint()} danger onclick={logout} />
+            <LeaveRow title={t.logout()} hint={t.logoutHint()} danger endsSession onconfirm={logout} />
         {/if}
     </PrefSection>
 {/if}

@@ -636,6 +636,36 @@ describe("RoomTimeline characterization", () => {
         expect(rows.props.get("m0")?.readReceipts).toBeUndefined();
     });
 
+    it("says when an older page could not be fetched, keeps the messages on screen, and retries only on a press", async () => {
+        const { room } = fakeRoom({ items: others(5), hasPrevious: true });
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        render(room);
+        await wait(10);
+        expect(target.querySelector("[data-testid='olderMessagesLoadError']")).toBeNull();
+        room.loadMorePreviousMessages.mockRejectedValueOnce(new Error("network"));
+
+        userScrollsToTop();
+        listElement().dispatchEvent(new Event("scroll"));
+        await wait(100);
+
+        const alert = target.querySelector("[data-testid='olderMessagesLoadError']");
+        expect(alert?.getAttribute("role")).toBe("alert");
+        expect(alert?.textContent).toContain("Could not load older messages. The ones you see are still here.");
+        expect(eventIds().filter((id) => id !== null)).toHaveLength(5);
+
+        // Scrolling again does not hit the same failure over and over.
+        const callsAfterFailure = room.loadMorePreviousMessages.mock.calls.length;
+        listElement().dispatchEvent(new Event("scroll"));
+        await wait(150);
+        expect(room.loadMorePreviousMessages).toHaveBeenCalledTimes(callsAfterFailure);
+
+        target.querySelector<HTMLButtonElement>("[data-testid='retryLoadingOlderMessages']")?.click();
+        await wait(10);
+        expect(room.loadMorePreviousMessages).toHaveBeenCalledTimes(callsAfterFailure + 1);
+        expect(target.querySelector("[data-testid='olderMessagesLoadError']")).toBeNull();
+        consoleError.mockRestore();
+    });
+
     it("fetches one older page 100 ms after the user scrolls near the top, and never a second one while it is pending", async () => {
         const { room } = fakeRoom({ items: others(5), hasPrevious: true });
         render(room);

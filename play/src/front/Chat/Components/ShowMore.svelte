@@ -3,6 +3,7 @@
     import type { Readable } from "svelte/store";
     import { derived, readable } from "svelte/store";
     import LL from "../../../i18n/i18n-svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
     import UnreadCount from "./UnreadCount.svelte";
     import { hiddenUnreadCount, unreadFirstOrder } from "./showMoreUnread";
 
@@ -31,7 +32,11 @@
         children,
     }: Props<T> = $props();
 
-    let showMore = $state(false);
+    const PROGRESSIVE_BATCH_SIZE = 40;
+
+    let extraShown = $state(0);
+    let visibleLimit = $derived(maxNumber + extraShown);
+    let showingAll = $derived(visibleLimit >= items.length);
     let countsStore: Readable<number[]> = $derived(
         getUnreadCount && items.length > 0 ? derived(items.map(getUnreadCount), (counts) => counts) : readable([]),
     );
@@ -39,13 +44,21 @@
         $countsStore.length === items.length ? unreadFirstOrder($countsStore) : items.map((_, index) => index),
     );
     let sortedItems = $derived(order.map((index) => items[index]));
-    let filteredItems = $derived(showMore ? sortedItems : sortedItems.slice(0, maxNumber));
+    let filteredItems = $derived(sortedItems.slice(0, visibleLimit));
     let hiddenUnread = $derived(
         hiddenUnreadCount(
             order.map((index) => $countsStore[index] ?? 0),
-            maxNumber,
+            visibleLimit,
         ),
     );
+
+    function toggleShowMore() {
+        if (showingAll) {
+            extraShown = 0;
+        } else {
+            extraShown = Math.min(items.length - maxNumber, extraShown + PROGRESSIVE_BATCH_SIZE);
+        }
+    }
 </script>
 
 {#each filteredItems as item (item[idKey])}
@@ -54,11 +67,12 @@
 {#if items.length > maxNumber}
     <div class="flex justify-center">
         <button
-            class="hit-area flex items-center justify-center gap-1.5 p-0 m-0 text-neutral-500 text-center w-full text-sm"
-            onclick={() => (showMore = !showMore)}
+            type="button"
+            class="hit-area-lg k-focus-ring k-press flex min-h-11 items-center justify-center gap-1.5 rounded-(--k-radius-inner) px-2 py-1 m-0 text-(--k-fg-muted) hover:bg-(--k-hover) hover:text-(--k-fg) text-center w-full text-sm transition-colors"
+            onclick={toggleShowMore}
         >
-            {showMore ? $LL.chat.showLess() : $LL.chat.showMore({ number: items.length - maxNumber })}
-            {#if !showMore && hiddenUnread > 0}
+            {showingAll ? $LL.chat.showLess() : $LL.chat.showMore({ number: items.length - visibleLimit })}
+            {#if !showingAll && hiddenUnread > 0}
                 <UnreadCount
                     count={hiddenUnread}
                     size="sm"
@@ -69,5 +83,5 @@
     </div>
 {/if}
 {#if showNothingToDisplayMessage && items.length === 0}
-    <p class="pt-1.5 pb-3 px-3 m-0 text-white/60 italic">{emptyMessage ?? $LL.chat.nothingToDisplay()}</p>
+    <EmptyState size="sm" description={emptyMessage ?? $LL.chat.nothingToDisplay()} />
 {/if}

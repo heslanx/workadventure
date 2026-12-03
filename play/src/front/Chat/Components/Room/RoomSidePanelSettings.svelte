@@ -5,6 +5,7 @@
     import { notificationPlayingStore } from "../../../Stores/NotificationStore";
     import Button from "../../../Components/UI/Button.svelte";
     import Alert from "../../../Components/UI/Alert.svelte";
+    import Collapsible from "../../../Components/UI/Collapsible.svelte";
     import Input from "../../../Components/Input/Input.svelte";
     import Select from "../../../Components/Input/Select.svelte";
     import InputCheckbox from "../../../Components/Input/InputCheckbox.svelte";
@@ -28,6 +29,7 @@
         historyVisibilityOptions,
     } from "../../Connection/ChatConnection";
     import { applyWritePreset, permissionsLostBy, writePresetOf, type WritePreset } from "./roomPermissionPresets";
+    import { IconLoader } from "@wa-icons";
 
     interface Props {
         room: ChatRoom & ChatRoomMembershipManagement & ChatRoomModeration & ChatRoomSettingsManagement;
@@ -278,232 +280,261 @@
             settingsSaving = false;
         }
     }
+    const saveReasonId = $props.id();
+    let saveDisabledReason = $derived(
+        settingsSaving
+            ? undefined
+            : !settingsDirty && !permissionsDirty
+              ? $LL.chat.roomPanel.settings.nothingToSave()
+              : $canEditName && editableName.trim().length === 0
+                ? $LL.chat.roomPanel.settings.nameRequiredToSave()
+                : undefined,
+    );
 </script>
 
-<div class="flex h-full min-h-0 flex-col bg-white/[0.02]" data-testid="roomSidePanelSettings">
-    <div class="flex-1 overflow-y-auto px-3 py-3">
-        <div class="flex flex-col gap-3 text-sm">
-            <div class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3">
-                <div class="text-xs font-semibold uppercase text-white/70">
-                    {$LL.chat.roomPanel.settings.roomType()}
-                </div>
-                <div class="mt-1 text-white">
-                    {$roomType === "direct"
-                        ? $LL.chat.roomPanel.home.directRoom()
-                        : $LL.chat.roomPanel.home.groupRoom()}
-                </div>
-            </div>
+{#snippet savingSpinner()}
+    <IconLoader aria-hidden="true" class="animate-spin" font-size={16} />
+{/snippet}
 
-            <div class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3">
-                <div class="text-xs font-semibold uppercase text-white/70">
-                    {$LL.chat.roomPanel.settings.encryption()}
+<div class="flex h-full min-h-0 flex-col bg-(--k-card) text-(--k-fg)" data-testid="roomSidePanelSettings">
+    <div class="flex-1 overflow-y-auto k-scroll-y overscroll-contain px-3 py-3">
+        <div class="flex flex-col gap-3 text-sm">
+            <div class="k-box" data-density="sm">
+                <div class="k-box-panel">
+                    <div class="text-xs font-semibold uppercase text-(--k-fg-muted)">
+                        {$LL.chat.roomPanel.settings.roomType()}
+                    </div>
+                    <div class="mt-1 text-(--k-fg)">
+                        {$roomType === "direct"
+                            ? $LL.chat.roomPanel.home.directRoom()
+                            : $LL.chat.roomPanel.home.groupRoom()}
+                    </div>
                 </div>
-                <div class="mt-1 text-white">
-                    {$isEncrypted ? $LL.chat.roomPanel.home.encrypted() : $LL.chat.roomPanel.home.notEncrypted()}
+                <div class="k-box-panel">
+                    <div class="text-xs font-semibold uppercase text-(--k-fg-muted)">
+                        {$LL.chat.roomPanel.settings.encryption()}
+                    </div>
+                    <div class="mt-1 text-(--k-fg)">
+                        {$isEncrypted ? $LL.chat.roomPanel.home.encrypted() : $LL.chat.roomPanel.home.notEncrypted()}
+                    </div>
                 </div>
             </div>
 
             {#if hasAnyEditableField}
-                <div class="flex items-center gap-3 rounded-lg border border-solid border-white/10 bg-white/[0.04] p-3">
-                    {#if avatarPreview}
-                        <img src={avatarPreview} alt="" class="h-10 w-10 shrink-0 rounded-sm object-cover" />
-                    {:else}
-                        <Avatar pictureStore={room.pictureStore} fallbackName={$roomName} />
-                    {/if}
-                    {#if $canEditAvatar}
-                        <label
-                            class="btn btn-sm btn-ghost m-0 cursor-pointer focus-within:ring-2 focus-within:ring-white/60"
-                            data-testid="roomSettingsAvatarButton"
-                        >
-                            {$LL.chat.roomPanel.settings.changeAvatar()}
-                            <input
-                                type="file"
-                                accept="image/*"
-                                class="sr-only"
-                                data-testid="roomSettingsAvatarInput"
-                                disabled={settingsSaving}
-                                onchange={pickAvatar}
-                            />
-                        </label>
-                    {/if}
-                </div>
-
-                <Input
-                    data-testid="roomSettingsNameInput"
-                    label={$LL.chat.createRoom.name()}
-                    bind:value={editableName}
-                    disabled={!$canEditName || settingsSaving}
-                    oninput={markSettingsDirty}
-                    onfocusin={focusChatInput}
-                    onfocusout={unfocusChatInput}
-                />
-
-                <Input
-                    data-testid="roomSettingsTopicInput"
-                    label={$LL.chat.roomPanel.settings.topic()}
-                    bind:value={editableTopic}
-                    disabled={!$canEditTopic || settingsSaving}
-                    oninput={markSettingsDirty}
-                    onfocusin={focusChatInput}
-                    onfocusout={unfocusChatInput}
-                />
-
-                <Select
-                    dataTestId="roomSettingsAccessSelect"
-                    label={$LL.chat.roomPanel.settings.whoCanJoin()}
-                    bind:value={editableAccess}
-                    disabled={!$canEditAccess || settingsSaving}
-                    onchange={markSettingsDirty}
-                >
-                    {#if editableAccess === "public"}
-                        <option value="public" disabled>{$LL.chat.roomPanel.settings.joinRules.public()}</option>
-                    {:else if editableAccess === "knock"}
-                        <option value="knock" disabled>{$LL.chat.roomPanel.settings.joinRules.knock()}</option>
-                    {/if}
-                    <option value="invite">{$LL.chat.roomPanel.settings.joinRules.invite()}</option>
-                    <option value="restricted" disabled={!canUseRestrictedAccess}>
-                        {folderPlacement
-                            ? $LL.chat.roomPanel.settings.joinFolderMembers({ folder: folderPlacement.folderName })
-                            : $LL.chat.roomPanel.settings.joinRules.restricted()}
-                    </option>
-                </Select>
-                {#if !canUseRestrictedAccess}
-                    <div class="-mt-1 text-xs text-white/70">
-                        {$LL.chat.roomPanel.settings.restrictedUnavailable()}
-                    </div>
-                {/if}
-
-                {#if folderPlacement}
-                    <InputCheckbox
-                        data-testid="roomSettingsSuggested"
-                        label={$LL.chat.roomPanel.settings.suggestedIn({ folder: folderPlacement.folderName })}
-                        bind:value={editableSuggested}
-                        disabled={!folderPlacement.canChangeSuggested || settingsSaving}
-                        onchange={markSettingsDirty}
-                    />
-                {/if}
-
-                <Select
-                    dataTestId="roomSettingsHistoryVisibilitySelect"
-                    label={$LL.chat.createRoom.historyVisibility.label()}
-                    bind:value={editableHistoryVisibility}
-                    disabled={!$canEditHistory || settingsSaving}
-                    onchange={markSettingsDirty}
-                >
-                    <option value="joined">{$LL.chat.createRoom.historyVisibility.joined()}</option>
-                    <option value="invited">{$LL.chat.createRoom.historyVisibility.invited()}</option>
-                    <option value="world_readable">
-                        {$LL.chat.createRoom.historyVisibility.world_readable()}
-                    </option>
-                </Select>
-
-                <fieldset class="m-0 flex flex-col border-0 p-0">
-                    <legend class="p-0 pb-1 text-sm font-bold">{$LL.chat.roomPanel.settings.whoCanWrite()}</legend>
-                    {#each ["everyone", "moderators", "custom"] as const as preset (preset)}
-                        <InputRadio
-                            id={`roomSettingsWritePreset-${preset}`}
-                            name="roomSettingsWritePreset"
-                            bind:group={writePreset}
-                            value={preset}
-                            disabled={!$canEditPermissions || settingsSaving}
-                            onchange={pickWritePreset}
-                            label={preset === "everyone"
-                                ? $LL.chat.roomPanel.settings.writePresets.everyone()
-                                : preset === "moderators"
-                                  ? $LL.chat.roomPanel.settings.writePresets.moderators()
-                                  : $LL.chat.roomPanel.settings.writePresets.custom()}
-                        />
-                    {/each}
-                </fieldset>
-
-                <details
-                    class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3"
-                    bind:open={detailsOpen}
-                >
-                    <summary class="cursor-pointer py-3 font-bold" data-testid="roomSettingsDetailedPermissions">
-                        {$LL.chat.roomPanel.settings.permissions.detailed()}
-                    </summary>
-                    <div class="flex flex-col gap-2 pb-3">
-                        {#each permissionRows as permissionRow (permissionRow.key)}
-                            <Select
-                                dataTestId={`roomPermission-${permissionRow.key}`}
-                                label={$LL.chat.roomPanel.settings.permissions[permissionRow.key]()}
-                                bind:value={editablePermissions[permissionRow.key]}
-                                disabled={!$canEditPermissions || settingsSaving}
-                                onchange={() => {
-                                    writePreset = writePresetOf(editablePermissions);
-                                    markPermissionsDirty();
-                                }}
+                <div class="k-box" data-density="sm">
+                    <div class="k-box-panel flex items-center gap-3">
+                        {#if avatarPreview}
+                            <img src={avatarPreview} alt="" class="h-10 w-10 shrink-0 rounded-sm object-cover" />
+                        {:else}
+                            <Avatar pictureStore={room.pictureStore} fallbackName={$roomName} />
+                        {/if}
+                        {#if $canEditAvatar}
+                            <label
+                                class="btn btn-sm btn-ghost k-focus-ring m-0 min-h-11 inline-flex items-center cursor-pointer"
+                                data-testid="roomSettingsAvatarButton"
                             >
-                                <option value={ChatPermissionLevel.USER}>{$LL.chat.manageRoomUsers.roles.USER()}</option
-                                >
-                                <option value={ChatPermissionLevel.MODERATOR}>
-                                    {$LL.chat.manageRoomUsers.roles.MODERATOR()}
+                                {$LL.chat.roomPanel.settings.changeAvatar()}
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    class="sr-only"
+                                    data-testid="roomSettingsAvatarInput"
+                                    disabled={settingsSaving}
+                                    onchange={pickAvatar}
+                                />
+                            </label>
+                        {/if}
+                    </div>
+                </div>
+
+                <div class="k-box" data-density="sm">
+                    <div class="k-box-panel flex flex-col gap-3">
+                        <Input
+                            data-testid="roomSettingsNameInput"
+                            label={$LL.chat.createRoom.name()}
+                            bind:value={editableName}
+                            disabled={!$canEditName || settingsSaving}
+                            oninput={markSettingsDirty}
+                            onfocusin={focusChatInput}
+                            onfocusout={unfocusChatInput}
+                        />
+
+                        <Input
+                            data-testid="roomSettingsTopicInput"
+                            label={$LL.chat.roomPanel.settings.topic()}
+                            bind:value={editableTopic}
+                            disabled={!$canEditTopic || settingsSaving}
+                            oninput={markSettingsDirty}
+                            onfocusin={focusChatInput}
+                            onfocusout={unfocusChatInput}
+                        />
+
+                        <Select
+                            dataTestId="roomSettingsAccessSelect"
+                            label={$LL.chat.roomPanel.settings.whoCanJoin()}
+                            bind:value={editableAccess}
+                            disabled={!$canEditAccess || settingsSaving}
+                            onchange={markSettingsDirty}
+                        >
+                            {#if editableAccess === "public"}
+                                <option value="public" disabled>
+                                    {$LL.chat.roomPanel.settings.joinRules.public()}
                                 </option>
-                                <option value={ChatPermissionLevel.ADMIN}
-                                    >{$LL.chat.manageRoomUsers.roles.ADMIN()}</option
-                                >
-                            </Select>
-                        {/each}
+                            {:else if editableAccess === "knock"}
+                                <option value="knock" disabled>{$LL.chat.roomPanel.settings.joinRules.knock()}</option>
+                            {/if}
+                            <option value="invite">{$LL.chat.roomPanel.settings.joinRules.invite()}</option>
+                            <option value="restricted" disabled={!canUseRestrictedAccess}>
+                                {folderPlacement
+                                    ? $LL.chat.roomPanel.settings.joinFolderMembers({
+                                          folder: folderPlacement.folderName,
+                                      })
+                                    : $LL.chat.roomPanel.settings.joinRules.restricted()}
+                            </option>
+                        </Select>
+                        {#if !canUseRestrictedAccess}
+                            <div class="-mt-1 text-xs text-(--k-fg-muted)">
+                                {$LL.chat.roomPanel.settings.restrictedUnavailable()}
+                            </div>
+                        {/if}
+
+                        {#if folderPlacement}
+                            <InputCheckbox
+                                data-testid="roomSettingsSuggested"
+                                label={$LL.chat.roomPanel.settings.suggestedIn({ folder: folderPlacement.folderName })}
+                                bind:value={editableSuggested}
+                                disabled={!folderPlacement.canChangeSuggested || settingsSaving}
+                                onchange={markSettingsDirty}
+                            />
+                        {/if}
+
+                        <Select
+                            dataTestId="roomSettingsHistoryVisibilitySelect"
+                            label={$LL.chat.createRoom.historyVisibility.label()}
+                            bind:value={editableHistoryVisibility}
+                            disabled={!$canEditHistory || settingsSaving}
+                            onchange={markSettingsDirty}
+                        >
+                            <option value="joined">{$LL.chat.createRoom.historyVisibility.joined()}</option>
+                            <option value="invited">{$LL.chat.createRoom.historyVisibility.invited()}</option>
+                            <option value="world_readable">
+                                {$LL.chat.createRoom.historyVisibility.world_readable()}
+                            </option>
+                        </Select>
                     </div>
-                </details>
+                </div>
+
+                <div class="k-box" data-density="sm">
+                    <div class="k-box-panel flex flex-col gap-3">
+                        <fieldset class="m-0 flex flex-col border-0 p-0">
+                            <legend class="p-0 pb-1 text-sm font-bold text-(--k-fg)">
+                                {$LL.chat.roomPanel.settings.whoCanWrite()}
+                            </legend>
+                            {#each ["everyone", "moderators", "custom"] as const as preset (preset)}
+                                <InputRadio
+                                    id={`roomSettingsWritePreset-${preset}`}
+                                    name="roomSettingsWritePreset"
+                                    bind:group={writePreset}
+                                    value={preset}
+                                    disabled={!$canEditPermissions || settingsSaving}
+                                    onchange={pickWritePreset}
+                                    label={preset === "everyone"
+                                        ? $LL.chat.roomPanel.settings.writePresets.everyone()
+                                        : preset === "moderators"
+                                          ? $LL.chat.roomPanel.settings.writePresets.moderators()
+                                          : $LL.chat.roomPanel.settings.writePresets.custom()}
+                                />
+                            {/each}
+                        </fieldset>
+
+                        <Collapsible bind:open={detailsOpen}>
+                            {#snippet trigger()}
+                                <span data-testid="roomSettingsDetailedPermissions" class="font-bold">
+                                    {$LL.chat.roomPanel.settings.permissions.detailed()}
+                                </span>
+                            {/snippet}
+                            <div class="mt-2 flex flex-col gap-2">
+                                {#each permissionRows as permissionRow (permissionRow.key)}
+                                    <Select
+                                        dataTestId={`roomPermission-${permissionRow.key}`}
+                                        label={$LL.chat.roomPanel.settings.permissions[permissionRow.key]()}
+                                        bind:value={editablePermissions[permissionRow.key]}
+                                        disabled={!$canEditPermissions || settingsSaving}
+                                        onchange={() => {
+                                            writePreset = writePresetOf(editablePermissions);
+                                            markPermissionsDirty();
+                                        }}
+                                    >
+                                        <option value={ChatPermissionLevel.USER}>
+                                            {$LL.chat.manageRoomUsers.roles.USER()}
+                                        </option>
+                                        <option value={ChatPermissionLevel.MODERATOR}>
+                                            {$LL.chat.manageRoomUsers.roles.MODERATOR()}
+                                        </option>
+                                        <option value={ChatPermissionLevel.ADMIN}>
+                                            {$LL.chat.manageRoomUsers.roles.ADMIN()}
+                                        </option>
+                                    </Select>
+                                {/each}
+                            </div>
+                        </Collapsible>
+                    </div>
+                </div>
             {:else}
-                <div class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3">
-                    <div class="text-xs font-semibold uppercase text-white/70">
-                        {$LL.chat.roomPanel.settings.joinRule()}
+                <div class="k-box" data-density="sm">
+                    <div class="k-box-panel">
+                        <div class="text-xs font-semibold uppercase text-(--k-fg-muted)">
+                            {$LL.chat.roomPanel.settings.joinRule()}
+                        </div>
+                        <div class="mt-1 text-(--k-fg)">
+                            {#if $privacyState.joinRule === "public"}
+                                {$LL.chat.roomPanel.settings.joinRules.public()}
+                            {:else if $privacyState.joinRule === "invite"}
+                                {$LL.chat.roomPanel.settings.joinRules.invite()}
+                            {:else if $privacyState.joinRule === "restricted"}
+                                {folderPlacement
+                                    ? $LL.chat.roomPanel.settings.joinFolderMembers({
+                                          folder: folderPlacement.folderName,
+                                      })
+                                    : $LL.chat.roomPanel.settings.joinRules.restricted()}
+                            {:else if $privacyState.joinRule === "knock"}
+                                {$LL.chat.roomPanel.settings.joinRules.knock()}
+                            {:else}
+                                {$privacyState.joinRule ?? $LL.chat.roomPanel.settings.unknown()}
+                            {/if}
+                        </div>
                     </div>
-                    <div class="mt-1 text-white">
-                        {#if $privacyState.joinRule === "public"}
-                            {$LL.chat.roomPanel.settings.joinRules.public()}
-                        {:else if $privacyState.joinRule === "invite"}
-                            {$LL.chat.roomPanel.settings.joinRules.invite()}
-                        {:else if $privacyState.joinRule === "restricted"}
-                            {folderPlacement
-                                ? $LL.chat.roomPanel.settings.joinFolderMembers({ folder: folderPlacement.folderName })
-                                : $LL.chat.roomPanel.settings.joinRules.restricted()}
-                        {:else if $privacyState.joinRule === "knock"}
-                            {$LL.chat.roomPanel.settings.joinRules.knock()}
-                        {:else}
-                            {$privacyState.joinRule ?? $LL.chat.roomPanel.settings.unknown()}
-                        {/if}
-                    </div>
-                </div>
 
-                <div class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3">
-                    <div class="text-xs font-semibold uppercase text-white/70">
-                        {$LL.chat.createRoom.historyVisibility.label()}
+                    <div class="k-box-panel">
+                        <div class="text-xs font-semibold uppercase text-(--k-fg-muted)">
+                            {$LL.chat.createRoom.historyVisibility.label()}
+                        </div>
+                        <div class="mt-1 text-(--k-fg)">
+                            {#if $privacyState.historyVisibility === "world_readable"}
+                                {$LL.chat.createRoom.historyVisibility.world_readable()}
+                            {:else if $privacyState.historyVisibility === "invited"}
+                                {$LL.chat.createRoom.historyVisibility.invited()}
+                            {:else if $privacyState.historyVisibility === "joined"}
+                                {$LL.chat.createRoom.historyVisibility.joined()}
+                            {:else}
+                                {$privacyState.historyVisibility ?? $LL.chat.roomPanel.settings.unknown()}
+                            {/if}
+                        </div>
                     </div>
-                    <div class="mt-1 text-white">
-                        {#if $privacyState.historyVisibility === "world_readable"}
-                            {$LL.chat.createRoom.historyVisibility.world_readable()}
-                        {:else if $privacyState.historyVisibility === "invited"}
-                            {$LL.chat.createRoom.historyVisibility.invited()}
-                        {:else if $privacyState.historyVisibility === "joined"}
-                            {$LL.chat.createRoom.historyVisibility.joined()}
-                        {:else}
-                            {$privacyState.historyVisibility ?? $LL.chat.roomPanel.settings.unknown()}
-                        {/if}
-                    </div>
-                </div>
 
-                <div
-                    class="rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3 text-xs text-white/60"
-                >
-                    {$LL.chat.roomPanel.settings.readOnly()}
+                    <div class="k-box-footer">
+                        <p class="k-box-note text-xs">{$LL.chat.roomPanel.settings.readOnly()}</p>
+                    </div>
                 </div>
             {/if}
         </div>
     </div>
 
     {#if hasAnyEditableField}
-        <div
-            class="sticky bottom-0 z-10 shrink-0 border border-solid border-x-0 border-b-0 border-white/10 bg-black/80 px-3 py-3 backdrop-blur"
-        >
+        <div class="sticky bottom-0 z-10 shrink-0 border-t border-(--k-border-subtle) bg-(--k-card) px-3 py-3">
             {#if saveError}
-                <div
-                    class="mb-3 rounded-lg border border-solid border-danger-900/40 bg-danger-900/20 px-3 py-3 text-xs text-white"
-                >
-                    {saveError}
+                <div class="mb-3">
+                    <Alert variant="danger" class="w-full">{saveError}</Alert>
                 </div>
             {/if}
             {#if lostPermissions.length > 0}
@@ -517,27 +548,35 @@
                     class="m-0 flex-1"
                     dataTestId="roomSettingsCancelButton"
                     disabled={settingsSaving || (!settingsDirty && !permissionsDirty)}
+                    disabledReason={!settingsSaving && !settingsDirty && !permissionsDirty
+                        ? $LL.chat.roomPanel.settings.nothingToSave()
+                        : undefined}
+                    disabledReasonId={!settingsSaving && !settingsDirty && !permissionsDirty ? saveReasonId : undefined}
                     onclick={cancel}
                 >
                     {$LL.chat.confirm.cancel()}
                 </Button>
                 <Button
                     variant="secondary"
-                    class="m-0 flex-1 disabled:opacity-50"
+                    class="m-0 flex-1"
                     dataTestId="roomSettingsSaveButton"
+                    icon={settingsSaving ? savingSpinner : undefined}
                     disabled={settingsSaving ||
                         (!settingsDirty && !permissionsDirty) ||
                         ($canEditName && editableName.trim().length === 0)}
-                    disabledReason={settingsSaving
-                        ? undefined
-                        : !settingsDirty && !permissionsDirty
-                          ? $LL.chat.roomPanel.settings.nothingToSave()
-                          : $LL.chat.roomPanel.settings.nameRequiredToSave()}
+                    disabledReason={saveDisabledReason}
+                    disabledReasonId={saveDisabledReason ? saveReasonId : undefined}
+                    aria-busy={settingsSaving}
                     onclick={saveSettings}
                 >
                     {settingsSaving ? $LL.chat.roomPanel.settings.saving() : $LL.chat.roomPanel.settings.save()}
                 </Button>
             </div>
+            {#if saveDisabledReason}
+                <p id={saveReasonId} class="m-0 mt-2 text-xs text-(--k-fg-muted)">
+                    {saveDisabledReason}
+                </p>
+            {/if}
         </div>
     {/if}
 </div>

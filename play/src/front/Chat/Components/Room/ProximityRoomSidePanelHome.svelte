@@ -13,6 +13,7 @@
     import { roomSidePanelStore, type RoomSidePanelSection } from "../../Stores/RoomSidePanelStore";
     import Avatar from "../Avatar.svelte";
     import { createQuestionStateRowsStore } from "./QuestionStateRowsStore";
+    import { toggleRoomMute } from "./toggleRoomMute";
     import {
         IconBellOff,
         IconCheckList,
@@ -73,12 +74,7 @@
     }
 
     function toggleMute() {
-        if ($areNotificationsMuted) {
-            room.unmuteNotification().catch(() => console.error("Failed to unmute proximity chat"));
-            return;
-        }
-
-        room.muteNotification().catch(() => console.error("Failed to mute proximity chat"));
+        toggleRoomMute(room, $areNotificationsMuted);
     }
 </script>
 
@@ -149,8 +145,9 @@
                     <span
                         class="absolute right-2 top-2 h-2.5 w-2.5 rounded-full border border-solid border-contrast bg-success"
                         data-testid="proximityRoomSidePanelHomeQuestionsUnreadBadge"
-                        ><span class="sr-only">{$LL.chat.a11y.unreadCount({ count: $unreadQuestionCount })}</span></span
                     >
+                        <span class="sr-only">{$LL.chat.a11y.unreadCount({ count: $unreadQuestionCount })}</span>
+                    </span>
                 {/if}
                 <IconHelpCircle aria-hidden="true" font-size={18} />
                 <div class="mt-2 text-sm font-semibold">{$LL.chat.question.title()}</div>

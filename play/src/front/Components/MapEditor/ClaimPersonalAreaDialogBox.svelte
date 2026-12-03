@@ -1,5 +1,7 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import { mapEditorAskToClaimPersonalAreaStore } from "../../Stores/MapEditorStore";
     import LL from "../../../i18n/i18n-svelte";
     import { gameManager } from "../../Phaser/Game/GameManager";
@@ -18,6 +20,14 @@
 
     function closeDialog() {
         mapEditorAskToClaimPersonalAreaStore.set(undefined);
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeDialog();
+        }
     }
 
     // function to check key press and if it is enter key then click on yes button
@@ -51,7 +61,16 @@
     });
 </script>
 
-<div class="absolute w-fit bottom-0 left-0 right-0 pb-4 pointer-events-auto z-[150] m-auto hover:animate-none">
+<div
+    role="dialog"
+    aria-modal="false"
+    aria-label={$LL.area.personalArea.nameLabel()}
+    tabindex="-1"
+    use:focusTrap={{ cycle: false }}
+    onkeydown={onKeyDown}
+    transition:surface
+    class="absolute w-fit max-w-[calc(100vw-2rem)] bottom-0 left-0 right-0 pb-4 pointer-events-auto z-[150] m-auto"
+>
     {#if alreadyHasPersonalArea && !replaceExistingConfirmed}
         <PopUpContainer extraClasses="w-fit">
             <p class="m-0 mt-2 max-w-xs">{$LL.area.personalArea.alreadyHavePersonalArea()}</p>
@@ -86,7 +105,9 @@
                 <div class="flex flex-row justify-center w-full gap-2">
                     <Button
                         type="button"
-                        class="btn-outline w-fit px-10 hover:bg-contrast-600/50"
+                        variant="light"
+                        appearance="border"
+                        class="w-fit px-10"
                         onclick={(event) => {
                             event.preventDefault();
                             closeDialog();

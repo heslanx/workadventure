@@ -206,3 +206,33 @@ describe("emptyReason", () => {
         expect(emptyReason({ ...base, mode: "nearby", held: 12, query: "  ", worldAlone: false })).toBe("nobodyNearby");
     });
 });
+
+describe("listPeople, the chat account", () => {
+    it("carries the chat account of a person around the player, for the row to write to them", () => {
+        const result = list({ mode: "nearby", nearby: [near(7, "Carla", { chatId: "@carla:chat.example" })] });
+
+        expect(result.rows[0].chatId).toBe("@carla:chat.example");
+    });
+
+    it("carries the chat account of a session of the roster", () => {
+        const result = list({ roster: [{ ...session(2, "Ana"), chatId: "@ana:chat.example" }] });
+
+        expect(result.rows[0].chatId).toBe("@ana:chat.example");
+    });
+
+    it("takes the account the roster knows first and the scene's when the roster has none", () => {
+        const both = list({
+            roster: [{ ...session(2, "Ana"), chatId: "@roster:chat.example" }],
+            nearby: [near(2, "Ana", { chatId: "@scene:chat.example" })],
+        });
+        const sceneOnly = list({
+            roster: [session(2, "Ana")],
+            nearby: [near(2, "Ana", { chatId: "@scene:chat.example" })],
+        });
+        const neither = list({ roster: [session(2, "Ana")] });
+
+        expect(both.rows[0].chatId).toBe("@roster:chat.example");
+        expect(sceneOnly.rows[0].chatId).toBe("@scene:chat.example");
+        expect(neither.rows[0].chatId).toBeUndefined();
+    });
+});

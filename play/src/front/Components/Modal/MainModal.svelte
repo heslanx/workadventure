@@ -17,7 +17,8 @@
         bottom: 0;
         right: 0;
         left: 0;
-        background: rgba(0, 0, 0, 0.5);
+        /* The one scrim of the dialogs (the preferences dialog dims by the same value): dimmed, never blurred. */
+        background: var(--k-scrim, rgb(3 5 26 / 0.62));
         z-index: 2000;
         pointer-events: auto;
     }

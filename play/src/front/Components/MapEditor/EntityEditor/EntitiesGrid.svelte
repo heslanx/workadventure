@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { EntityVariant } from "../../../Phaser/Game/MapEditor/Entities/EntityVariant";
     import LL from "../../../../i18n/i18n-svelte";
+    import EmptyState from "../../UI/EmptyState.svelte";
     import EntityItem from "./EntityItem/EntityItem.svelte";
     import { IconPhotoOff } from "@wa-icons";
 
@@ -14,10 +15,11 @@
 </script>
 
 {#if entityPrefabVariants.length === 0}
-    <div class="flex flex-col items-center text-white/60">
-        <IconPhotoOff aria-hidden="true" />
-        <p>{$LL.mapEditor.entityEditor.noImage()}</p>
-    </div>
+    <EmptyState size="sm" description={$LL.mapEditor.entityEditor.noImage()}>
+        {#snippet icon()}
+            <IconPhotoOff class="size-7" aria-hidden="true" />
+        {/snippet}
+    </EmptyState>
 {:else}
     <div class="grid grid-cols-[repeat(auto-fit,minmax(64px,3.6em))] gap-2 justify-center">
         {#each entityPrefabVariants as entityPrefabVariant (entityPrefabVariant.defaultPrefab.id)}

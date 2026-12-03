@@ -2,6 +2,7 @@
     import { readable } from "svelte/store";
     import type { ChatQuestionItem, ProximityChatSidePanelRoom } from "../../Connection/ChatConnection";
     import LL from "../../../../i18n/i18n-svelte";
+    import Alert from "../../../Components/UI/Alert.svelte";
     import { createQuestionStateRowsStore } from "./QuestionStateRowsStore";
 
     interface Props {
@@ -14,6 +15,10 @@
     const cannotCreateQuestion = readable(false);
     let draftQuestion = $state("");
     let activeFilter: "open" | "answered" = $state("open");
+    // The draft stays in the box until the server took it: a refusal is said under the box, with the text intact.
+    let createFailed = $state(false);
+    // The question whose last action was refused, said under that question until the next press.
+    let failedQuestionId: string | undefined = $state();
 
     let questionItems = $derived(room.qaItems ?? emptyQuestionItems);
     let questionCreation = $derived(room.questionCreation);
@@ -30,28 +35,40 @@
 
     function createQuestion(): void {
         const body = draftQuestion.trim();
-        if (!questionCreation || body.length === 0 || body.length > maxQuestionLength) {
+        if (!questionCreation || !canCreateQuestion || body.length === 0 || body.length > maxQuestionLength) {
             return;
         }
 
+        createFailed = false;
         questionCreation
             .create({ body })
             .then(() => {
                 draftQuestion = "";
             })
-            .catch((error) => console.error("Failed to create proximity question", error));
+            .catch((error) => {
+                console.error("Failed to create proximity question", error);
+                createFailed = true;
+            });
+    }
+
+    function runQuestionAction(question: ChatQuestionItem, request: () => Promise<void>, what: string): void {
+        failedQuestionId = undefined;
+        request().catch((error) => {
+            console.error(`Failed to ${what} question`, error);
+            failedQuestionId = question.id;
+        });
     }
 
     function toggleUpvote(question: ChatQuestionItem): void {
-        question.toggleUpvote().catch((error) => console.error("Failed to update question upvote", error));
+        runQuestionAction(question, () => question.toggleUpvote(), "upvote");
     }
 
     function markAnswered(question: ChatQuestionItem): void {
-        question.markAnswered().catch((error) => console.error("Failed to mark question as answered", error));
+        runQuestionAction(question, () => question.markAnswered(), "answer");
     }
 
     function removeQuestion(question: ChatQuestionItem): void {
-        question.remove().catch((error) => console.error("Failed to delete question", error));
+        runQuestionAction(question, () => question.remove(), "delete");
     }
 
     function getFilterClass(filter: "open" | "answered"): string {
@@ -85,24 +102,42 @@
             </label>
             <textarea
                 id="proximity-question-input"
-                class="m-0 min-h-20 resize-none rounded-md border border-solid border-white/10 bg-black/20 p-3 text-sm text-white placeholder:text-white/60 focus:border-white/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                class="m-0 min-h-20 resize-none rounded-md border border-solid border-white/10 bg-black/20 p-3 text-sm text-white placeholder:text-white/60 focus:border-white/25 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                 maxlength={maxQuestionLength}
                 placeholder={$LL.chat.question.placeholder()}
                 bind:value={draftQuestion}
-                disabled={!canCreateQuestion}
-                data-testid="proximityQuestionInput"
-            ></textarea>
+                oninput={() => (createFailed = false)}
+                readonly={!canCreateQuestion}
+                aria-disabled={!canCreateQuestion}
+                aria-describedby={!canCreateQuestion ? "proximity-question-reason" : undefined}
+                data-testid="proximityQuestionInput"></textarea>
+            {#if !canCreateQuestion}
+                <!-- The box and its button stay focusable: this line says why nothing can be sent, and what to do. -->
+                <p
+                    id="proximity-question-reason"
+                    class="m-0 text-xs text-white/70"
+                    data-testid="proximityQuestionReason"
+                >
+                    {$LL.chat.chatTurnedOffInArea()}
+                </p>
+            {/if}
             <div class="flex items-center justify-between gap-3">
                 <span class="text-xs text-white/70">{draftQuestion.trim().length}/{maxQuestionLength}</span>
                 <button
                     type="submit"
-                    class="m-0 rounded-lg border border-solid border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-45"
-                    disabled={!canCreateQuestion || draftQuestion.trim().length === 0}
+                    class="m-0 rounded-lg border border-solid border-white/10 bg-white/[0.08] px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/[0.14] aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-white/[0.08]"
+                    aria-disabled={!canCreateQuestion || draftQuestion.trim().length === 0}
+                    aria-describedby={!canCreateQuestion ? "proximity-question-reason" : undefined}
                     data-testid="proximityQuestionSubmit"
                 >
                     {$LL.chat.question.send()}
                 </button>
             </div>
+            {#if createFailed}
+                <div role="alert" data-testid="proximityQuestionCreateError">
+                    <Alert variant="danger" class="w-full">{$LL.chat.questionCreateFailed()}</Alert>
+                </div>
+            {/if}
         </form>
     </div>
 
@@ -168,6 +203,12 @@
                                 </button>
                             </div>
                         </div>
+
+                        {#if failedQuestionId === question.id}
+                            <div class="mt-3" role="alert" data-testid="proximityQuestionActionError">
+                                <Alert variant="danger" class="w-full">{$LL.chat.questionActionFailed()}</Alert>
+                            </div>
+                        {/if}
 
                         <div class="mt-3 flex flex-wrap items-center gap-2">
                             {#if state.canMarkAnswered}

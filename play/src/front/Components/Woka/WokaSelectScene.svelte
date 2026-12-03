@@ -6,6 +6,8 @@
     import { ABSOLUTE_PUSHER_URL } from "../../Enum/ComputedConst";
     import { isReducedMotion } from "../../Utils/reducedMotion";
     import Button from "../UI/Button.svelte";
+    import EntryStepper from "../EntryFlow/EntryStepper.svelte";
+    import type { EntrySceneManager } from "../EntryFlow/entryFlowSession";
     import WokaPreview from "./WokaPreview.svelte";
     import type { WokaCollection, WokaData, WokaTexture } from "./WokaTypes";
     import { getItemsPerRow } from "./ItemsPerRow";
@@ -17,19 +19,23 @@
     interface Props {
         customize: () => void;
         saveAndContinue: (texturesId: string[]) => void;
+        game?: { scene: EntrySceneManager };
     }
 
-    let { customize, saveAndContinue }: Props = $props();
+    let { customize, saveAndContinue, game }: Props = $props();
 
     let wokaData: WokaData | null = $state(null);
     let currentWokaCollection: WokaCollection | null = null;
     let selectedWokaTextureId: Record<string, string> = $state({});
     let isLoading = $state(true);
-    let error = $state("");
+    let loadFailed = $state(false);
     let assetsDirection: number = $state(0);
+    let scrollTimeout: ReturnType<typeof setTimeout> | undefined;
 
     async function loadWokaData() {
         try {
+            // A retry starts clean: a failure kept from the attempt before would hide the avatars it just loaded.
+            loadFailed = false;
             isLoading = true;
             const roomUrl = gameManager.currentStartedRoom.href;
             const response = await fetch(`${ABSOLUTE_PUSHER_URL}woka/list?roomUrl=${encodeURIComponent(roomUrl)}`, {
@@ -48,7 +54,7 @@
             loadSavedTextures();
         } catch (err) {
             console.error("Error loading Woka data:", err);
-            error = "Failed to load Woka customization data";
+            loadFailed = true;
         } finally {
             isLoading = false;
         }
@@ -72,7 +78,9 @@
             );
 
             // Scroll to the selected collection
-            setTimeout(() => {
+            if (scrollTimeout !== undefined) clearTimeout(scrollTimeout);
+            scrollTimeout = setTimeout(() => {
+                scrollTimeout = undefined;
                 const element = document.getElementById(`woka-${selectedWokaTextureId["woka"]}`);
                 if (element == undefined) return;
                 element.scrollIntoView({ behavior: isReducedMotion() ? "auto" : "smooth", block: "end" });
@@ -202,122 +210,136 @@
     });
 
     onDestroy(() => {
+        if (scrollTimeout !== undefined) {
+            clearTimeout(scrollTimeout);
+            scrollTimeout = undefined;
+        }
         document.removeEventListener("keydown", useKeyBoardNavigation);
         document.removeEventListener("keyup", useKeyBoardNavigationUp);
     });
 </script>
 
-<div class="mobile-webkit w-screen h-full flex items-center justify-center bg-(--k-page)">
+<div
+    class="mobile-webkit w-screen h-full flex flex-col items-center justify-center gap-3 p-4 overflow-y-auto overscroll-contain bg-(--k-page)"
+>
+    <EntryStepper screen="avatar" {game} />
     <div
-        class="mobile-webkit rounded-(--k-radius-surface) flex flex-col max-w-4xl w-full h-[calc(100%-2rem)] md:h-[70vh] m-4 relative bg-(--k-card) border border-solid border-(--k-border)"
+        class="mobile-webkit rounded-(--k-radius-surface) p-1 flex flex-col max-w-4xl w-full flex-1 min-h-0 md:flex-none md:h-[70vh] relative bg-(--k-well) border border-solid border-(--k-border-subtle)"
     >
-        {#if isLoading}
-            <div class="flex items-center justify-center h-64">
-                <div
-                    class="animate-spin rounded-full h-12 w-12 border-b-2 border-(--k-accent)"
-                    role="status"
-                    aria-label={$LL.a11y.compLoading()}
-                ></div>
-            </div>
-        {:else if error}
-            <div class="text-center text-(--k-danger-text) mb-4" role="alert">
-                <p>{error}</p>
-                <button
-                    type="button"
-                    class="mt-2 px-6 h-12 rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
-                    onclick={loadWokaData}
-                >
-                    Retry
-                </button>
-            </div>
-        {:else}
-            <div class="flex-1 flex flex-col sm:flex-row items-start gap-6 min-h-0 p-6">
-                <div class="flex flex-row gap-4 w-full sm:w-fit">
-                    <div class="flex flex-col gap-2">
-                        <WokaPreview
-                            selectedTextures={selectedWokaTextureId}
-                            {wokaData}
-                            {getTextureUrl}
-                            onrotate={(direction) => {
-                                assetsDirection = direction;
-                            }}
-                        />
-
-                        <div class="mt-4 space-y-2">
-                            <Button
-                                size="sm"
-                                variant="light"
-                                appearance="border"
-                                class="w-full rounded-full border-(--k-border-strong) bg-(--k-card) text-(--k-fg) font-semibold hover:bg-(--k-hover) flex flex-row items-center gap-2"
-                                onclick={randomizeOutfit}
-                            >
-                                {#snippet icon()}
-                                    <IconShuffle font-size="20" class="text-(--k-fg)" aria-hidden="true" />
-                                {/snippet}
-                                <span>{$LL.woka.selectWoka.randomize()}</span>
-                            </Button>
-                        </div>
-                    </div>
+        <div
+            class="flex-1 flex flex-col min-h-0 rounded-[calc(var(--k-radius-surface)-5px)] bg-(--k-card) border border-solid border-(--k-border) overflow-hidden"
+        >
+            {#if isLoading}
+                <div class="flex items-center justify-center h-64">
+                    <div
+                        class="animate-spin rounded-full h-12 w-12 border-b-2 border-(--k-accent)"
+                        role="status"
+                        aria-label={$LL.a11y.compLoading()}
+                    ></div>
                 </div>
+            {:else if loadFailed}
+                <div class="text-center text-(--k-danger-text) p-6" role="alert">
+                    <p>{$LL.woka.loadError()}</p>
+                    <button
+                        type="button"
+                        class="mt-2 px-6 h-12 cursor-pointer rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                        data-testid="woka-retry"
+                        onclick={loadWokaData}
+                    >
+                        {$LL.woka.retry()}
+                    </button>
+                </div>
+            {:else}
+                <div class="flex-1 flex flex-col sm:flex-row items-start gap-6 min-h-0 p-6">
+                    <div class="flex flex-row gap-4 w-full sm:w-fit">
+                        <div class="flex flex-col gap-2">
+                            <WokaPreview
+                                selectedTextures={selectedWokaTextureId}
+                                {wokaData}
+                                {getTextureUrl}
+                                onrotate={(direction) => {
+                                    assetsDirection = direction;
+                                }}
+                            />
 
-                <div class="flex flex-col flex-1 h-full min-h-0 min-w-0">
-                    <div class="rounded-lg flex flex-col flex-1 min-h-0 min-w-0">
-                        <h3 class="text-[1.25rem] font-bold leading-tight tracking-[-0.01em] text-(--k-fg) capitalize">
-                            Woka
-                        </h3>
-                        <div
-                            class="flex-none lg:flex-1 flex flex-col items-start gap-0 min-h-0 min-w-0 max-h-full overflow-y-scroll overflow-x-auto scroll-mask py-[20px]"
-                        >
-                            {#each wokaData?.["woka"]?.collections || [] as collection, collectionIndex}
-                                <p class="text-xs font-semibold text-(--k-fg-muted) mb-1 mt-4 p-0">{collection.name}</p>
-                                <div
-                                    id="woka-line-{collectionIndex}"
-                                    class="w-full flex flex-row flex-wrap items-start justify-start gap-3"
+                            <div class="mt-4 space-y-2">
+                                <Button
+                                    size="sm"
+                                    variant="light"
+                                    appearance="border"
+                                    class="w-full rounded-full border-(--k-border-strong) bg-(--k-card) text-(--k-fg) font-semibold hover:bg-(--k-hover) flex flex-row items-center gap-2"
+                                    onclick={randomizeOutfit}
                                 >
-                                    {#each collection.textures || [] as texture (texture.id)}
-                                        <button
-                                            class="rounded-(--k-radius-menu) border-2 border-solid box-border p-0 h-fit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) {selectedWokaTextureId?.woka ===
-                                            texture.id
-                                                ? 'bg-(--k-hover) border-(--k-accent)'
-                                                : 'bg-(--k-elevated) hover:bg-(--k-hover) border-transparent'}"
-                                            id="woka-{texture.id}"
-                                            aria-label={texture.name}
-                                            aria-pressed={selectedWokaTextureId?.woka === texture.id}
-                                            onclick={() => selectTexture(collectionIndex, texture.id)}
-                                        >
-                                            <WokaImage
-                                                selectedTextures={{ woka: texture.id }}
-                                                {wokaData}
-                                                {getTextureUrl}
-                                                classList="p-2"
-                                                direction={assetsDirection}
-                                            />
-                                        </button>
-                                    {/each}
-                                </div>
-                            {/each}
+                                    {#snippet icon()}
+                                        <IconShuffle font-size="20" class="text-(--k-fg)" aria-hidden="true" />
+                                    {/snippet}
+                                    <span>{$LL.woka.selectWoka.randomize()}</span>
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-col flex-1 h-full min-h-0 min-w-0">
+                        <div class="rounded-lg flex flex-col flex-1 min-h-0 min-w-0">
+                            <h3 class="text-[1.25rem] font-bold leading-tight tracking-[-0.01em] text-(--k-fg)">
+                                {$LL.woka.selectWoka.title()}
+                            </h3>
+                            <div
+                                class="k-scroll-y flex-none lg:flex-1 flex flex-col items-start gap-0 min-h-0 min-w-0 max-h-full overflow-y-auto overscroll-contain overflow-x-auto scroll-mask py-[20px]"
+                            >
+                                {#each wokaData?.["woka"]?.collections || [] as collection, collectionIndex}
+                                    <p class="text-xs font-semibold text-(--k-fg-muted) mb-1 mt-4 p-0">
+                                        {collection.name}
+                                    </p>
+                                    <div
+                                        id="woka-line-{collectionIndex}"
+                                        class="w-full flex flex-row flex-wrap items-start justify-start gap-3"
+                                    >
+                                        {#each collection.textures || [] as texture (texture.id)}
+                                            <button
+                                                class="rounded-(--k-radius-menu) border-2 border-solid box-border p-0 h-fit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) {selectedWokaTextureId?.woka ===
+                                                texture.id
+                                                    ? 'bg-(--k-hover) border-(--k-accent)'
+                                                    : 'bg-(--k-elevated) hover:bg-(--k-hover) border-transparent'}"
+                                                id="woka-{texture.id}"
+                                                aria-label={texture.name}
+                                                aria-pressed={selectedWokaTextureId?.woka === texture.id}
+                                                onclick={() => selectTexture(collectionIndex, texture.id)}
+                                            >
+                                                <WokaImage
+                                                    selectedTextures={{ woka: texture.id }}
+                                                    {wokaData}
+                                                    {getTextureUrl}
+                                                    classList="p-2"
+                                                    direction={assetsDirection}
+                                                />
+                                            </button>
+                                        {/each}
+                                    </div>
+                                {/each}
+                            </div>
                         </div>
                     </div>
                 </div>
-            </div>
-            <div
-                class="w-full p-3 flex flex-row items-center gap-2 border-t-2 border-t-(--k-border-subtle)"
-                style="border-top-style: solid;"
-            >
-                <button
-                    class="w-full h-12 px-4 rounded-full border border-solid border-(--k-border-strong) bg-(--k-card) text-(--k-fg) font-semibold hover:bg-(--k-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
-                    onclick={customize}
+                <div
+                    class="w-full p-3 flex flex-row items-center gap-2 border-t-2 border-t-(--k-border-subtle)"
+                    style="border-top-style: solid;"
                 >
-                    {$LL.woka.selectWoka.customize()}
-                </button>
-                <button
-                    class="selectCharacterSceneFormSubmit w-full h-12 px-4 rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
-                    onclick={() => saveAndContinue([selectedWokaTextureId["woka"]])}
-                >
-                    {$LL.woka.selectWoka.continue()}
-                </button>
-            </div>
-        {/if}
+                    <button
+                        class="w-full h-12 px-4 rounded-full border border-solid border-(--k-border-strong) bg-(--k-card) text-(--k-fg) font-semibold hover:bg-(--k-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                        onclick={customize}
+                    >
+                        {$LL.woka.selectWoka.customize()}
+                    </button>
+                    <button
+                        class="selectCharacterSceneFormSubmit w-full h-12 px-4 rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                        onclick={() => saveAndContinue([selectedWokaTextureId["woka"]])}
+                    >
+                        {$LL.woka.selectWoka.continue()}
+                    </button>
+                </div>
+            {/if}
+        </div>
     </div>
 </div>
 

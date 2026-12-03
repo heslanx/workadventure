@@ -671,18 +671,20 @@ describe("MatrixChatConnection", () => {
             const spyGetDirectRoomFor = vi.spyOn(matrixChatConnection, "getDirectRoomFor");
 
             spyGetDirectRoomFor.mockResolvedValue(oldDirectRoom);
-            matrixChatConnection["addDMRoomInAccountData"] = vi.fn();
+            const addDMRoomInAccountData = vi.fn();
+            matrixChatConnection["addDMRoomInAccountData"] = addDMRoomInAccountData;
 
             expect(await matrixChatConnection.createDirectRoom(userId)).toEqual(oldDirectRoom);
             //eslint-disable-next-line @typescript-eslint/unbound-method
             expect(mockMatrixClient.createRoom).not.toHaveBeenCalled();
-            expect(matrixChatConnection["addDMRoomInAccountData"]).not.toHaveBeenCalled();
+            expect(addDMRoomInAccountData).not.toHaveBeenCalled();
         });
         it("should create new room / add it to account data and add it to roomList ", async () => {
             const expected = {
                 room_id: "1",
             };
             const mockStartClient = vi.fn();
+            const createRoom = vi.fn().mockResolvedValue(expected);
             const mockMatrixClient = {
                 isGuest: vi.fn(),
                 off: vi.fn(),
@@ -697,7 +699,7 @@ describe("MatrixChatConnection", () => {
                 },
                 initRustCrypto: vi.fn(),
                 startClient: mockStartClient,
-                createRoom: vi.fn().mockResolvedValue(expected),
+                createRoom,
                 getRoom: vi.fn(),
             } as unknown as MatrixClient;
 
@@ -716,12 +718,13 @@ describe("MatrixChatConnection", () => {
                 room_id: "newRoomId",
             });
 
-            matrixChatConnection["addDMRoomInAccountData"] = vi.fn();
+            const addDMRoomInAccountData = vi.fn();
+            matrixChatConnection["addDMRoomInAccountData"] = addDMRoomInAccountData;
 
             await matrixChatConnection.createDirectRoom(userId);
 
-            expect(mockMatrixClient["createRoom"]).toHaveBeenCalledOnce();
-            expect(matrixChatConnection["addDMRoomInAccountData"]).toHaveBeenCalledOnce();
+            expect(createRoom).toHaveBeenCalledOnce();
+            expect(addDMRoomInAccountData).toHaveBeenCalledOnce();
             //eslint-disable-next-line @typescript-eslint/unbound-method
             expect(mockMatrixClient.getRoom).toHaveBeenCalledOnce();
         });
@@ -1089,7 +1092,8 @@ describe("MatrixChatConnection", () => {
 
             const roomID = "room-id";
 
-            matrixChatConnection["addDMRoomInAccountData"] = vi.fn();
+            const addDMRoomInAccountData = vi.fn();
+            matrixChatConnection["addDMRoomInAccountData"] = addDMRoomInAccountData;
             await matrixChatConnection.joinRoom(roomID);
 
             //eslint-disable-next-line @typescript-eslint/unbound-method
@@ -1098,7 +1102,7 @@ describe("MatrixChatConnection", () => {
             expect(mockMatrixClient.getRoom).toHaveBeenCalledOnce();
             expect(mockGetDMInviter).toHaveBeenCalledOnce();
 
-            expect(matrixChatConnection["addDMRoomInAccountData"]).not.toHaveBeenCalledOnce();
+            expect(addDMRoomInAccountData).not.toHaveBeenCalledOnce();
         });
         it("should add room in account data when user join a direct room", async () => {
             const mockGetDMInviter = vi.fn().mockReturnValue("dmInviterID");
@@ -1140,7 +1144,8 @@ describe("MatrixChatConnection", () => {
 
             const roomID = "room-id";
 
-            matrixChatConnection["addDMRoomInAccountData"] = vi.fn();
+            const addDMRoomInAccountData = vi.fn();
+            matrixChatConnection["addDMRoomInAccountData"] = addDMRoomInAccountData;
 
             await matrixChatConnection.joinRoom(roomID);
             //eslint-disable-next-line @typescript-eslint/unbound-method
@@ -1149,7 +1154,7 @@ describe("MatrixChatConnection", () => {
             expect(mockMatrixClient.getRoom).toHaveBeenCalledOnce();
             expect(mockGetDMInviter).toHaveBeenCalledOnce();
 
-            expect(matrixChatConnection["addDMRoomInAccountData"]).toHaveBeenCalledOnce();
+            expect(addDMRoomInAccountData).toHaveBeenCalledOnce();
         });
 
         it("should fall back to the room returned by joinRoom when it is not yet in the client store", async () => {
@@ -1775,12 +1780,13 @@ describe("MatrixChatConnection", () => {
             const roomId = "!child:server";
             const parentId = "!space:server";
             const staleRoom = { destroy: vi.fn() };
+            const deleteNode = vi.fn().mockResolvedValue(true);
             const parentFolder = Object.assign(Object.create(MatrixRoomFolder.prototype), {
                 id: parentId,
                 roomList: new Map([[roomId, staleRoom]]),
                 folderList: new Map(),
-                deleteNode: vi.fn().mockResolvedValue(true),
-            }) as MatrixRoomFolder & { deleteNode: ReturnType<typeof vi.fn> };
+                deleteNode,
+            }) as MatrixRoomFolder;
 
             const mockMatrixClient = {
                 isGuest: vi.fn().mockReturnValue(true),
@@ -1813,7 +1819,7 @@ describe("MatrixChatConnection", () => {
             matrixChatConnection["onRoomStateEvent"](event as never);
             await flushPromises();
 
-            expect(parentFolder.deleteNode).toHaveBeenCalledWith(roomId);
+            expect(deleteNode).toHaveBeenCalledWith(roomId);
             expect(scheduleReconciliationSpy).toHaveBeenCalledWith(roomId);
         });
 
@@ -1887,11 +1893,12 @@ describe("MatrixChatConnection", () => {
             } as unknown as MatrixClient;
             const matrixChatConnection = await getMatrixConnection(Promise.resolve(mockMatrixClient));
             let resolveReconciliation: (result: "pending") => void = () => undefined;
-            matrixChatConnection["reconcileRoomPlacement"] = vi.fn().mockReturnValue(
+            const reconcileRoomPlacement = vi.fn().mockReturnValue(
                 new Promise((resolve) => {
                     resolveReconciliation = resolve;
                 }),
-            ) as never;
+            );
+            matrixChatConnection["reconcileRoomPlacement"] = reconcileRoomPlacement as never;
 
             matrixChatConnection["scheduleRoomPlacementReconciliation"](roomId);
             matrixChatConnection["clearRoomPlacementRetry"](roomId);
@@ -1899,7 +1906,7 @@ describe("MatrixChatConnection", () => {
             await vi.advanceTimersByTimeAsync(1600);
 
             expect(matrixChatConnection["roomPlacementRetryTimers"].has(roomId)).toBeFalsy();
-            expect(matrixChatConnection["reconcileRoomPlacement"]).toHaveBeenCalledOnce();
+            expect(reconcileRoomPlacement).toHaveBeenCalledOnce();
         });
 
         it("should keep root room when m.space.child event has no via", async () => {

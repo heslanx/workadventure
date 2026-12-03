@@ -59,12 +59,14 @@
         flex: none;
         color: var(--k-accent);
     }
+    /* The whole name of the place, on as many lines as it takes: the chip takes no pointer, so not even a hover could
+       show a name that was cut. */
     b {
         min-width: 0;
-        overflow: hidden;
+        padding-block: 4px;
         font-weight: 650;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
     }
     .separator {
         flex: none;

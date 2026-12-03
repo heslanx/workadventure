@@ -1,9 +1,11 @@
 <script lang="ts">
-    import { fly } from "../../Utils/reducedMotion";
-    import { userIsAdminStore, limitMapStore, bannerStore } from "../../Stores/GameStore";
+    import { surface } from "../../Utils/surfaceTransition";
+    import { limitMapStore, bannerStore } from "../../Stores/GameStore";
     import { ADMIN_URL } from "../../Enum/EnvironmentVariable";
     import { LL } from "../../../i18n/i18n-svelte";
     import { warningBannerStore } from "../../Stores/MenuStore";
+    import Alert from "../UI/Alert.svelte";
+    import { IconAlertTriangle } from "@wa-icons";
 
     /* eslint-disable svelte/no-at-html-tags */
 
@@ -17,9 +19,10 @@
 
 <main
     class="warningMain flex justify-center absolute bottom-4 left-4 right-4 pointer-events-auto"
-    transition:fly={{ y: 200, duration: 500 }}
+    style="--k-enter-y: 16px;"
+    transition:surface
 >
-    <div class="backdrop-blur rounded-lg overflow-hidden">
+    <div class="rounded-lg overflow-hidden">
         {#if $bannerStore != undefined}
             <div id={$bannerStore.id} class="m-0 p-4 flex justify-center items-center relative">
                 <div class="relative z-10 text-lg pl-2" style={`color: ${$bannerStore.textColor};`}>
@@ -53,18 +56,22 @@
                     </button>
                 {/if}
             </div>
-        {:else if $userIsAdminStore}
-            <h2>{$LL.warning.title()}</h2>
-            <p>{@html $LL.warning.content({ upgradeLink: ADMIN_URL + "/pricing" })}</p>
         {:else if $limitMapStore}
-            <p>
-                {$LL.warning.limitMap()} <a href={registerLink}>{$LL.warning.registerDomain()}</a>
-            </p>
+            <Alert variant="warning" class="w-full max-w-2xl">
+                {#snippet icon()}
+                    <IconAlertTriangle font-size={18} />
+                {/snippet}
+                <span>
+                    {$LL.warning.limitMap()} <a href={registerLink} class="underline">{$LL.warning.registerDomain()}</a>
+                </span>
+            </Alert>
         {:else}
-            <h2>{$LL.warning.title()}</h2>
-            <p>
-                {@html $LL.warning.content({ upgradeLink: ADMIN_URL + "/pricing" })}
-            </p>
+            <Alert variant="warning" title={$LL.warning.title()} class="w-full max-w-2xl">
+                {#snippet icon()}
+                    <IconAlertTriangle font-size={18} />
+                {/snippet}
+                <span>{@html $LL.warning.content({ upgradeLink: ADMIN_URL + "/pricing" })}</span>
+            </Alert>
         {/if}
     </div>
 </main>

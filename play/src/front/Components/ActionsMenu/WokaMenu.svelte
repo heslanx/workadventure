@@ -85,7 +85,7 @@
 
 {#if wokaMenuData}
     <div
-        class="m-auto my-0 h-fit min-h-fit max-w-lg min-w-48 max-sm:max-w-[89%] z-50 bg-contrast/95 transition-all backdrop-blur rounded-lg pointer-events-auto overflow-hidden md:mr-0"
+        class="m-auto my-0 h-fit min-h-fit max-w-lg min-w-48 max-sm:max-w-[89%] z-50 k-chrome rounded-lg pointer-events-auto overflow-hidden md:mr-0"
         data-testid="actions-menu"
     >
         <div>
@@ -144,7 +144,7 @@
                 {#if $wokaMenuProgressStore}
                     <div class="px-4 pb-4 pt-2">
                         <div
-                            class="w-full bg-white/10 rounded-full h-2 mb-2"
+                            class="w-full bg-white/10 rounded-full h-2 mb-2 overflow-hidden"
                             role="progressbar"
                             aria-valuemin={0}
                             aria-valuemax={100}
@@ -152,11 +152,17 @@
                             aria-labelledby="woka-menu-progress-message"
                         >
                             <div
-                                class="bg-secondary-400 h-2 rounded-full transition-all duration-300"
-                                style="width: {$wokaMenuProgressStore.progress}%"
+                                class="bg-secondary-400 h-2 w-full origin-left rtl:origin-right rounded-full transition-transform duration-300 ease-(--k-ease-out-expo) motion-reduce:transition-none"
+                                style="transform: scaleX({Math.min(
+                                    1,
+                                    Math.max(0, $wokaMenuProgressStore.progress / 100),
+                                )})"
                             ></div>
                         </div>
-                        <p id="woka-menu-progress-message" class="text-white/80 text-sm text-center animate-pulse">
+                        <p
+                            id="woka-menu-progress-message"
+                            class="text-(--k-fg-2) text-sm text-center animate-pulse motion-reduce:animate-none"
+                        >
                             {$wokaMenuProgressStore.message}
                         </p>
                     </div>

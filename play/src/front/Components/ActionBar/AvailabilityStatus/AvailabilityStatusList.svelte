@@ -5,6 +5,7 @@
     import { availabilityStatusStore } from "../../../Stores/MediaStore";
     import { getColorHexOfStatus, getStatusLabel } from "../../../Utils/AvailabilityStatus";
     import LL from "../../../../i18n/i18n-svelte";
+    import { sharedMenuGroupTitle, sharedStatusRow } from "../../../ExternalModule/ClientExtensionPoints";
     import ExternalComponents from "../../ExternalModules/ExternalComponents.svelte";
     import HeaderMenuItem from "../MenuIcons/HeaderMenuItem.svelte";
     import { openedMenuStore } from "../../../Stores/MenuStore";
@@ -35,7 +36,10 @@
 <div class="flex flex-col gap-0.5">
     <ExternalComponents zone="availabilityStatus" />
 
-    <HeaderMenuItem label={$LL.actionbar.listStatusTitle.enable()} separated={false} />
+    <HeaderMenuItem
+        label={sharedMenuGroupTitle("status", $LL.actionbar.listStatusTitle.enable(), $LL)}
+        separated={false}
+    />
     <!-- Some status (silent, in a meeting...) are locking the status bar to only one option -->
     {#if [AvailabilityStatus.LISTENER, AvailabilityStatus.SPEAKER, AvailabilityStatus.JITSI, AvailabilityStatus.LIVEKIT, AvailabilityStatus.BBB, AvailabilityStatus.DENY_PROXIMITY_MEETING, AvailabilityStatus.SILENT, AvailabilityStatus.SOUND_BLOCKED].includes($availabilityStatusStore)}
         <button type="button" class="status-button k-menu-row k-press pointer-events-auto" aria-current="true">
@@ -51,6 +55,12 @@
     {:else}
         {#each statusInformation as statusInformationValue (statusInformationValue.AvailabilityStatus)}
             {@const current = $availabilityStatusStore === statusInformationValue.AvailabilityStatus}
+            <!-- The name, and the line under it that says what the status changes, are the extension's when it has them. -->
+            {@const status = sharedStatusRow(
+                statusInformationValue.AvailabilityStatus,
+                { label: statusInformationValue.label },
+                $LL,
+            )}
             <!-- The current status is shown as the office menu shows it: mint ink and the check mark. -->
             <button
                 type="button"
@@ -68,7 +78,17 @@
                 <span class="k-menu-lead" aria-hidden="true">
                     <span class="size-2.5 rounded-full" style:background-color={statusInformationValue.colorHex}></span>
                 </span>
-                <span class="k-menu-label">{statusInformationValue.label}</span>
+                <span class="flex min-w-0 flex-1 flex-col">
+                    <span class="k-menu-label">{status.label}</span>
+                    {#if status.hint !== undefined}
+                        <span
+                            class="text-xs font-normal leading-4 text-wrap text-(--k-fg-muted)"
+                            data-testid="status-hint"
+                        >
+                            {status.hint}
+                        </span>
+                    {/if}
+                </span>
                 {#if current}
                     <IconCheck class="k-menu-mark" aria-hidden="true" />
                 {/if}

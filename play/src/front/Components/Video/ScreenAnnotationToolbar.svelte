@@ -81,17 +81,15 @@
         screenAnnotationManager.setOthersAllowed(!othersAllowed);
     }
 
-    // The app's look (ActionBarButton, the desktop meeting bar), with the theme's colors. Rings, not outlines:
-    // the app removes the outline of a focused button.
     const baseButton =
-        "inline-flex min-h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-sm p-1.5 text-neutral-100 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white";
+        "k-focus-ring inline-flex min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-(--k-radius-inner) p-1.5 text-neutral-100 transition-colors motion-reduce:transition-none hover:bg-(--k-hover)";
     const button = `${baseButton} aria-pressed:bg-secondary aria-pressed:text-contrast-900 aria-pressed:hover:bg-secondary-800`;
-    const separator = "mx-0.5 h-6 w-px bg-neutral-800";
+    const separator = "mx-0.5 h-6 w-px bg-(--k-border-subtle)";
 </script>
 
 <div
     class={[
-        "pointer-events-auto absolute left-1/2 z-[255] flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-md border border-solid border-neutral-800 bg-contrast/90 p-2 text-neutral-100 shadow-lg backdrop-blur",
+        "k-chrome pointer-events-auto absolute left-1/2 z-[255] flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-(--k-radius-menu) p-2 text-(--k-fg)",
         placement === "top" ? "top-3" : "bottom-3",
     ]}
     data-testid="annotation-toolbar"
@@ -121,15 +119,17 @@
                 aria-pressed={currentTool === toolItem.id}
                 title={toolItem.label}
                 aria-label={toolItem.label}
-                onclick={() => selectTool(toolItem.id)}><ToolIcon font-size="20" aria-hidden="true" /></button
+                onclick={() => selectTool(toolItem.id)}
             >
+                <ToolIcon font-size="20" aria-hidden="true" />
+            </button>
         {/each}
         <span class={separator} aria-hidden="true"></span>
-        <div class="flex items-center gap-1.5 px-1" data-testid="annotation-colors">
+        <div class="flex items-center gap-2 pointer-coarse:gap-5 px-1" data-testid="annotation-colors">
             {#each ANNOTATION_COLORS as color (color)}
                 <button
                     type="button"
-                    class="hit-area size-5.5 shrink-0 rounded-full border-2 border-solid border-neutral-800 focus-visible:ring-2 focus-visible:ring-white aria-pressed:border-white aria-pressed:ring-2 aria-pressed:ring-secondary aria-pressed:ring-offset-2 aria-pressed:ring-offset-contrast"
+                    class="hit-area-lg k-focus-ring size-6 shrink-0 cursor-pointer rounded-full border-2 border-solid border-(--k-border) aria-pressed:border-(--k-fg) aria-pressed:ring-2 aria-pressed:ring-(--k-accent) aria-pressed:ring-offset-2 aria-pressed:ring-offset-(--k-chrome)"
                     style:background-color={color}
                     aria-pressed={currentColor === color}
                     title={$LL.screenAnnotation.color()}
@@ -163,16 +163,19 @@
             data-testid="annotation-undo"
             title={$LL.screenAnnotation.undo()}
             aria-label={$LL.screenAnnotation.undo()}
-            onclick={undo}><IconArrowBackUp font-size="20" aria-hidden="true" /></button
+            onclick={undo}
         >
+            <IconArrowBackUp font-size="20" aria-hidden="true" />
+        </button>
         <button
             type="button"
             class={button}
             title={$LL.desktop.meetingBar.redo()}
             aria-label={$LL.desktop.meetingBar.redo()}
             onclick={() => screenAnnotationManager.redoLastLocalElement(targetUserId)}
-            ><IconArrowForwardUp font-size="20" aria-hidden="true" /></button
         >
+            <IconArrowForwardUp font-size="20" aria-hidden="true" />
+        </button>
         <button
             type="button"
             class={button}
@@ -180,8 +183,9 @@
             aria-label={$LL.desktop.meetingBar.hideAnnotations()}
             aria-pressed={$screenAnnotationLocallyHiddenStore}
             onclick={() => screenAnnotationLocallyHiddenStore.set(!$screenAnnotationLocallyHiddenStore)}
-            ><IconEyeOff font-size="20" aria-hidden="true" /></button
         >
+            <IconEyeOff font-size="20" aria-hidden="true" />
+        </button>
     {/if}
     {#if isPresenter}
         <span class={separator} aria-hidden="true"></span>
@@ -194,11 +198,9 @@
             onclick={toggleOthersAllowed}
         >
             <IconUsersGroup font-size="20" aria-hidden="true" />
-            <span
-                >{othersAllowed
-                    ? $LL.screenAnnotation.disallowAnnotations()
-                    : $LL.screenAnnotation.allowAnnotations()}</span
-            >
+            <span>
+                {othersAllowed ? $LL.screenAnnotation.disallowAnnotations() : $LL.screenAnnotation.allowAnnotations()}
+            </span>
         </button>
         <button
             type="button"
@@ -206,7 +208,9 @@
             data-testid="annotation-clear-all"
             title={$LL.screenAnnotation.clearAll()}
             aria-label={$LL.screenAnnotation.clearAll()}
-            onclick={clearAll}><IconTrash font-size="20" aria-hidden="true" /></button
+            onclick={clearAll}
         >
+            <IconTrash font-size="20" aria-hidden="true" />
+        </button>
     {/if}
 </div>

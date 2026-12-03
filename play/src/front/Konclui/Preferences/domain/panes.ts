@@ -9,6 +9,7 @@ export const PANES = [
     { id: "mini", group: "preferences" },
     { id: "performance", group: "preferences" },
     { id: "shortcuts", group: "preferences" },
+    { id: "credits", group: "preferences" },
     { id: "profile", group: "you" },
 ] as const;
 
@@ -23,7 +24,7 @@ export const DEFAULT_PANE: PaneId = "general";
 /** Other names a caller may use for a section: upstream's menu keys and the device a caller wants to show. */
 const ALIASES: Readonly<Record<string, PaneId>> = {
     settings: "general",
-    credit: "general",
+    credit: "credits",
     help: "general",
     report: "general",
     contact: "general",

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, tick } from "svelte";
     import { LL } from "../../../i18n/i18n-svelte";
     import { gameManager } from "../../Phaser/Game/GameManager";
     import { ABSOLUTE_PUSHER_URL } from "../../Enum/ComputedConst";
@@ -14,6 +14,8 @@
     import SwordIcon from "../Icons/SwordIcon.svelte";
     import ShuffleIcon from "../Icons/ShuffleIcon.svelte";
     import Button from "../UI/Button.svelte";
+    import EntryStepper from "../EntryFlow/EntryStepper.svelte";
+    import type { EntrySceneManager } from "../EntryFlow/entryFlowSession";
     import WokaPreview from "./WokaPreview.svelte";
     import type { WokaBodyPart, WokaData, WokaTexture } from "./WokaTypes";
     import { getItemsPerRow } from "./ItemsPerRow";
@@ -22,9 +24,10 @@
     interface Props {
         back: () => void;
         saveAndContinue: (texturesId: string[]) => void;
+        game?: { scene: EntrySceneManager };
     }
 
-    let { back, saveAndContinue }: Props = $props();
+    let { back, saveAndContinue, game }: Props = $props();
 
     let wokaData: WokaData | null = $state(null);
     let selectedBodyPart: WokaBodyPart = $state("body");
@@ -37,20 +40,25 @@
         accessory: "",
     });
     let isLoading = $state(true);
-    let error = $state("");
+    let loadFailed = $state(false);
+    // A problem with "Finish" is said above the footer: the editor stays, so the choice can be fixed and sent again.
+    let saveProblem: "" | "noPartSelected" | "saveError" = $state("");
     let assetsDirection: number = $state(0);
+    let tabButtons = $state<Array<HTMLButtonElement | undefined>>([]);
 
     const bodyPartOrder: WokaBodyPart[] = ["body", "eyes", "hair", "clothes", "hat", "accessory"];
 
     async function loadWokaData() {
         try {
+            // A retry starts clean: a failure kept from the attempt before would hide the editor it just loaded.
+            loadFailed = false;
             isLoading = true;
             wokaData = await gameManager.loadWokaData();
 
             loadSavedTextures();
         } catch (err) {
             console.error("Error loading Woka data:", err);
-            error = "Failed to load Woka customization data";
+            loadFailed = true;
         } finally {
             isLoading = false;
         }
@@ -98,11 +106,13 @@
     }
 
     function selectTexture(bodyPart: WokaBodyPart, textureId: string) {
+        saveProblem = "";
         selectedTextures[bodyPart] = textureId;
         selectedTextures = { ...selectedTextures };
     }
 
     function randomizeOutfit() {
+        saveProblem = "";
         bodyPartOrder.forEach((bodyPart) => {
             if (wokaData?.[bodyPart]?.collections?.[0]?.textures) {
                 const textures = wokaData[bodyPart].collections[0].textures;
@@ -114,10 +124,11 @@
     }
 
     function handlerSaveAndContinue() {
+        saveProblem = "";
         try {
             const textureIds = bodyPartOrder.map((bodyPart) => selectedTextures[bodyPart]).filter(Boolean);
             if (!areCharacterTexturesValid(textureIds)) {
-                error = "Invalid character textures";
+                saveProblem = "noPartSelected";
                 return;
             }
 
@@ -125,7 +136,7 @@
             saveAndContinue(textureIds);
         } catch (err) {
             console.error("Error saving textures:", err);
-            error = "Failed to save character customization";
+            saveProblem = "saveError";
         }
     }
 
@@ -191,11 +202,37 @@
         }, 100); // Delay to ensure the DOM is updated
     }
 
+    async function handleTabKeydown(event: KeyboardEvent, index: number) {
+        let nextIndex: number | undefined;
+        switch (event.key) {
+            case "ArrowRight":
+                nextIndex = (index + 1) % bodyPartOrder.length;
+                break;
+            case "ArrowLeft":
+                nextIndex = (index - 1 + bodyPartOrder.length) % bodyPartOrder.length;
+                break;
+            case "Home":
+                nextIndex = 0;
+                break;
+            case "End":
+                nextIndex = bodyPartOrder.length - 1;
+                break;
+            default:
+                return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        selectBodyPart(bodyPartOrder[nextIndex]);
+        await tick();
+        tabButtons[nextIndex]?.focus();
+    }
+
     let enterPressed = false;
 
     // Function to handle keyboard navigation
     function useKeyBoardNavigation(event: KeyboardEvent) {
         if (!wokaData) return;
+        if (event.target instanceof Element && event.target.closest('[role="tablist"]')) return;
         if (
             event.key === "ArrowLeft" ||
             event.key === "ArrowRight" ||
@@ -265,15 +302,22 @@
     });
 
     onDestroy(() => {
+        if (timeOutToScroll) {
+            clearTimeout(timeOutToScroll);
+            timeOutToScroll = null;
+        }
         // Remove keyboard navigation listener
         document.removeEventListener("keydown", useKeyBoardNavigation);
         document.removeEventListener("keyup", useKeyBoardNavigationUp);
     });
 </script>
 
-<div class="mobile-webkit w-screen h-full flex items-center justify-center bg-(--k-page)">
+<div
+    class="mobile-webkit w-screen h-full flex flex-col items-center justify-center gap-3 p-4 overflow-y-auto overscroll-contain bg-(--k-page)"
+>
+    <EntryStepper screen="avatar" {game} />
     <div
-        class="mobile-webkit rounded-(--k-radius-surface) flex flex-col max-w-4xl w-full h-[calc(100%-2rem)] md:h-[70vh] m-4 relative bg-(--k-card) border border-solid border-(--k-border)"
+        class="mobile-webkit rounded-(--k-radius-surface) flex flex-col max-w-4xl w-full flex-1 min-h-0 md:flex-none md:h-[70vh] relative bg-(--k-card) border border-solid border-(--k-border)"
     >
         {#if isLoading}
             <div class="flex items-center justify-center h-64">
@@ -283,15 +327,16 @@
                     aria-label={$LL.a11y.compLoading()}
                 ></div>
             </div>
-        {:else if error}
-            <div class="text-center text-(--k-danger-text) mb-4" role="alert">
-                <p>{error}</p>
+        {:else if loadFailed}
+            <div class="text-center text-(--k-danger-text) p-6" role="alert">
+                <p>{$LL.woka.loadError()}</p>
                 <button
                     type="button"
-                    class="mt-2 px-6 h-12 rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                    class="mt-2 px-6 h-12 cursor-pointer rounded-full font-semibold bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                    data-testid="woka-retry"
                     onclick={loadWokaData}
                 >
-                    Retry
+                    {$LL.woka.retry()}
                 </button>
             </div>
         {:else}
@@ -322,64 +367,58 @@
                             </Button>
                         </div>
                     </div>
-                    <div class="flex flex-col gap-0 mb-4 w-full lg:w-fit sm:hidden">
-                        {#each bodyPartOrder as bodyPart (bodyPart)}
-                            {@const BodyPartIcon = getBodyPartIcon(bodyPart)}
-                            <button
-                                class="flex-1 px-4 py-2 flex-grow capitalize flex flex-row items-center justify-center gap-2 border-b-2 {selectedBodyPart ===
-                                bodyPart
-                                    ? 'text-(--k-fg) border-(--k-accent)'
-                                    : 'text-(--k-fg-2) border-(--k-border-subtle)'}"
-                                aria-pressed={selectedBodyPart === bodyPart}
-                                onclick={() => (selectedBodyPart = bodyPart)}
-                                style="border-bottom-style: solid;"
-                            >
-                                <BodyPartIcon
-                                    height="h-5"
-                                    width="w-5"
-                                    strokeColor={selectedBodyPart === bodyPart
-                                        ? "stroke-(--k-fg)"
-                                        : "stroke-(--k-fg-2)"}
-                                    fillColor={selectedBodyPart === bodyPart ? "fill-(--k-fg)" : "fill-(--k-fg-2)"}
-                                />
-                                {bodyPart}
-                            </button>
-                        {/each}
-                    </div>
                 </div>
 
-                <div class="flex flex-col flex-1 h-full min-h-0 min-w-0">
-                    <div class="flex-wrap gap-0 mb-4 w-full sm:flex hidden">
-                        {#each bodyPartOrder as bodyPart (bodyPart)}
+                <div class="flex flex-col flex-1 w-full h-full min-h-0 min-w-0">
+                    <div
+                        class="k-scroll-x flex flex-nowrap sm:flex-wrap gap-1 mb-4 w-full overflow-x-auto pb-1"
+                        role="tablist"
+                        aria-label={$LL.woka.customWoka.title()}
+                    >
+                        {#each bodyPartOrder as bodyPart, index (bodyPart)}
                             {@const BodyPartIcon = getBodyPartIcon(bodyPart)}
+                            {@const active = selectedBodyPart === bodyPart}
                             <button
-                                class="flex-1 px-4 py-2 capitalize flex flex-row items-center justify-center gap-2 border-b-2 {selectedBodyPart ===
-                                bodyPart
+                                bind:this={tabButtons[index]}
+                                id="woka-part-tab-{bodyPart}"
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                aria-controls="woka-part-panel"
+                                tabindex={active ? 0 : -1}
+                                class="k-focus-ring k-focus-inset shrink-0 sm:flex-1 min-h-11 px-3 py-2 flex flex-row items-center justify-center gap-2 border-b-2 cursor-pointer transition-colors motion-reduce:transition-none {active
                                     ? 'text-(--k-fg) border-(--k-accent)'
-                                    : 'text-(--k-fg-2) border-(--k-border-subtle)'}"
-                                aria-pressed={selectedBodyPart === bodyPart}
+                                    : 'text-(--k-fg-2) border-(--k-border-subtle) hover:text-(--k-fg)'}"
                                 onclick={() => selectBodyPart(bodyPart)}
+                                onkeydown={(event) => {
+                                    handleTabKeydown(event, index).catch((error) => {
+                                        console.error("Failed to handle tab navigation:", error);
+                                    });
+                                }}
                                 style="border-bottom-style: solid;"
                             >
                                 <BodyPartIcon
                                     height="h-5"
                                     width="w-5"
-                                    strokeColor={selectedBodyPart === bodyPart
-                                        ? "stroke-(--k-fg)"
-                                        : "stroke-(--k-fg-2)"}
-                                    fillColor={selectedBodyPart === bodyPart ? "fill-(--k-fg)" : "fill-(--k-fg-2)"}
+                                    strokeColor={active ? "stroke-(--k-fg)" : "stroke-(--k-fg-2)"}
+                                    fillColor={active ? "fill-(--k-fg)" : "fill-(--k-fg-2)"}
                                 />
-                                {bodyPart}
+                                {$LL.woka.customWoka.parts[bodyPart]()}
                             </button>
                         {/each}
                     </div>
 
-                    <div class="rounded-lg flex flex-col flex-1 min-h-0 min-w-0">
-                        <h3 class="text-[1.25rem] font-bold leading-tight tracking-[-0.01em] text-(--k-fg) capitalize">
-                            {selectedBodyPart} Options
+                    <div
+                        id="woka-part-panel"
+                        role="tabpanel"
+                        aria-labelledby="woka-part-tab-{selectedBodyPart}"
+                        class="rounded-lg flex flex-col flex-1 min-h-0 min-w-0"
+                    >
+                        <h3 class="text-[1.25rem] font-bold leading-tight tracking-[-0.01em] text-(--k-fg)">
+                            {$LL.woka.customWoka.parts[selectedBodyPart]()}
                         </h3>
                         <div
-                            class="flex-none lg:flex-1 flex flex-col items-start gap-0 min-h-0 min-w-0 max-h-full overflow-y-scroll overflow-x-auto scroll-mask py-[20px]"
+                            class="k-scroll-y flex-none lg:flex-1 flex flex-col items-start gap-0 min-h-0 min-w-0 max-h-full overflow-y-auto overscroll-contain overflow-x-auto scroll-mask py-[20px]"
                         >
                             {#each wokaData?.[selectedBodyPart]?.collections || [] as collection, collectionIndex (collection.name)}
                                 <p class="text-xs font-semibold text-(--k-fg-muted) mb-1 mt-4 p-0">{collection.name}</p>
@@ -414,6 +453,17 @@
                     </div>
                 </div>
             </div>
+            {#if saveProblem}
+                <p
+                    class="m-0 px-6 py-2 text-sm text-center text-(--k-danger-text)"
+                    role="alert"
+                    data-testid="woka-save-problem"
+                >
+                    {saveProblem === "noPartSelected"
+                        ? $LL.woka.customWoka.noPartSelected()
+                        : $LL.woka.customWoka.saveError()}
+                </p>
+            {/if}
             <div
                 class="w-full p-3 flex flex-row items-center gap-2 border-t-2 border-t-(--k-border-subtle)"
                 style="border-top-style: solid;"

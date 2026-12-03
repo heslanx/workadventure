@@ -434,13 +434,10 @@ export class MatrixChatMessage implements ChatMessage {
         if (!get(this.canReact)) {
             throw new Error("Missing permission to send reactions in this room");
         }
-        try {
-            await this.room.client.sendEvent(this.room.roomId, EventType.Reaction, {
-                "m.relates_to": { key: reaction, rel_type: RelationType.Annotation, event_id: this.id },
-            });
-        } catch (error) {
-            console.error(error);
-        }
+        // A refusal reaches the caller, who tells the member: swallowing it here would leave a press that did nothing.
+        await this.room.client.sendEvent(this.room.roomId, EventType.Reaction, {
+            "m.relates_to": { key: reaction, rel_type: RelationType.Annotation, event_id: this.id },
+        });
     }
 
     destroy() {

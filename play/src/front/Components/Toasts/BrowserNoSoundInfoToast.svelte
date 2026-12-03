@@ -58,7 +58,7 @@
 
 <ToastContainer extraClasses="w-full min-w-72 max-w-sm sm:min-w-80 sm:max-w-md" theme="secondary" {toastUuid}>
     <div class="flex flex-col gap-2">
-        <p class="m-0 text-sm leading-normal text-white text-center">
+        <p class="m-0 text-sm leading-normal text-white">
             {$LL.statusModal.audioPlaybackBlocked()}
         </p>
     </div>
@@ -67,7 +67,6 @@
             type="button"
             variant="secondary"
             size="sm"
-            class="flex-1"
             dataTestId="audio-playback-retry"
             disabled={isRetrying}
             onclick={(event) => {

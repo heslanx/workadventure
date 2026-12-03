@@ -115,7 +115,7 @@
 </script>
 
 {#if customEntityToUpload}
-    <div class="absolute top-0 left-0 w-full bg-contrast/95 backdrop-blur p-8 h-full overflow-auto">
+    <div class="absolute top-0 left-0 w-full k-chrome p-4 sm:p-8 h-full k-scroll-y overscroll-contain">
         <CustomEntityEditionForm
             isUploadForm
             customEntity={customEntityToUpload}
@@ -127,7 +127,7 @@
 {:else}
     <div class="no-padding">
         <p class="m-0">{$LL.mapEditor.entityEditor.uploadEntity.title()}</p>
-        <p class="text-white/60">{$LL.mapEditor.entityEditor.uploadEntity.description()}</p>
+        <p class="text-(--k-fg-muted)">{$LL.mapEditor.entityEditor.uploadEntity.description()}</p>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
             ondrop={(event) => {
@@ -160,16 +160,16 @@
                 <span class="flex flex-col">
                     <span class="hover:cursor-pointer">
                         {$LL.mapEditor.entityEditor.uploadEntity.dragDrop()}
-                        <span class="hover:cursor-pointer underline text-contrast-200"
-                            >{$LL.mapEditor.entityEditor.uploadEntity.chooseFile()}</span
-                        >
+                        <span class="hover:cursor-pointer underline text-contrast-200">
+                            {$LL.mapEditor.entityEditor.uploadEntity.chooseFile()}
+                        </span>
                     </span>
                     <span class="text-xs m-0 text-white/60">PNG, JPG, WebP</span>
                     {#if errorOnFile}
                         <span class="text-xx text-danger-400" role="alert">{errorOnFile}</span>
                     {/if}
-                </span></label
-            >
+                </span>
+            </label>
         </div>
     </div>
 {/if}

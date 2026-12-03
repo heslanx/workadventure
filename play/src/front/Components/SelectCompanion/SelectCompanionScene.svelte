@@ -6,6 +6,11 @@
     import { SelectCompanionSceneName } from "../../Phaser/Login/SelectCompanionScene";
     import { collectionsSizeStore, selectedCollection } from "../../Stores/SelectCharacterSceneStore";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
+    import { localUserStore } from "../../Connection/LocalUserStore";
+    import { gameManager } from "../../Phaser/Game/GameManager";
+    import EntryStepper from "../EntryFlow/EntryStepper.svelte";
+    import EntryBackButton from "../EntryFlow/EntryBackButton.svelte";
+    import { isOpenedFromRoom } from "../EntryFlow/entryFlowSession";
     import { IconChevronLeft, IconChevronRight } from "@wa-icons";
 
     interface Props {
@@ -15,6 +20,22 @@
     let { game }: Props = $props();
 
     let selectCompanionScene = $derived(game.scene.getScene(SelectCompanionSceneName) as SelectCompanionScene);
+
+    // Opened from the office (the profile menu leaves the map for it) and not on the way in.
+    const openedFromRoom = isOpenedFromRoom();
+
+    // The scene clears the saved companion when it starts (SelectCompanionScene.create) and saves one only when the
+    // member chooses. Read before that, so that leaving without choosing puts it back and loses nothing.
+    const savedCompanion = localUserStore.getCompanionTextureId();
+    function restoreCompanion(): void {
+        localUserStore.setCompanionTextureId(savedCompanion);
+        gameManager.setCompanionTextureId(savedCompanion);
+    }
+
+    function backToOffice(): void {
+        restoreCompanion();
+        selectCompanionScene.closeScene();
+    }
 
     /*function selectLeft() {
         selectCompanionScene.moveToLeft();
@@ -41,10 +62,13 @@
     }
 </script>
 
+<div class="pointer-events-none fixed inset-x-0 top-6 px-4">
+    <EntryStepper screen="companion" {game} onleave={restoreCompanion} />
+</div>
 <section class="text-center absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-[calc(50%+20vh)] h-16">
-    <span class="text-white text-lg bold">
+    <h1 class="m-0 text-(--k-fg) text-lg font-bold">
         {$LL.companion.select.title()}
-    </span>
+    </h1>
 </section>
 <section class="category flex flex-row justify-center">
     {#if $collectionsSizeStore > 1 && $selectedCollection}
@@ -77,6 +101,22 @@
     <section
         class="action container m-auto p-4 flex flex-col-reverse md:flex-row items-center space-y-2 md:space-y-0 md:space-x-4 justify-between"
     >
+        {#if openedFromRoom}
+            <Button
+                variant="light"
+                appearance="ghost"
+                size="lg"
+                class="w-full md:w-auto block selectCompanionSceneBackToOffice pointer-events-auto"
+                onclick={(event) => {
+                    event.preventDefault();
+                    backToOffice();
+                }}
+            >
+                {$LL.login.backToOffice()}
+            </Button>
+        {:else}
+            <EntryBackButton screen="companion" {game} onleave={restoreCompanion} class="w-full md:w-auto" />
+        {/if}
         <Button
             variant="light"
             appearance="ghost"

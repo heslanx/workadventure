@@ -127,14 +127,12 @@ export class MatrixChatThread implements ChatThread {
                           },
                       ]
                     : []),
-                ...$messages.map(
-                    (message): ChatTimelineItem => ({
-                        kind: "message",
-                        id: message.id,
-                        date: message.date,
-                        message,
-                    }),
-                ),
+                ...$messages.map((message): ChatTimelineItem => ({
+                    kind: "message",
+                    id: message.id,
+                    date: message.date,
+                    message,
+                })),
             ].sort((left, right) => {
                 const leftTs = left.date?.getTime() ?? 0;
                 const rightTs = right.date?.getTime() ?? 0;
@@ -504,19 +502,19 @@ export class MatrixChatThread implements ChatThread {
             .catch((error) => console.error(error));
     }
 
-    sendMessage(message: string) {
+    /** Rejects when the server did not take the message, like {@link MatrixChatRoom.sendMessage}. */
+    async sendMessage(message: string): Promise<void> {
         if (!get(this.canSendMessages)) {
             return;
         }
-        this.parentRoom
-            .getMatrixRoom()
-            .client.sendMessage(this.parentRoom.id, this.id, this.getMessageContent(message))
-            .then(() => {
-                selectedChatMessageToReply.set(null);
-            })
-            .catch((error) => {
-                console.error(error);
-            });
+        const content = this.getMessageContent(message);
+        try {
+            await this.parentRoom.getMatrixRoom().client.sendMessage(this.parentRoom.id, this.id, content);
+        } catch (error) {
+            this.parentRoom.dropFailedPendingMessage(content);
+            throw error;
+        }
+        selectedChatMessageToReply.set(null);
     }
 
     async sendFiles(files: FileList) {

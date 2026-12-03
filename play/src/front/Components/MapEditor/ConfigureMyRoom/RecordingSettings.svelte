@@ -71,7 +71,7 @@
 
 <div class="settings space-y-4 flex-grow flex-auto flex-shrink">
     {#await ensureTags()}
-        <PureLoader size={12} color="lighter-purple" customClass="h-full" />
+        <PureLoader size={12} customClass="h-full" />
     {:then tags}
         <InputTags label={$LL.mapEditor.settings.recording.inputs.rights()} options={tags ?? []} bind:value={rights} />
         <p class="help-text">

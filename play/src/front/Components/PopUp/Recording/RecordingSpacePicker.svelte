@@ -40,7 +40,7 @@
 
 <div
     data-testid="recording-space-picker"
-    class="bg-contrast/95 backdrop-blur-md rounded-md shadow-lg p-2 max-w-96 overflow-auto flex flex-col gap-2"
+    class="k-chrome rounded-lg p-2 max-w-96 overflow-auto flex flex-col gap-2"
     use:clickOutside={handleClose}
 >
     {#each $rowsStore as row (row.spaceName)}

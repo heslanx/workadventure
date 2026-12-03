@@ -156,6 +156,40 @@
 <PrefSection title={t.background()}>
     <CameraBackground />
 </PrefSection>
+<PrefSection title={t.microphoneSection()}>
+    <PrefToggle
+        title={t.noise()}
+        hint={t.noiseHint()}
+        checked={$noiseSuppressionEnabledStore}
+        onchange={(on) => noiseSuppressionEnabledStore.setEnabled(on)}
+    />
+    {#if $noiseSuppressionEnabledStore && $voiceIsolationSupportedStore}
+        <PrefChoice
+            title={t.noiseMode()}
+            options={[
+                { value: "workadventure", label: t.noiseWorkAdventure() },
+                { value: "voiceIsolation", label: t.noiseVoiceIsolation() },
+            ]}
+            value={$effectiveNoiseSuppressionProviderStore}
+            onchange={(value) =>
+                noiseSuppressionProviderStore.setProvider(
+                    value === "voiceIsolation" ? "voiceIsolation" : "workadventure",
+                )}
+        />
+    {/if}
+    {#if $noiseSuppressionEnabledStore && workAdventureNoise}
+        <PrefSelect
+            title={t.noiseEngine()}
+            hint={noiseStatus}
+            value={$noiseSuppressionEngineStore}
+            options={[
+                { value: "deepfilternet", label: t.engineDeepFilterNet() },
+                { value: "dtln", label: t.engineDtln() },
+            ]}
+            onchange={(value) => noiseSuppressionEngineStore.setEngine(value === "dtln" ? "dtln" : "deepfilternet")}
+        />
+    {/if}
+</PrefSection>
 <PrefSection title={t.video()}>
     <PrefChoice
         title={t.videoQuality()}
@@ -193,39 +227,21 @@
         }}
     />
 </PrefSection>
-<PrefSection title={t.microphoneSection()}>
+<PrefSection title={t.hidden()}>
     <PrefToggle
-        title={t.noise()}
-        hint={t.noiseHint()}
-        checked={$noiseSuppressionEnabledStore}
-        onchange={(on) => noiseSuppressionEnabledStore.setEnabled(on)}
+        title={t.cameraHidden()}
+        hint={t.hiddenHint()}
+        checked={$cameraWhenHidden}
+        onchange={(on) => cameraWhenHidden.set(on)}
     />
-    {#if $noiseSuppressionEnabledStore && $voiceIsolationSupportedStore}
-        <PrefChoice
-            title={t.noiseMode()}
-            options={[
-                { value: "workadventure", label: t.noiseWorkAdventure() },
-                { value: "voiceIsolation", label: t.noiseVoiceIsolation() },
-            ]}
-            value={$effectiveNoiseSuppressionProviderStore}
-            onchange={(value) =>
-                noiseSuppressionProviderStore.setProvider(
-                    value === "voiceIsolation" ? "voiceIsolation" : "workadventure",
-                )}
-        />
-    {/if}
-    {#if $noiseSuppressionEnabledStore && workAdventureNoise}
-        <PrefSelect
-            title={t.noiseEngine()}
-            hint={noiseStatus}
-            value={$noiseSuppressionEngineStore}
-            options={[
-                { value: "deepfilternet", label: t.engineDeepFilterNet() },
-                { value: "dtln", label: t.engineDtln() },
-            ]}
-            onchange={(value) => noiseSuppressionEngineStore.setEngine(value === "dtln" ? "dtln" : "deepfilternet")}
-        />
-    {/if}
+    <PrefToggle
+        title={t.microphoneHidden()}
+        hint={t.hiddenHint()}
+        checked={$microphoneWhenHidden}
+        onchange={(on) => microphoneWhenHidden.set(on)}
+    />
+</PrefSection>
+<PrefSection title={t.advanced()}>
     <PrefToggle
         title={t.autoGain()}
         hint={t.autoGainHint()}
@@ -246,22 +262,6 @@
             onchange={(on) => microphoneBrowserNoiseSuppressionStore.setEnabled(on)}
         />
     {/if}
-</PrefSection>
-<PrefSection title={t.hidden()}>
-    <PrefToggle
-        title={t.cameraHidden()}
-        hint={t.hiddenHint()}
-        checked={$cameraWhenHidden}
-        onchange={(on) => cameraWhenHidden.set(on)}
-    />
-    <PrefToggle
-        title={t.microphoneHidden()}
-        hint={t.hiddenHint()}
-        checked={$microphoneWhenHidden}
-        onchange={(on) => microphoneWhenHidden.set(on)}
-    />
-</PrefSection>
-<PrefSection title={t.advanced()}>
     <PrefToggle
         title={t.stats()}
         hint={t.statsHint()}

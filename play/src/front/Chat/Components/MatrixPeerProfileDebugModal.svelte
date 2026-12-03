@@ -2,9 +2,12 @@
     import { onMount } from "svelte";
     import type { MatrixChatConnectionLike, MatrixPeerProfileDiagnostics } from "../Connection/ChatConnection";
     import ButtonClose from "../../Components/Input/ButtonClose.svelte";
+    import Button from "../../Components/UI/Button.svelte";
+    import CopyButton from "../../Components/UI/CopyButton.svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
+    import Skeleton from "../../Components/UI/Skeleton.svelte";
     import LL from "../../../i18n/i18n-svelte";
     import { focusTrap } from "../../Utils/focusTrap";
-    import { IconLoader } from "@wa-icons";
     import { modals } from "@wa-modals";
 
     interface Props {
@@ -20,7 +23,8 @@
     let loading = $state(true);
     let loadError: string | undefined = $state();
     let data: MatrixPeerProfileDiagnostics | undefined = $state();
-    let copiedField: string | undefined = $state();
+    let userIdElement: HTMLElement | undefined = $state();
+    let homeserverElement: HTMLElement | undefined = $state();
 
     async function loadDiagnostics() {
         loading = true;
@@ -38,39 +42,22 @@
         }
     }
 
-    function copyText(labelKey: string, text: string) {
-        navigator.clipboard
-            .writeText(text)
-            .then(() => {
-                copiedField = labelKey;
-                setTimeout(() => {
-                    copiedField = undefined;
-                }, 2000);
-            })
-            .catch(() => undefined);
-    }
-
     onMount(() => {
-        loadDiagnostics().catch(() => undefined);
+        loadDiagnostics().catch((error) => console.error(error));
     });
 </script>
 
-<div
-    class="fixed inset-0 z-[2001] flex items-center justify-center p-4 pointer-events-auto bg-black/50"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="matrix-peer-debug-title"
->
+<div class="k-scrim pointer-events-auto" role="dialog" aria-modal="true" aria-labelledby="matrix-peer-debug-title">
     <button
         type="button"
-        class="absolute inset-0 w-full h-full cursor-default"
+        class="k-scrim-dim cursor-default border-0"
         aria-label={$LL.chat.matrixSettings.close()}
         onclick={() => modals.close()}
     ></button>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
-        class="relative flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-lg bg-contrast/95 text-white shadow-lg backdrop-blur-md pointer-events-auto"
+        class="k-dialog relative flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-lg bg-contrast/95 text-(--k-fg) shadow-lg pointer-events-auto"
         tabindex="-1"
         use:focusTrap
         onclick={(event) => {
@@ -83,77 +70,91 @@
             }
         }}
     >
-        <div class="flex items-start justify-between gap-3 border-b border-white/10 p-4 sm:p-5">
+        <div class="flex items-start justify-between gap-3 border-b border-(--k-border-subtle) p-4 sm:p-5">
             <div>
                 <h2 id="matrix-peer-debug-title" class="text-lg font-semibold sm:text-xl">
                     {$LL.chat.matrixPeerProfileDebug.title()}{#if label}
-                        <span class="text-white/80"> — {label}</span>{/if}
+                        <span class="text-(--k-fg-2)"> ({label})</span>{/if}
                 </h2>
-                <p class="mt-1 text-sm text-white/70">{$LL.chat.matrixPeerProfileDebug.subtitle()}</p>
+                <p class="mt-1 text-sm text-(--k-fg-muted)">{$LL.chat.matrixPeerProfileDebug.subtitle()}</p>
             </div>
             <ButtonClose dataTestId="close-matrix-peer-debug" size="sm" onclick={() => modals.close()} />
         </div>
 
-        <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5 sm:py-4">
+        <div class="min-h-0 flex-1 overflow-y-auto k-scroll-y overscroll-contain px-4 py-3 sm:px-5 sm:py-4">
             {#if loading}
-                <div class="flex flex-col items-center justify-center gap-3 py-12 text-white/80">
-                    <IconLoader aria-hidden="true" class="animate-spin" font-size="2rem" />
-                    <span class="text-sm">{$LL.chat.loader()}</span>
+                <div class="flex flex-col gap-3 py-4" role="status" aria-busy="true" aria-label={$LL.chat.loader()}>
+                    <Skeleton class="h-14 w-full" />
+                    <Skeleton lines={3} />
                 </div>
             {:else if loadError}
-                <p class="rounded-lg border border-red-400/40 bg-red-500/15 px-3 py-2 text-sm text-red-100">
-                    {loadError}
-                </p>
+                <EmptyState role="alert" size="sm" description={loadError}>
+                    {#snippet action()}
+                        <Button variant="secondary" size="sm" onclick={() => loadDiagnostics()}>
+                            {$LL.chat.timeLine.retry()}
+                        </Button>
+                    {/snippet}
+                </EmptyState>
             {:else if data}
                 {@const snapshot = data}
                 <div class="flex flex-col gap-4 text-sm">
-                    <section class="flex flex-col gap-2">
-                        <h3 class="text-xs font-semibold uppercase tracking-wide text-white/60">
-                            {$LL.chat.matrixSettings.identitySection()}
-                        </h3>
-                        <button
-                            type="button"
-                            class="group flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-left transition hover:border-white/20"
-                            onclick={() => copyText("id", snapshot.matrixUserId)}
-                        >
-                            <span class="text-white/60">{$LL.chat.matrixSettings.matrixUserId()}</span>
-                            <span class="line-clamp-2 break-all text-right text-xs text-white/90"
-                                >{snapshot.matrixUserId}</span
-                            >
-                            <span class="shrink-0 text-xs text-light-blue opacity-80 group-hover:opacity-100">
-                                {copiedField === "id"
-                                    ? $LL.chat.matrixSettings.copied()
-                                    : $LL.chat.matrixSettings.copy()}
-                            </span>
-                        </button>
-                        <button
-                            type="button"
-                            class="group flex w-full items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-left transition hover:border-white/20"
-                            onclick={() => copyText("hs", snapshot.homeserverUrl)}
-                        >
-                            <span class="text-white/60">{$LL.chat.matrixSettings.homeserver()}</span>
-                            <span class="line-clamp-2 break-all text-right text-xs text-white/90"
-                                >{snapshot.homeserverUrl}</span
-                            >
-                            <span class="shrink-0 text-xs text-light-blue opacity-80 group-hover:opacity-100">
-                                {copiedField === "hs"
-                                    ? $LL.chat.matrixSettings.copied()
-                                    : $LL.chat.matrixSettings.copy()}
-                            </span>
-                        </button>
+                    <section class="k-box" data-density="sm">
+                        <div class="k-box-header">
+                            <h3 class="k-box-title text-xs uppercase tracking-wide text-(--k-fg-muted)">
+                                {$LL.chat.matrixSettings.identitySection()}
+                            </h3>
+                        </div>
+                        <div class="k-box-panel flex items-center justify-between gap-3">
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs text-(--k-fg-muted)">
+                                    {$LL.chat.matrixSettings.matrixUserId()}
+                                </div>
+                                <div bind:this={userIdElement} class="break-all text-xs text-(--k-fg)">
+                                    {snapshot.matrixUserId}
+                                </div>
+                            </div>
+                            <CopyButton
+                                text={snapshot.matrixUserId}
+                                fallbackElement={userIdElement}
+                                size="sm"
+                                variant="ghost"
+                                showStatus
+                            />
+                        </div>
+                        <div class="k-box-panel flex items-center justify-between gap-3">
+                            <div class="min-w-0 flex-1">
+                                <div class="text-xs text-(--k-fg-muted)">
+                                    {$LL.chat.matrixSettings.homeserver()}
+                                </div>
+                                <div bind:this={homeserverElement} class="break-all text-xs text-(--k-fg)">
+                                    {snapshot.homeserverUrl}
+                                </div>
+                            </div>
+                            <CopyButton
+                                text={snapshot.homeserverUrl}
+                                fallbackElement={homeserverElement}
+                                size="sm"
+                                variant="ghost"
+                                showStatus
+                            />
+                        </div>
                     </section>
 
-                    <section class="flex flex-col gap-2">
-                        <h3 class="text-xs font-semibold uppercase tracking-wide text-white/60">
-                            {$LL.chat.matrixSettings.profileSection()}
-                        </h3>
-                        <div class="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2">
+                    <section class="k-box" data-density="sm">
+                        <div class="k-box-header">
+                            <h3 class="k-box-title text-xs uppercase tracking-wide text-(--k-fg-muted)">
+                                {$LL.chat.matrixSettings.profileSection()}
+                            </h3>
+                        </div>
+                        <div class="k-box-panel">
                             <div class="flex justify-between gap-2">
-                                <span class="text-white/60">{$LL.chat.matrixSettings.displayName()}</span>
-                                <span class="text-right text-white/90">{snapshot.profileDisplayName ?? "—"}</span>
+                                <span class="text-(--k-fg-muted)">{$LL.chat.matrixSettings.displayName()}</span>
+                                <span class="text-right text-(--k-fg)">
+                                    {snapshot.profileDisplayName ?? $LL.chat.matrixSettings.notSet()}
+                                </span>
                             </div>
                             <div class="mt-2 flex items-start justify-between gap-2">
-                                <span class="shrink-0 text-white/60">{$LL.chat.matrixSettings.avatar()}</span>
+                                <span class="shrink-0 text-(--k-fg-muted)">{$LL.chat.matrixSettings.avatar()}</span>
                                 <div class="flex min-w-0 flex-1 flex-col items-end gap-1">
                                     {#if snapshot.profileAvatarPreviewUrl}
                                         <img
@@ -162,9 +163,9 @@
                                             class="h-12 w-12 rounded-lg object-cover"
                                         />
                                     {/if}
-                                    <span class="break-all text-right text-xs text-white/70"
-                                        >{snapshot.profileAvatarMxc ?? "—"}</span
-                                    >
+                                    <span class="break-all text-right text-xs text-(--k-fg-2)">
+                                        {snapshot.profileAvatarMxc ?? $LL.chat.matrixSettings.notSet()}
+                                    </span>
                                 </div>
                             </div>
                         </div>

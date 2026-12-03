@@ -19,6 +19,8 @@ interface Stranger {
     /** What the scene last heard of their status. */
     status?: number;
     userUuid?: string;
+    /** The chat account the scene holds for them. */
+    chatID?: string;
 }
 
 interface FrameOptions {
@@ -48,7 +50,10 @@ function frame({ time = 0, player = { x: 700, y: 1000 }, strangers = [], areas =
             RemotePlayer
         >,
         remotePlayers: new Map(
-            strangers.map((stranger) => [stranger.userId, { availabilityStatus: stranger.status }]),
+            strangers.map((stranger) => [
+                stranger.userId,
+                { availabilityStatus: stranger.status, chatID: stranger.chatID },
+            ]),
         ) as unknown as SceneFrameContext["remotePlayers"],
         getPlayerVariable: () => undefined,
     };
@@ -186,6 +191,19 @@ describe("the presence extension's crowd output", () => {
                 },
             ],
         });
+    });
+
+    it("hands the panel the chat account of each person the scene holds, which a conversation is opened by", () => {
+        const { extension, output } = withCrowd(true);
+
+        extension.onFrame?.(
+            frame({
+                strangers: [{ ...crowd[0], chatID: "@ana:chat.example" }, crowd[1]],
+            }),
+        );
+
+        const reading = output.publish.mock.calls[0][0];
+        expect(reading?.people.map((person) => person.chatId)).toEqual(["@ana:chat.example", undefined]);
     });
 
     it("keeps 60 people for the panel while it is open and the four of the pill while it is closed", () => {

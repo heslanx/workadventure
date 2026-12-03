@@ -23,6 +23,8 @@
     import { analyticsClient } from "../../Administration/AnalyticsClient";
     import { requestedMegaphoneStore } from "../../Stores/MegaphoneStore";
     import { startMegaphoneLive, stopMegaphoneLive } from "../ActionBar/MenuIcons/megaphoneActions";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import ButtonClose from "../Input/ButtonClose.svelte";
     import Select from "../Input/Select.svelte";
     import Button from "../UI/Button.svelte";
@@ -111,7 +113,9 @@
 
     let hasVideo = $derived(Boolean($requestedCameraState && stream?.getVideoTracks().length));
     let canGoLive = $derived($requestedCameraState || $requestedMicrophoneState);
-    const blockedReasonId = $props.id();
+    const uid = $props.id();
+    const titleId = `go-live-title-${uid}`;
+    const blockedReasonId = `go-live-blocked-${uid}`;
 
     function startLive() {
         startMegaphoneLive();
@@ -126,24 +130,39 @@
 <svelte:window onkeydown={onKeyDown} />
 
 <div
-    class="absolute z-[308] w-full h-full inset-0 flex items-center justify-center overflow-hidden pointer-events-none"
+    class="k-scrim pointer-events-auto z-[308]"
+    role="presentation"
+    onpointerdown={(event) => {
+        if (event.target === event.currentTarget) {
+            close();
+        }
+    }}
 >
+    <div class="k-scrim-dim" aria-hidden="true" transition:surface={{ x: 0, y: 0, scale: 1 }}></div>
     <div
-        class="pointer-events-auto bg-contrast/95 backdrop-blur rounded-md max-h-screen overflow-y-auto w-full md:w-[46rem] text-white"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabindex="-1"
+        use:focusTrap
+        transition:surface
+        class="pointer-events-auto k-chrome k-dialog max-w-[46rem] k-scroll-y overscroll-contain text-(--k-fg)"
         data-testid="go-live-sheet"
     >
-        <header class="flex flex-row items-center justify-between p-4 pb-2">
-            <h2 class="text-base md:text-xl m-0 flex items-center gap-2">
+        <header
+            class="flex flex-row items-center justify-between border-b border-solid border-(--k-border-subtle) p-4 pb-3"
+        >
+            <h2 id={titleId} class="text-base md:text-xl m-0 flex items-center gap-2 text-(--k-fg)">
                 <IconSpeakerPhone font-size="22" aria-hidden="true" />
                 {$LL.actionbar.goLive()}
             </h2>
             <ButtonClose onclick={close} />
         </header>
         {#if $displayedMegaphoneScreenStore}
-            <div class="flex flex-col gap-4 p-4 pt-2">
+            <div class="flex flex-col gap-4 p-4">
                 <!-- Camera off by default: the live can be the microphone alone. -->
                 <div
-                    class="relative aspect-video rounded-md bg-contrast overflow-hidden flex items-center justify-center"
+                    class="relative aspect-video rounded-md bg-(--k-card) border border-solid border-(--k-border-subtle) overflow-hidden flex items-center justify-center"
                 >
                     {#if hasVideo}
                         <video
@@ -157,8 +176,10 @@
                     {:else}
                         <div class="flex flex-col items-center gap-1 text-center px-4">
                             <IconCameraOff font-size="28" aria-hidden="true" />
-                            <span class="font-bold">{$LL.megaphone.modal.liveMessage.cameraOff()}</span>
-                            <span class="text-sm text-white/70">{$LL.megaphone.modal.liveMessage.cameraOffHint()}</span>
+                            <span class="font-bold text-(--k-fg)">{$LL.megaphone.modal.liveMessage.cameraOff()}</span>
+                            <span class="text-sm text-(--k-fg-muted)">
+                                {$LL.megaphone.modal.liveMessage.cameraOffHint()}
+                            </span>
                         </div>
                     {/if}
                     {#if $requestedMegaphoneStore}
@@ -181,7 +202,9 @@
                 </div>
 
                 <section class="flex flex-col gap-2">
-                    <h3 class="text-sm uppercase text-white/60 m-0">{$LL.megaphone.modal.liveMessage.devices()}</h3>
+                    <h3 class="text-sm uppercase text-(--k-fg-muted) m-0">
+                        {$LL.megaphone.modal.liveMessage.devices()}
+                    </h3>
                     <div class="flex flex-row items-center gap-3">
                         <IconCamera font-size="20" aria-hidden="true" />
                         <div class="w-full">
@@ -223,7 +246,9 @@
                 </section>
 
                 <section>
-                    <h3 class="text-sm uppercase text-white/60 mb-2">{$LL.megaphone.modal.liveMessage.whoHears()}</h3>
+                    <h3 class="text-sm uppercase text-(--k-fg-muted) mb-2">
+                        {$LL.megaphone.modal.liveMessage.whoHears()}
+                    </h3>
                     <p class="m-0 flex items-center gap-2">
                         {#if reachesWholeWorld}
                             <IconWorld font-size="18" aria-hidden="true" />

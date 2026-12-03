@@ -10,9 +10,13 @@ import type { Room } from "../../../Connection/Room";
 // jsdom has no `Element.animate`, which a Svelte transition needs: it is lent one whose animations wait for the test.
 const managed = vi.hoisted((): { room: Room | undefined } => ({ room: undefined }));
 
-vi.mock("../../../Phaser/Game/GameManager", () => ({
-    gameManager: { getCurrentGameScene: () => ({ room: managed.room }) },
-}));
+vi.mock("../../../Phaser/Game/GameManager", async () => {
+    const { readable } = await import("svelte/store");
+    return {
+        // No chat connection: the rail's chat button reads the unread count from it, and counts nothing.
+        gameManager: { getCurrentGameScene: () => ({ room: managed.room }), chatConnectionStore: readable(undefined) },
+    };
+});
 vi.mock("../../../Phaser/Game/GameScene", () => ({}));
 vi.mock("../../../Chat/Connection/Matrix/getMatrixSecurity", () => ({ getMatrixSecurity: vi.fn() }));
 vi.mock("../../../Stores/PwaInstallStore", async () => {
@@ -223,8 +227,11 @@ describe("the shell's side panel and its motion", () => {
     const searchField = () => target.querySelector<HTMLInputElement>('input[type="search"]');
     const content = () => target.querySelector<HTMLElement>("aside .content");
     const reserve = () => target.querySelector<HTMLElement>("[data-konclui-panel-reserve]");
+    // The People button's name carries the headcount ("People, 12 online"), and the chat button's the unread count.
     const railButton = (name: string) => {
-        const button = target.querySelector<HTMLButtonElement>(`nav.rail button[aria-label="${name}"]`);
+        const button = target.querySelector<HTMLButtonElement>(
+            `nav.rail button[aria-label="${name}"], nav.rail button[aria-label^="${name},"]`,
+        );
         if (!button) throw new Error(`no ${name} button in the rail`);
         return button;
     };
@@ -494,7 +501,7 @@ describe("the shell's side panel and its motion", () => {
     });
 
     describe("what its content does when the card swaps between its views", () => {
-        it("fades in, over 150 ms and on opacity alone, with no movement of the card", async () => {
+        it("brings the new view in over 200 ms without moving the card or keeping the old view", async () => {
             await drawOpenShell();
             const before = card();
 
@@ -504,14 +511,44 @@ describe("the shell's side panel and its motion", () => {
             expect(card()).toBe(before);
             expect(moving()).toHaveLength(1);
             const fade = moving()[0];
-            expect(fade.options.duration).toBe(150);
+            expect(fade.options.duration).toBe(200);
             expect(fade.target).toBe(content());
             expect(fade.target).not.toBe(card());
+            expect(target.querySelectorAll("aside .content")).toHaveLength(1);
             for (const keyframe of fade.keyframes) {
-                expect(Object.keys(keyframe).filter((property) => property !== "offset")).toEqual(["opacity"]);
+                expect(
+                    Object.keys(keyframe)
+                        .filter((property) => property !== "offset")
+                        .sort(),
+                ).toEqual(["opacity", "transform"]);
             }
             // The card itself runs nothing: it does not move for a swap.
             expect(moving().filter((animation) => animation.target === card())).toHaveLength(0);
+        });
+
+        it("animates the return to people with one active content view", async () => {
+            await drawOpenShell();
+            toggleChat();
+            await flush();
+            await quiet();
+
+            togglePeople();
+            await flush();
+
+            expect(moving()).toHaveLength(1);
+            expect(moving()[0].target).toBe(content());
+            expect(target.querySelectorAll("aside .content")).toHaveLength(1);
+            expect(searchField()).not.toBeNull();
+        });
+
+        it("keeps focus on the corresponding rail button when a focused view is replaced", async () => {
+            await drawOpenShell();
+            searchField()?.focus();
+
+            toggleChat();
+            await flush();
+
+            expect(document.activeElement).toBe(chatButton());
         });
 
         it("does not fade when the card opens: the card's own entrance is the only motion", async () => {

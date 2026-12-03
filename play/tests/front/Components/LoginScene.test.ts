@@ -14,12 +14,53 @@ const { room } = vi.hoisted(() => ({
         showPoweredBy: undefined as boolean | undefined,
     },
 }));
-vi.mock("../../../src/front/Phaser/Game/GameManager", () => ({
-    gameManager: { currentStartedRoom: room, getPlayerName: () => "" },
-}));
+vi.mock("../../../src/front/Phaser/Game/GameManager", () => {
+    class GameSceneNotFoundError extends Error {}
+    return {
+        GameSceneNotFoundError,
+        gameManager: {
+            currentStartedRoom: room,
+            getPlayerName: () => "",
+            getCharacterTextureIds: () => [],
+            getCurrentGameScene: () => {
+                throw new GameSceneNotFoundError("Not the Game Scene");
+            },
+        },
+    };
+});
 // The real module is the Phaser scene: the component only needs its name.
 vi.mock("../../../src/front/Phaser/Login/LoginScene", () => ({ LoginSceneName: "LoginScene" }));
-vi.mock("../../../src/front/Enum/EnvironmentVariable", () => ({ MAX_USERNAME_LENGTH: 10 }));
+vi.mock("../../../src/front/Phaser/Login/SelectCharacterScene", () => ({
+    SelectCharacterSceneName: "SelectCharacterScene",
+    SelectCharacterScene: class {},
+}));
+vi.mock("../../../src/front/Phaser/Login/SelectCompanionScene", () => ({
+    SelectCompanionSceneName: "SelectCompanionScene",
+    SelectCompanionScene: class {},
+}));
+vi.mock("../../../src/front/Phaser/Login/EnableCameraScene", () => ({
+    EnableCameraSceneName: "EnableCameraScene",
+    EnableCameraScene: class {},
+}));
+vi.mock("../../../src/front/Stores/MediaStore", async () => {
+    const { writable } = await import("svelte/store");
+    const visible = writable(true);
+    return {
+        enableCameraSceneVisibilityStore: {
+            subscribe: visible.subscribe,
+            hideEnableCameraScene: () => visible.set(false),
+        },
+    };
+});
+vi.mock("../../../src/front/Enum/EnvironmentVariable", async (importOriginal) => {
+    const actual = await importOriginal<Record<string, unknown>>();
+    return {
+        ...actual,
+        MAX_USERNAME_LENGTH: 10,
+        POSTHOG_API_KEY: "",
+        POSTHOG_URL: "",
+    };
+});
 
 describe("login screen branding", () => {
     const target = document.createElement("div");

@@ -71,7 +71,7 @@
                 />
             </div>
             <Button
-                class="livekit-config-btn w-full mt-4 bg-transparent rounded-md hover:!bg-white/10 transition-all border !border-white py-2"
+                class="livekit-config-btn w-full mt-4 bg-transparent rounded-md hover:!bg-white/10 transition-colors motion-reduce:transition-none border !border-white py-2"
                 onclick={OpenPopup}
                 dataTestId="livekitRoomMoreOptionsButton"
             >

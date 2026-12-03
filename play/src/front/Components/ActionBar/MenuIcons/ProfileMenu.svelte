@@ -44,6 +44,7 @@
                     showContextualMenuItems ??
                     (contextualMenuItemsMarker !== undefined &&
                         getComputedStyle(contextualMenuItemsMarker).display !== "none"),
+                opener: triggerElement,
             },
             {
                 placement: "bottom-end",

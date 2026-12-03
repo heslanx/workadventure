@@ -21,11 +21,11 @@
 >
     <div class="flex items-center gap-2 text-xs font-semibold opacity-90" data-testid="threadSummaryCount">
         <IconMessageCircle2 aria-hidden="true" font-size={14} />
-        <span
-            >{summary.replyCount === 1
+        <span>
+            {summary.replyCount === 1
                 ? $LL.chat.thread.replySingular()
-                : $LL.chat.thread.replyPlural({ count: summary.replyCount })}</span
-        >
+                : $LL.chat.thread.replyPlural({ count: summary.replyCount })}
+        </span>
         {#if summary.hasUnreadMessages}
             <span
                 class="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full {summary.hasUnreadMentions

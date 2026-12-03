@@ -23,6 +23,7 @@
     import { DEBUG_MODE } from "../../../../Enum/EnvironmentVariable";
     import MatrixPeerProfileDebugModal from "../../MatrixPeerProfileDebugModal.svelte";
     import { confirmLeaveRoom } from "../confirmLeaveRoom";
+    import { toggleRoomMute } from "../toggleRoomMute";
     import ChatMenu from "../../ChatMenu.svelte";
     import RoomOption from "./RoomOption.svelte";
     import {
@@ -47,8 +48,8 @@
     let roomMembers = $derived(room.members);
     let roomName = $derived(room.name);
     let usersByRoomStore:
-        | Readable<Map<string | undefined, { roomName: string | undefined; users: ChatUser[] }>>
-        | undefined = $state(undefined);
+        Readable<Map<string | undefined, { roomName: string | undefined; users: ChatUser[] }>> | undefined =
+        $state(undefined);
 
     const { connection } = gameManager.getCurrentGameScene();
 
@@ -85,15 +86,7 @@
     }
 
     function closeMenuAndSetMuteStatus() {
-        if ($areNotificationsMuted) {
-            room.unmuteNotification().catch(() => {
-                console.error("Failed to unmute room");
-            });
-            return;
-        }
-        room.muteNotification().catch(() => {
-            console.error("Failed to mute room");
-        });
+        toggleRoomMute(room, $areNotificationsMuted);
     }
 
     let usersByRoomMap = $derived(usersByRoomStore && $usersByRoomStore ? $usersByRoomStore : new Map());
@@ -183,8 +176,8 @@
     label={$LL.chat.a11y.optionsFor({ name: $roomName })}
     dataTestId="toggleRoomMenu"
     onopen={() => room.ensureMembersInitialized().catch((error) => console.error(error))}
-    buttonClass="m-0 p-0 flex items-center justify-center h-7 w-7 hover:bg-white/10 rounded"
-    menuClass="bg-contrast/50 backdrop-blur-md rounded-md overflow-hidden z-[99] w-max end-2 top-10 p-1"
+    buttonClass="m-0 p-0 flex items-center justify-center h-7 w-7 hover:bg-(--k-hover) rounded-(--k-radius-row)"
+    menuClass="z-[99] w-max"
 >
     {#if $roomType === "direct"}
         <!-- Create Room Option to talk to the user -->
@@ -234,7 +227,7 @@
     <RoomOption
         IconComponent={IconLogout}
         title={$LL.chat.roomMenu.leaveRoom.label()}
-        bg="bg-danger-1000 hover:bg-danger-1100"
+        variant="danger"
         onclick={closeMenuAndLeaveRoom}
     />
 </ChatMenu>

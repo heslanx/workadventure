@@ -75,37 +75,28 @@ export class MatrixChatMessageReaction implements ChatMessageReaction {
         }
     }
 
-    react() {
+    /** Rejects when the server refused: the chip then keeps showing what is true, not what was pressed. */
+    async react(): Promise<void> {
         if (!get(this.canReact)) {
             return;
         }
         const userWithReactionEventId = this.users.get(this.matrixRoom.myUserId);
         if (userWithReactionEventId === undefined) {
-            this.sendMyReaction().catch((error) => console.error(error));
+            await this.sendMyReaction();
         } else {
-            this.removeMyReaction(userWithReactionEventId.eventId).catch((error) => console.error(error));
+            await this.removeMyReaction(userWithReactionEventId.eventId);
         }
     }
 
     private async sendMyReaction() {
-        try {
-            await this.matrixRoom.client.sendEvent(this.matrixRoom.roomId, EventType.Reaction, {
-                "m.relates_to": { event_id: this.messageId, rel_type: RelationType.Annotation, key: this.key },
-            });
-        } catch (error) {
-            console.error(error);
-        }
+        await this.matrixRoom.client.sendEvent(this.matrixRoom.roomId, EventType.Reaction, {
+            "m.relates_to": { event_id: this.messageId, rel_type: RelationType.Annotation, key: this.key },
+        });
     }
 
     private async removeMyReaction(myReactionEventId: string) {
-        try {
-            await this.matrixRoom.client
-                .redactEvent(this.matrixRoom.roomId, myReactionEventId)
-                .catch((error) => console.error(error));
-            this.removeUser(this.matrixRoom.myUserId);
-        } catch (error) {
-            console.error(error);
-        }
+        await this.matrixRoom.client.redactEvent(this.matrixRoom.roomId, myReactionEventId);
+        this.removeUser(this.matrixRoom.myUserId);
     }
 
     public get myChatId(): string {

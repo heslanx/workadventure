@@ -3,8 +3,9 @@
     import type { ChatMessage, ChatMessageContent } from "../../../Connection/ChatConnection";
     import { formatFileSize } from "../../../../Utils/FileSize";
     import LL from "../../../../../i18n/i18n-svelte";
+    import FileTypeIcon from "../../../../Components/UI/FileTypeIcon.svelte";
     import MessageAttachmentOffer from "./MessageAttachmentOffer.svelte";
-    import { IconFileDownload, IconPaperclip } from "@wa-icons";
+    import { IconFileDownload } from "@wa-icons";
 
     interface Props {
         content: Readable<ChatMessageContent>;
@@ -28,14 +29,14 @@
         rel={canSave ? "noopener noreferrer" : undefined}
         class="block min-w-[200px] max-w-full overflow-hidden rounded-t-[inherit] bg-white/5 last:rounded-b-[inherit] text-white hover:text-white hover:no-underline"
     >
-        <div class="px-2.5 py-2">
-            <div class="flex items-center gap-1 text-sm font-bold">
-                <IconPaperclip aria-hidden="true" font-size={14} class="shrink-0" />
-                <span class="truncate">{$content.body}</span>
+        <div class="px-2.5 py-2 flex items-center gap-2.5">
+            <FileTypeIcon fileName={$content.body} />
+            <div class="min-w-0 flex-1">
+                <div class="text-sm font-bold truncate">{$content.body}</div>
+                {#if size !== undefined}
+                    <div class="text-xs text-white/90">{formatFileSize(size)}</div>
+                {/if}
             </div>
-            {#if size !== undefined}
-                <div class="text-xs text-white/90">{formatFileSize(size)}</div>
-            {/if}
         </div>
         {#if canSave}
             <div

@@ -37,4 +37,17 @@ describe("isSameCrowd", () => {
         expect(isSameCrowd(base, reading({ people: [{ ...ana, place: { kind: "hall" } }, bia] }))).toBe(false);
         expect(isSameCrowd(base, reading({ people: [ana, { ...bia, status: 4 }] }))).toBe(false);
     });
+
+    it("sees a person's chat account arrive or change, so the row can offer to write to them", () => {
+        const base = reading();
+        const [ana, bia] = base.people;
+
+        expect(isSameCrowd(base, reading({ people: [{ ...ana, chatId: "@ana:chat.example" }, bia] }))).toBe(false);
+        expect(
+            isSameCrowd(
+                reading({ people: [{ ...ana, chatId: "@ana:chat.example" }, bia] }),
+                reading({ people: [{ ...ana, chatId: "@ana:chat.example" }, bia] }),
+            ),
+        ).toBe(true);
+    });
 });

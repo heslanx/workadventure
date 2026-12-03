@@ -185,7 +185,7 @@
                 class:left-0={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
                 class:right-0={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
                 class:w-full={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
-                class:transition-all={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
+                class:transition-transform={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
                 class:pointer-events-none={inPictureInPicture && pictureInPictureHighlightedScreen != undefined}
                 style="z-index: 20;"
             >

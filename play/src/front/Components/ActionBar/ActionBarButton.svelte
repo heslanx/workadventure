@@ -109,6 +109,15 @@
 
     let helpActive = $state(false);
 
+    // A toggle that is on (`pressed`) takes the look the shell's rule gives a selected control (konclui.css,
+    // `.k-control[aria-pressed="true"]`): the mint fill with dark ink. The dock's buttons are not `.k-control`, and
+    // that class would also resize the upstream bar's, so the rule never reached them and an on toggle looked like an
+    // idle one. A control held off by the user's status, or one that already has a fill of its own (live, a map
+    // script's colour), keeps it.
+    let toggledOn = $derived(
+        pressed === true && buttonState === "normal" && statusDot === undefined && !isGradient && bgColor === undefined,
+    );
+
     let blocked = $derived(buttonState === "disabled" || buttonState === "disabledForbidden" || heldOff);
     let explained = $derived(blocked && Boolean(blockedReason));
     // A click on an explained button is still a response: it keeps the pointer cursor.
@@ -161,8 +170,13 @@
                     {buttonState === 'disabled' ? `opacity-50 ${blockedCursor}` : ''}
                     {buttonState === 'disabledForbidden' ? `bg-danger opacity-70 ${blockedCursor}` : ''}
                     {heldOff ? blockedCursor : ''}
-                    {buttonState === 'normal' && !isGradient && !heldOff ? 'hover:bg-white/10 cursor-pointer' : ''}
-                    {buttonState === 'active' ? 'bg-secondary hover:bg-secondary-800 cursor-pointer' : ''}
+                    {buttonState === 'normal' && !isGradient && !heldOff && !toggledOn
+                ? 'hover:bg-white/10 cursor-pointer'
+                : ''}
+                    {buttonState === 'active' || toggledOn ? 'bg-secondary hover:bg-secondary-800 cursor-pointer' : ''}
+                    {toggledOn
+                ? 'forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
+                : ''}
                     {buttonState === 'forbidden' ? 'bg-danger hover:bg-danger-600 cursor-pointer' : ''}
                     {buttonState === 'live' ? 'bg-success hover:bg-success-600 cursor-pointer' : ''}
                     {!label

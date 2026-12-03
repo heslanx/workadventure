@@ -19,6 +19,8 @@
     import { localUserStore } from "../../Connection/LocalUserStore";
     import { videoQualityStore } from "../../Stores/MediaStore";
     import { browserNotificationStore } from "../../Stores/BrowserNotificationStore";
+    import { browserNotificationsAvailable } from "../../Notification/Notification";
+    import { warningMessageStore } from "../../Stores/ErrorStore";
     import { helpNotificationSettingsVisibleStore } from "../../Stores/HelpSettingsStore";
     import { screenShareQualityStore } from "../../Stores/ScreenSharingStore";
     import { allowPictureInPictureStore, volumeProximityDiscussionStore } from "../../Stores/PeerStore";
@@ -57,7 +59,8 @@
     } from "@wa-icons";
 
     let fullscreen: boolean = $state(localUserStore.getFullscreen());
-    let notification: boolean = $state(localUserStore.getNotification());
+    const notificationsAvailable = browserNotificationsAvailable();
+    let notification: boolean = $state(notificationsAvailable && localUserStore.getNotification());
     let allowPictureInPicture: boolean = $state(localUserStore.getAllowPictureInPicture());
     let blockAudio: boolean = $state(localUserStore.getBlockAudio());
     let forceCowebsiteTrigger: boolean = $state(localUserStore.getForceCowebsiteTrigger());
@@ -96,8 +99,20 @@
     let valueBubbleSound = $state(localUserStore.getBubbleSound());
     let videoQualityStats = $state(localUserStore.getDisplayVideoQualityStats());
 
+    function resetLocaleToCurrent() {
+        valueLocale = $locale;
+    }
+
     async function updateLocale() {
-        await setCurrentLocale(valueLocale as Locales);
+        const requestedLocale = valueLocale as Locales;
+        try {
+            await setCurrentLocale(requestedLocale);
+        } catch (error) {
+            console.error("Cannot change the language", error);
+            // The page is still in the language it was in: the select goes back to it and says why, in that language.
+            resetLocaleToCurrent();
+            warningMessageStore.addWarningMessage($LL.menu.settings.language.changeFailed(), { closable: true });
+        }
     }
 
     function updateVideoQuality() {
@@ -204,6 +219,15 @@
     function changeNotification() {
         // Analytics Client
         analyticsClient.trackAdminEvent("settings.notification.changed", { value: notification ? "true" : "false" });
+
+        // A browser with no Notification API (Safari on an iPhone, outside an installed web app) cannot show them: the
+        // switch goes back off and the line under it says why.
+        if (!notificationsAvailable) {
+            notification = false;
+            localUserStore.setNotification(false);
+            browserNotificationStore.refresh();
+            return;
+        }
 
         // Turning notifications off never needs the permission.
         if (!notification || Notification.permission === "granted") {
@@ -346,8 +370,10 @@
                                 event.preventDefault();
                                 valueVideoQuality = 1;
                                 updateVideoQuality();
-                            }}>{$LL.menu.settings.videoBandwidth.low()}</button
+                            }}
                         >
+                            {$LL.menu.settings.videoBandwidth.low()}
+                        </button>
                     </li>
                     <li
                         class="flex justify-center relative {valueVideoQuality === 2
@@ -363,8 +389,10 @@
                                 event.preventDefault();
                                 valueVideoQuality = 2;
                                 updateVideoQuality();
-                            }}>{$LL.menu.settings.videoBandwidth.recommended()}</button
+                            }}
                         >
+                            {$LL.menu.settings.videoBandwidth.recommended()}
+                        </button>
                     </li>
                     <li
                         class="flex justify-center relative {valueVideoQuality === 3
@@ -380,8 +408,10 @@
                                 event.preventDefault();
                                 valueVideoQuality = 3;
                                 updateVideoQuality();
-                            }}>{$LL.menu.settings.videoBandwidth.high()}</button
+                            }}
                         >
+                            {$LL.menu.settings.videoBandwidth.high()}
+                        </button>
                     </li>
                 </ul>
                 <RangeSlider
@@ -419,8 +449,10 @@
                                 event.preventDefault();
                                 valueScreenShareQuality = 1;
                                 updateScreenShareQuality();
-                            }}>{$LL.menu.settings.shareScreenBandwidth.low()}</button
+                            }}
                         >
+                            {$LL.menu.settings.shareScreenBandwidth.low()}
+                        </button>
                     </li>
                     <li
                         class="flex justify-center relative {valueScreenShareQuality === 2
@@ -436,8 +468,10 @@
                                 event.preventDefault();
                                 valueScreenShareQuality = 2;
                                 updateScreenShareQuality();
-                            }}>{$LL.menu.settings.shareScreenBandwidth.recommended()}</button
+                            }}
                         >
+                            {$LL.menu.settings.shareScreenBandwidth.recommended()}
+                        </button>
                     </li>
                     <li
                         class="flex justify-center relative {valueScreenShareQuality === 3
@@ -453,8 +487,10 @@
                                 event.preventDefault();
                                 valueScreenShareQuality = 3;
                                 updateScreenShareQuality();
-                            }}>{$LL.menu.settings.shareScreenBandwidth.high()}</button
+                            }}
                         >
+                            {$LL.menu.settings.shareScreenBandwidth.high()}
+                        </button>
                     </li>
                 </ul>
                 <RangeSlider
@@ -583,10 +619,10 @@
                 onchange={toggleMicrophoneAutoGainControl}
             >
                 <span class="flex flex-wrap items-center gap-2">
-                    <span
-                        >{$LL.menu.settings.microphone.autoGainControl()}
-                        <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip></span
-                    >
+                    <span>
+                        {$LL.menu.settings.microphone.autoGainControl()}
+                        <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip>
+                    </span>
                 </span>
 
                 {#snippet description()}
@@ -601,10 +637,10 @@
                 value={$microphoneEchoCancellationStore}
                 onchange={toggleMicrophoneEchoCancellation}
             >
-                <span
-                    >{$LL.menu.settings.microphone.echoCancellation()}
-                    <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip></span
-                >
+                <span>
+                    {$LL.menu.settings.microphone.echoCancellation()}
+                    <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip>
+                </span>
             </InputSwitch>
         </div>
         {#if $browserNoiseSuppressionSupportedStore}
@@ -614,10 +650,10 @@
                     value={$microphoneBrowserNoiseSuppressionStore}
                     onchange={toggleMicrophoneBrowserNoiseSuppression}
                 >
-                    <span
-                        >{$LL.menu.settings.microphone.browserNoiseSuppression()}
-                        <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip></span
-                    >
+                    <span>
+                        {$LL.menu.settings.microphone.browserNoiseSuppression()}
+                        <Chip size="xs" class="ml-2">{$LL.menu.settings.microphone.recommended()}</Chip>
+                    </span>
 
                     {#snippet description()}
                         <span>{$LL.menu.settings.microphone.browserNoiseSuppressionDescription()}</span>
@@ -769,6 +805,11 @@
                 label={$LL.menu.settings.notifications()}
             />
         </div>
+        {#if !notificationsAvailable}
+            <p class="m-4 mt-0 text-sm text-white/70" data-testid="notifications-unavailable">
+                {$LL.menu.settings.notificationsUnavailable()}
+            </p>
+        {/if}
         <div class="flex cursor-pointer items-center relative m-4">
             <InputSwitch
                 id="picture-in-picture-toggle"

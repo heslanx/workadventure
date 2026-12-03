@@ -63,8 +63,9 @@
             {#if banner.mentionsMe}
                 <span
                     class="absolute -bottom-1.5 -end-1.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-solid border-contrast bg-danger-1000 text-xxs font-bold"
-                    >@</span
                 >
+                    @
+                </span>
             {/if}
         </div>
         <div class="flex min-w-0 grow flex-col gap-1">
@@ -78,8 +79,10 @@
                     <span
                         class="min-w-0 max-w-[45%] truncate rounded-full bg-white/10 px-2 py-0.5"
                         title={banner.roomName}
-                        data-testid="chatMessageBannerRoom">{banner.roomName}</span
+                        data-testid="chatMessageBannerRoom"
                     >
+                        {banner.roomName}
+                    </span>
                 {/if}
             </div>
             <div class="line-clamp-2 break-words" data-testid="chatMessageBannerBody">
@@ -99,9 +102,9 @@
                     {$LL.chat.reply()}
                 </Button>
                 {#if banner.others > 0}
-                    <span class="text-xs text-white/60" data-testid="chatMessageBannerOthers"
-                        >{$LL.chat.messageBanner.others({ count: banner.others })}</span
-                    >
+                    <span class="text-xs text-white/60" data-testid="chatMessageBannerOthers">
+                        {$LL.chat.messageBanner.others({ count: banner.others })}
+                    </span>
                 {/if}
             </div>
         </div>

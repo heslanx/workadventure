@@ -1,7 +1,8 @@
 <script lang="ts">
     import { get } from "svelte/store";
     import type { TodoListInterface } from "@workadventure/shared-utils";
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
+    import { focusTrap } from "../../Utils/focusTrap";
     import { isTodoListVisibleStore, todoListsStore } from "../../Stores/TodoListStore";
     import LL from "../../../i18n/i18n-svelte";
     import todoListPng from "../images/applications/todolist.png";
@@ -9,6 +10,7 @@
     import ButtonClose from "../Input/ButtonClose.svelte";
     import Button from "../UI/Button.svelte";
     import Badge from "../UI/Badge.svelte";
+    import EmptyState from "../UI/EmptyState.svelte";
     import { userIsConnected } from "../../Stores/MenuStore";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
     import { blocker } from "../../Utils/screenBlocker";
@@ -18,7 +20,7 @@
     import type { DueGroup } from "./todo";
     import { buildTodo, daysUntil, formatDue, listColor } from "./todo";
     import TodoTask from "./TodoTask.svelte";
-    import { IconCheck, IconChevronRight } from "@wa-icons";
+    import { IconCheck, IconCheckList, IconChevronRight } from "@wa-icons";
 
     // Due dates are days: checking every minute is plenty to move on at midnight.
     let now = $state(new Date());
@@ -56,8 +58,19 @@
         }
     }
 
+    const uid = $props.id();
+    const titleId = `todolist-title-${uid}`;
+
     function closeTodoList() {
         isTodoListVisibleStore.set(false);
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeTodoList();
+        }
     }
 
     function goToLoginPage() {
@@ -68,9 +81,15 @@
 
 <div class="todolist select-text flex">
     <div
-        class="sidebar p-3 h-full bg-contrast/95 backdrop-blur w-96 max-md:w-screen"
-        in:fly={{ x: 100, duration: 250, delay: 200 }}
-        out:fly={{ x: 100, duration: 200 }}
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby={titleId}
+        tabindex="-1"
+        use:focusTrap={{ cycle: false }}
+        onkeydown={onKeyDown}
+        class="sidebar p-3 h-full k-chrome border-s border-solid border-(--k-border) w-96 max-md:w-screen text-(--k-fg)"
+        style="--k-enter-x: 24px; --k-enter-y: 0px; --k-enter-scale: 1;"
+        transition:surface
         {@attach blocker}
     >
         <header class="flex items-start justify-between gap-2">
@@ -83,10 +102,12 @@
                         <span>/</span>
                         <img draggable="false" src={taskPng} class="w-6" alt="" />
                     {/if}
-                    <h3 class="m-0 text-lg normal-case leading-none">{$LL.externalModule.todoList.title()}</h3>
-                    <span class="rounded-sm bg-white px-1 py-0.5 text-xxs font-bold text-secondary">Beta</span>
+                    <h3 id={titleId} class="m-0 text-lg normal-case leading-none text-(--k-fg)">
+                        {$LL.externalModule.todoList.title()}
+                    </h3>
+                    <span class="rounded-sm bg-white px-1 py-0.5 text-xxs font-bold text-(--k-accent-ink)">Beta</span>
                 </div>
-                <span class="text-sm text-contrast-200">
+                <span class="text-sm text-(--k-fg-muted)">
                     {now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
                 </span>
             </div>
@@ -103,23 +124,27 @@
         {/if}
 
         {#if lists.length > 0}
-            <div class="-mx-1 flex min-h-0 flex-col gap-3 overflow-y-auto px-1">
+            <div class="-mx-1 flex min-h-0 flex-col gap-3 k-scroll-y overscroll-contain px-1">
                 {#if todo.focus.length > 0}
                     <section
                         aria-label={$LL.externalModule.todoList.forToday()}
-                        class="flex flex-col gap-2 rounded-lg bg-contrast-600 p-3"
+                        class="flex flex-col gap-2 rounded-lg bg-(--k-elevated) border border-solid border-(--k-border-subtle) p-3"
                     >
                         <div class="flex flex-wrap items-center gap-2">
                             <h4 class="m-0 me-auto font-title text-lg font-medium normal-case leading-tight">
                                 {$LL.externalModule.todoList.forToday()}
                             </h4>
                             {#if overdueCount > 0}
-                                <span class="rounded-sm bg-danger-600/20 px-2 py-0.5 text-xs font-bold text-danger-400">
+                                <span
+                                    class="rounded-sm bg-danger-600/20 px-2 py-0.5 text-xs font-bold text-(--k-danger-text)"
+                                >
                                     {$LL.externalModule.todoList.overdueCount({ count: overdueCount })}
                                 </span>
                             {/if}
                             {#if todo.focus.length > overdueCount}
-                                <span class="rounded-sm bg-secondary px-2 py-0.5 text-xs text-white">
+                                <span
+                                    class="rounded-sm bg-secondary px-2 py-0.5 text-xs font-semibold text-(--k-on-accent)"
+                                >
                                     {$LL.externalModule.todoList.todayCount({
                                         count: todo.focus.length - overdueCount,
                                     })}
@@ -169,12 +194,12 @@
                 {#each todo.sections as section (section.group)}
                     <section class="flex flex-col gap-1.5">
                         <div
-                            class="flex items-baseline justify-between gap-2 border-0 border-b border-solid border-white/10 py-2"
+                            class="flex items-baseline justify-between gap-2 border-0 border-b border-solid border-(--k-border-subtle) py-2"
                         >
                             <h4 class="m-0 font-title text-lg font-medium normal-case">
                                 {sectionTitle(section.group)}
                             </h4>
-                            <span class="whitespace-nowrap text-sm text-contrast-200">
+                            <span class="whitespace-nowrap text-sm text-(--k-fg-muted)">
                                 {$LL.externalModule.todoList.taskCount({ count: section.items.length })}
                             </span>
                         </div>
@@ -189,27 +214,37 @@
                 {/each}
 
                 {#if todo.focus.length === 0 && todo.sections.length === 0}
-                    <p class="m-0 text-sm text-contrast-200">{$LL.externalModule.todoList.noTasks()}</p>
+                    <EmptyState
+                        size="sm"
+                        title={$LL.externalModule.todoList.emptyTitle()}
+                        description={$LL.externalModule.todoList.noTasks()}
+                    >
+                        {#snippet icon()}
+                            <IconCheckList class="size-8" aria-hidden="true" />
+                        {/snippet}
+                    </EmptyState>
                 {/if}
 
                 {#if todo.done.length > 0}
                     <div class="flex flex-col gap-1">
                         <button
                             type="button"
-                            class="m-0 flex h-10 cursor-pointer items-center gap-2 border-0 bg-transparent px-1 text-sm text-contrast-200"
+                            class="k-focus-ring m-0 flex min-h-11 cursor-pointer items-center gap-2 rounded border-0 bg-transparent px-1 text-sm text-(--k-fg-muted)"
                             aria-expanded={showDone}
                             onclick={() => (showDone = !showDone)}
                         >
                             <IconChevronRight
-                                class="h-4 w-4 transition-transform {showDone ? 'rotate-90' : ''}"
+                                class="h-4 w-4 transition-transform motion-reduce:transition-none {showDone
+                                    ? 'rotate-90'
+                                    : ''}"
                                 aria-hidden="true"
                             />
                             {$LL.externalModule.todoList.completedCount({ count: todo.done.length })}
                         </button>
                         {#if showDone}
                             {#each todo.done as item (item.task.id)}
-                                <div class="flex items-center gap-2.5 px-3 py-1.5 text-sm text-contrast-200">
-                                    <IconCheck class="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+                                <div class="flex items-center gap-2.5 px-3 py-1.5 text-sm text-(--k-fg-muted)">
+                                    <IconCheck class="h-4 w-4 shrink-0 text-(--k-success-text)" aria-hidden="true" />
                                     <span class="min-w-0 flex-1 truncate">{item.task.title}</span>
                                     {#if item.task.end}
                                         <span class="shrink-0 text-xs">{formatDue(item.task.end, now)}</span>
@@ -220,6 +255,17 @@
                     </div>
                 {/if}
             </div>
+        {:else if $userIsConnected}
+            <EmptyState
+                size="sm"
+                title={$LL.externalModule.todoList.emptyTitle()}
+                description={$LL.externalModule.todoList.emptyDescription()}
+                dataTestId="todolist-empty-state"
+            >
+                {#snippet icon()}
+                    <IconCheckList class="size-8" aria-hidden="true" />
+                {/snippet}
+            </EmptyState>
         {/if}
     </div>
 </div>

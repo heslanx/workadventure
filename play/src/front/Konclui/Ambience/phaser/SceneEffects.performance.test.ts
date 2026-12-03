@@ -390,6 +390,7 @@ class MeterScene {
             },
             cameras: { main: mainCamera as unknown as Phaser.Cameras.Scene2D.Camera },
             game: { canvas },
+            usernameDomContainer: document.body,
             MapPlayersByKey: this.players,
             get fullDetailPlayers() {
                 return getFullDetailPlayers();
@@ -1247,44 +1248,58 @@ describe("the effects in a crowd of 1,000 remote players, 80 of them drawn", () 
         const SECONDS = 2;
         const FRAMES_IN_TWO_SECONDS = Math.round((SECONDS * 1000) / FRAME_MS);
 
-        function withTags(): { built: Built; bodies: Body[]; reads: () => number } {
+        function withTags(): { built: Built; bodies: Body[]; reads: () => number; layoutReads: () => number } {
             const { built, bodies } = crowded(OUTSIDE);
             let reads = 0;
+            let layoutReads = 0;
             const place = { left: 60, width: 20, bottom: 40, top: 20 } as DOMRect;
             for (let n = 0; n < TAGS; n++) {
                 const tag = document.createElement("div");
                 tag.className = "username-display";
                 tag.getBoundingClientRect = () => {
-                    reads += 1;
+                    layoutReads += 1;
                     return place;
                 };
+                Object.defineProperty(tag.style, "transform", {
+                    configurable: true,
+                    get() {
+                        reads += 1;
+                        return "translate3d(70px, 40px, 0) translate(-50%, -100%)";
+                    },
+                });
                 document.body.append(tag);
             }
             frame(built); // the pass the new tags force
             reads = 0;
-            return { built, bodies, reads: () => reads };
+            layoutReads = 0;
+            return { built, bodies, reads: () => reads, layoutReads: () => layoutReads };
         }
 
-        it("reads at most 10 passes of the tags a second for a crowd that walks", () => {
-            const { built, bodies, reads } = withTags();
+        it("reads at most 10 passes of the tags a second for a crowd that walks, with 0 getBoundingClientRect calls", () => {
+            const { built, bodies, reads, layoutReads } = withTags();
 
             for (let i = 0; i < FRAMES_IN_TWO_SECONDS; i++) {
                 walkSome(bodies, i);
                 frame(built);
             }
 
-            report("tag layout reads in 2 s, 1000 tags, a locked room in view, 20 walking", { reads: reads() });
+            report("tag transform reads in 2 s, 1000 tags, a locked room in view, 20 walking", {
+                reads: reads(),
+                layoutReads: layoutReads(),
+            });
             const passes = reads() / TAGS;
+            expect(layoutReads()).toBe(0);
             expect(passes, "the tags are measured as the crowd moves").toBeGreaterThan(SECONDS);
             expect(passes).toBeLessThanOrEqual(SECONDS * (1000 / LABEL_MEASURE_MS) + 1);
         });
 
         it("reads none while nothing moves", () => {
-            const { built, reads } = withTags();
+            const { built, reads, layoutReads } = withTags();
 
             for (let i = 0; i < FRAMES_IN_TWO_SECONDS; i++) frame(built);
 
             expect(reads()).toBe(0);
+            expect(layoutReads()).toBe(0);
         });
     });
 

@@ -14,6 +14,7 @@
     } from "../../Stores/PwaInstallStore";
     import { detectIos, markPwaPromptNeverShow } from "../../Utils/PwaInstallEligibility";
     import Button from "../UI/Button.svelte";
+    import Spinner from "../Icons/Spinner.svelte";
     import { IconApps, IconAppWindow, IconHistory } from "@wa-icons";
 
     const logo = gameManager.currentStartedRoom.loginSceneLogo ?? logoImg;
@@ -56,7 +57,7 @@
 </script>
 
 <div
-    class="pwa-install-screen loginScene relative z-30 flex w-full h-full flex-col items-center justify-center overflow-y-auto pointer-events-auto font-[roboto]"
+    class="pwa-install-screen loginScene relative z-30 flex w-full h-full flex-col items-center justify-center k-scroll-y overscroll-contain pointer-events-auto"
 >
     <!-- Full-page background -->
     {#if sceneBg}
@@ -66,19 +67,21 @@
             aria-hidden="true"
         ></div>
     {/if}
-    <!-- Dim overlay (room tint or default blue) -->
+    <!-- Dim overlay (room tint or default navy) -->
     <div
-        class="absolute inset-0 z-[1] backdrop-blur-[2px] h-full w-full"
+        class="absolute inset-0 z-[1] h-full w-full"
         style={getBackgroundColor() != undefined
             ? `background-color: ${getBackgroundColor()}; opacity: 0.82;`
-            : "background-color: rgb(15 28 48 / 0.82);"}
+            : "background-color: var(--k-scrim);"}
         aria-hidden="true"
     ></div>
 
     <div
         class="relative z-10 mx-auto flex w-full max-w-[min(510px,calc(100vw-2rem))] flex-col items-center gap-6 px-4 py-10"
     >
-        <div class="w-full overflow-hidden rounded-lg bg-contrast text-left">
+        <div
+            class="w-full overflow-hidden rounded-(--k-radius-surface) bg-(--k-card) border border-solid border-(--k-border) text-left text-(--k-fg)"
+        >
             <!-- Header: logo + italic pitch -->
             <div class="hidden relative min-h-[200px] md:block">
                 <div class="absolute inset-0 bg-black/40" aria-hidden="true"></div>
@@ -108,42 +111,48 @@
                 <ul class="m-0 flex list-none flex-col gap-2 p-0 md:px-6">
                     <li class="flex gap-3">
                         <span
-                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-white/50"
+                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-(--k-fg-muted)"
                             aria-hidden="true"
                         >
                             <IconApps class="h-6 w-6" />
                         </span>
                         <div class="min-w-0">
-                            <p class="m-0 text-sm font-bold text-white">{$LL.warning.pwaInstall.feature1Title()}</p>
-                            <p class="m-0 text text-white">
+                            <p class="m-0 text-sm font-bold text-(--k-fg)">
+                                {$LL.warning.pwaInstall.feature1Title()}
+                            </p>
+                            <p class="m-0 text-(--k-fg-2)">
                                 {$LL.warning.pwaInstall.feature1Description()}
                             </p>
                         </div>
                     </li>
                     <li class="flex gap-3">
                         <span
-                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-white/50"
+                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-(--k-fg-muted)"
                             aria-hidden="true"
                         >
                             <IconAppWindow class="h-6 w-6" />
                         </span>
                         <div class="min-w-0">
-                            <p class="m-0 text-sm font-bold text-white">{$LL.warning.pwaInstall.feature2Title()}</p>
-                            <p class="m-0 text text-white">
+                            <p class="m-0 text-sm font-bold text-(--k-fg)">
+                                {$LL.warning.pwaInstall.feature2Title()}
+                            </p>
+                            <p class="m-0 text-(--k-fg-2)">
                                 {$LL.warning.pwaInstall.feature2Description()}
                             </p>
                         </div>
                     </li>
                     <li class="flex gap-3">
                         <span
-                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-white/50"
+                            class="flex h-10 w-10 shrink-0 items-center justify-center rounded text-(--k-fg-muted)"
                             aria-hidden="true"
                         >
                             <IconHistory class="h-6 w-6" />
                         </span>
                         <div class="min-w-0">
-                            <p class="m-0 text-sm font-bold text-white">{$LL.warning.pwaInstall.feature3Title()}</p>
-                            <p class="m-0 text text-white">
+                            <p class="m-0 text-sm font-bold text-(--k-fg)">
+                                {$LL.warning.pwaInstall.feature3Title()}
+                            </p>
+                            <p class="m-0 text-(--k-fg-2)">
                                 {$LL.warning.pwaInstall.feature3Description()}
                             </p>
                         </div>
@@ -151,7 +160,9 @@
                 </ul>
 
                 {#if $pwaInstallUiStore.isIos}
-                    <div class="rounded bg-white/5 p-4 text-sm text-white/95 ring-1 ring-white/10">
+                    <div
+                        class="rounded bg-(--k-elevated) p-4 text-sm text-(--k-fg) border border-solid border-(--k-border-subtle)"
+                    >
                         <p class="m-0 font-semibold">{$LL.warning.pwaInstall.iosStepsTitle()}</p>
                         <ol class="m-0 list-decimal space-y-1.5 pl-5">
                             <li>{$LL.warning.pwaInstall.iosStep1()}</li>
@@ -169,23 +180,31 @@
                             class="!text-lg"
                             onclick={handleInstall}
                             disabled={$pwaInstallUiStore.installing}
+                            disabledReason={$pwaInstallUiStore.installing
+                                ? $LL.warning.pwaInstall.installing()
+                                : undefined}
+                            aria-busy={$pwaInstallUiStore.installing || undefined}
                             dataTestId="pwa-install-button"
                         >
                             {#snippet icon()}
-                                <svg
-                                    class="h-5 w-5 shrink-0"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    viewBox="0 0 24 24"
-                                    aria-hidden="true"
-                                >
-                                    <path
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                        stroke-width="2"
-                                        d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
-                                    />
-                                </svg>
+                                {#if $pwaInstallUiStore.installing}
+                                    <Spinner size="sm" />
+                                {:else}
+                                    <svg
+                                        class="h-5 w-5 shrink-0"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        viewBox="0 0 24 24"
+                                        aria-hidden="true"
+                                    >
+                                        <path
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                            stroke-width="2"
+                                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
+                                        />
+                                    </svg>
+                                {/if}
                             {/snippet}
                             {$pwaInstallUiStore.installing
                                 ? $LL.warning.pwaInstall.installing()
@@ -212,7 +231,7 @@
                             type="button"
                             role="switch"
                             aria-checked={neverShowAgain}
-                            class="hit-area flex cursor-pointer items-center gap-3 border-0 bg-transparent p-0 text-sm text-white/95 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded max-h-5"
+                            class="hit-area-lg k-focus-ring flex min-h-11 cursor-pointer items-center gap-3 border-0 bg-transparent p-0 text-sm text-(--k-fg) rounded"
                             onclick={toggleNeverShow}
                             data-testid="pwa-install-never-show-input"
                         >

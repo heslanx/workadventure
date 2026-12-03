@@ -147,7 +147,7 @@
 
 <div class="flex flex-wrap gap-x-4 items-center h-fit">
     <InputSwitch id="megaphone-switch" bind:value={enabled} disabled={loading} />
-    <h3 id="megaphone" style="color: white;">{$LL.mapEditor.settings.megaphone.title()}</h3>
+    <h3 id="megaphone" class="text-(--k-fg)">{$LL.mapEditor.settings.megaphone.title()}</h3>
 </div>
 
 <p class="help-text">
@@ -190,12 +190,12 @@
                 label={$LL.mapEditor.settings.megaphone.inputs.notificationSound()}
                 options={notificationSoundOptions}
                 getSoundUrl={getMegaphoneSoundUrl}
-                playLabel="▶"
+                playLabel={$LL.a11y.uiPlaySound()}
                 disabled={loading}
             />
         {/if}
         {#await ensureTags()}
-            <PureLoader size={12} color="lighter-purple" customClass="h-full" />
+            <PureLoader size={12} customClass="h-full" />
         {:then tags}
             <InputTags
                 label={$LL.mapEditor.settings.megaphone.inputs.rights()}
@@ -207,7 +207,7 @@
                 {$LL.mapEditor.settings.megaphone.inputs.rightsHelper()}
             </p>
         {:catch error}
-            <p class="help-text text-danger-400">
+            <p class="help-text text-(--k-danger-text)">
                 <IconInfoCircle font-size="18" aria-hidden="true" />
                 {error}
             </p>
@@ -249,7 +249,7 @@
             </p>
             {#if recordingEnabled}
                 {#await ensureTags()}
-                    <PureLoader size={12} color="lighter-purple" customClass="h-full" />
+                    <PureLoader size={12} customClass="h-full" />
                 {:then tags}
                     <InputTags
                         label={$LL.mapEditor.settings.megaphone.inputs.recording.rights()}
@@ -262,7 +262,7 @@
                         {$LL.mapEditor.settings.megaphone.inputs.recording.rightsHelper()}
                     </p>
                 {:catch error}
-                    <p class="help-text text-danger-400">
+                    <p class="help-text text-(--k-danger-text)">
                         <IconInfoCircle font-size="18" aria-hidden="true" />
                         {error}
                     </p>

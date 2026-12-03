@@ -196,9 +196,14 @@ describe("Frame: the side panel over the map", () => {
         expect(level).toBeGreaterThan(0);
         expect(level).toBeLessThan(hudLayer);
         expect(declaration(card, "pointer-events")).toBeUndefined();
-        expect(rules().some((rule) => rule.selector.includes(".side-panel") && /pointer-events/.test(rule.body))).toBe(
-            false,
-        );
+        expect(
+            rules().some(
+                (rule) =>
+                    rule.selector.includes(".side-panel") &&
+                    !rule.selector.includes("::") &&
+                    /pointer-events/.test(rule.body),
+            ),
+        ).toBe(false);
     });
 
     it("keeps the phone's card as a sheet over the map, above the HUD as well", () => {
@@ -322,6 +327,6 @@ describe("Frame: the card's exit and the rail's pill", () => {
         const pill = ruleFor(undefined, ".rail :global(.k-glide-pill)");
 
         expect(pill?.body).toMatch(/background:\s*var\(--k-elevated\)/);
-        expect(pill?.body).toMatch(/border-radius:\s*10px/);
+        expect(pill?.body).toMatch(/border-radius:\s*var\(--k-radius-control\)/);
     });
 });

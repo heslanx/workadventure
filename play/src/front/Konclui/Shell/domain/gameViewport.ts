@@ -8,8 +8,7 @@ import type { ViewportBounds } from "../../../Stores/CoWebsiteLayout";
  * co-website split to the window for a frame.
  */
 export type ViewportMeasurement =
-    | { readonly kind: "publish"; readonly bounds: ViewportBounds }
-    | { readonly kind: "keep" };
+    { readonly kind: "publish"; readonly bounds: ViewportBounds } | { readonly kind: "keep" };
 
 export function toGameViewport(rect: ViewportBounds, previous: ViewportBounds | undefined): ViewportMeasurement {
     if (rect.width <= 0 || rect.height <= 0) return { kind: "keep" };

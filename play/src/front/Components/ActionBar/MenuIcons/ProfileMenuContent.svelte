@@ -31,6 +31,11 @@
     import { getStatusInformation } from "../../../Utils/AvailabilityStatus";
     import { glide } from "../../../Utils/glide";
     import { LL } from "../../../../i18n/i18n-svelte";
+    import {
+        sharedMenuGroupTitle,
+        sharedMenuRow,
+        type SharedMenuRow,
+    } from "../../../ExternalModule/ClientExtensionPoints";
     import ActionBarButton from "../ActionBarButton.svelte";
     import AvailabilityStatusList from "../AvailabilityStatus/AvailabilityStatusList.svelte";
     import ExternalComponents from "../../ExternalModules/ExternalComponents.svelte";
@@ -52,9 +57,11 @@
 
     interface Props {
         showContextualMenuItems: boolean;
+        // The control that opened this menu: what a row opens gives the focus back to it, as the menu goes away.
+        opener?: HTMLElement;
     }
 
-    let { showContextualMenuItems }: Props = $props();
+    let { showContextualMenuItems, opener }: Props = $props();
 
     // This component is mounted in the global floating UI layer, so it must provide
     // the menu contexts itself rather than inheriting them from the action bar.
@@ -139,6 +146,66 @@
         form?.open();
     }
 
+    // The five rows this menu shares with an extension's own menu (the office menu of Konclui): the extension says how
+    // each reads, what its icon is and what it does, and with none registered each is what this menu always drew.
+    let rows = $derived({
+        editName: sharedMenuRow(
+            "editName",
+            {
+                label: $LL.actionbar.profil(),
+                icon: IconPencil,
+                run: () => {
+                    openEditNameScene();
+                    analyticsClient.trackAdminEvent("profile.name_edit_opened");
+                },
+            },
+            $LL,
+        ),
+        avatar: sharedMenuRow(
+            "avatar",
+            {
+                label: $LL.actionbar.woka(),
+                icon: IconUserEdit,
+                run: () => {
+                    openEditSkinScene();
+                    analyticsClient.trackAdminEvent("profile.woka_edit_opened");
+                },
+            },
+            $LL,
+        ),
+        companion: sharedMenuRow(
+            "companion",
+            {
+                label: $LL.actionbar.companion(),
+                icon: IconUserPlus,
+                run: () => {
+                    openEditCompanionScene();
+                    analyticsClient.trackAdminEvent("profile.companion_edit_opened");
+                },
+            },
+            $LL,
+        ),
+        cameraMicrophone: sharedMenuRow(
+            "cameraMicrophone",
+            { label: $LL.actionbar.editCamMic(), icon: IconCamera, run: openEnableCameraScene },
+            $LL,
+        ),
+        settings: sharedMenuRow(
+            "settings",
+            {
+                label: $LL.actionbar.allSettings(),
+                icon: IconSettings,
+                run: () => showMenuItem(SubMenusInterface.settings),
+            },
+            $LL,
+        ),
+    });
+
+    function afterSettingsOpened(): void {
+        analyticsClient.trackAdminEvent("menu.opened");
+        openedMenuStore.close("profileMenu");
+    }
+
     let rightActionBarMenuItemsInBurgerMenu: Readable<RightMenuItem[]> = derived(
         rightActionBarMenuItems,
         ($rightActionBarMenuItems, set) => {
@@ -160,6 +227,19 @@
     }
 </script>
 
+{#snippet sharedRow(row: SharedMenuRow, after?: () => void)}
+    {@const Icon = row.icon}
+    <ActionBarButton
+        label={row.label}
+        onclick={() => {
+            row.run(opener);
+            after?.();
+        }}
+    >
+        <Icon aria-hidden="true" />
+    </ActionBarButton>
+{/snippet}
+
 <!-- The office menu's surface and width. The list scrolls inside it, never the surface: its edge fade would fade the
      rim. The list keeps 28px free: the 8px offset from the avatar, the surface's 12px of padding and 8px at the top
      edge. Without the dock (upstream's action bar), 68px gives upstream's former 100vh - 96px. It arrives and leaves
@@ -176,41 +256,15 @@
     >
         <ExternalComponents zone="menuTop" />
         <AvailabilityStatusList statusInformation={getStatusInformation(statusToShow)} />
-        <HeaderMenuItem label={$LL.menu.sub.profile()} />
+        <HeaderMenuItem label={sharedMenuGroupTitle("profile", $LL.menu.sub.profile(), $LL)} />
         {#if showWokaNameMenuItem()}
-            <ActionBarButton
-                label={$LL.actionbar.profil()}
-                onclick={() => {
-                    openEditNameScene();
-                    analyticsClient.trackAdminEvent("profile.name_edit_opened");
-                }}
-            >
-                <IconPencil aria-hidden="true" />
-            </ActionBarButton>
+            {@render sharedRow(rows.editName)}
         {/if}
-        <ActionBarButton
-            label={$LL.actionbar.woka()}
-            onclick={() => {
-                openEditSkinScene();
-                analyticsClient.trackAdminEvent("profile.woka_edit_opened");
-            }}
-        >
-            <IconUserEdit aria-hidden="true" />
-        </ActionBarButton>
-        <ActionBarButton
-            label={$LL.actionbar.companion()}
-            onclick={() => {
-                openEditCompanionScene();
-                analyticsClient.trackAdminEvent("profile.companion_edit_opened");
-            }}
-        >
-            <IconUserPlus aria-hidden="true" />
-        </ActionBarButton>
+        {@render sharedRow(rows.avatar)}
+        {@render sharedRow(rows.companion)}
 
-        <HeaderMenuItem label={$LL.menu.sub.settings()} />
-        <ActionBarButton label={$LL.actionbar.editCamMic()} onclick={openEnableCameraScene}>
-            <IconCamera aria-hidden="true" />
-        </ActionBarButton>
+        <HeaderMenuItem label={sharedMenuGroupTitle("settings", $LL.menu.sub.settings(), $LL)} />
+        {@render sharedRow(rows.cameraMicrophone)}
 
         {#if SENTRY_DSN_FRONT != undefined && connectionManager.currentRoom?.isIssueReportEnabled}
             <ActionBarButton label={$LL.actionbar.issueReport.menuAction()} onclick={openFeedbackScene}>
@@ -218,16 +272,7 @@
             </ActionBarButton>
         {/if}
 
-        <ActionBarButton
-            label={$LL.actionbar.allSettings()}
-            onclick={() => {
-                showMenuItem(SubMenusInterface.settings);
-                analyticsClient.trackAdminEvent("menu.opened");
-                openedMenuStore.close("profileMenu");
-            }}
-        >
-            <IconSettings aria-hidden="true" />
-        </ActionBarButton>
+        {@render sharedRow(rows.settings, afterSettingsOpened)}
 
         {#if window.WAD?.desktop && window.WAD.windows}
             <HeaderMenuItem label={$LL.actionbar.desktop.section()} />

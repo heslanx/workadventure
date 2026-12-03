@@ -62,7 +62,7 @@
     />
     <button
         type="button"
-        class="p-0 m-0 h-11 w-11 flex items-center justify-center hover:bg-white/10 rounded-none"
+        class="p-0 m-0 h-11 w-11 k-focus-ring flex items-center justify-center hover:bg-(--k-hover) rounded-(--k-radius-inner) transition-colors"
         aria-label={$LL.chat.fileAttachment.title()}
         onclick={() => fileInputElement.click()}
     >
@@ -70,11 +70,11 @@
     </button>
     <button
         type="button"
-        class="hit-area absolute top-0 right-0 m-1 hover:bg-white/10 cursor-pointer"
+        class="hit-area-lg k-focus-ring absolute top-0 right-0 m-1 rounded-(--k-radius-inner) hover:bg-(--k-hover) cursor-pointer transition-colors"
         aria-label={$LL.chat.fileAttachment.cancel()}
         title={$LL.chat.fileAttachment.cancel()}
         onclick={() => unselectChatMessageToReplyIfSelected()}
     >
-        <IconX aria-hidden="true" class=" text-white/50 hover:text-white transition-all" font-size={16} />
+        <IconX aria-hidden="true" class="text-(--k-fg-muted) hover:text-(--k-fg) transition-colors" font-size={16} />
     </button>
 </div>

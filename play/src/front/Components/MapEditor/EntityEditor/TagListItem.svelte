@@ -24,7 +24,9 @@
 
 {#if entitiesPrefabsVariants.length !== 0}
     <!-- The row keeps its list semantics on the li; the role="button" child is the control. -->
-    <li class="min-w-full group transition-all bg-white/10 rounded mt-2 hover:bg-white hover:text-dark">
+    <li
+        class="min-w-full group transition-colors motion-reduce:transition-none bg-white/10 rounded mt-2 hover:bg-white hover:text-dark"
+    >
         <div
             role="button"
             tabindex="0"

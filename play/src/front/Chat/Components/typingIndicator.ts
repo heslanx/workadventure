@@ -25,9 +25,8 @@ export function typingParts(
     let element = 0;
     const list = new Intl.ListFormat(locale, { style: "long", type: "conjunction" })
         .formatToParts(items)
-        .map(
-            (part): TypingPart =>
-                part.type === "element" && element++ < shown.length ? { name: part.value } : { text: part.value },
+        .map((part): TypingPart =>
+            part.type === "element" && element++ < shown.length ? { name: part.value } : { text: part.value },
         );
     const [before = "", after = ""] = sentence(names.length, NAMES_SLOT).split(NAMES_SLOT);
     return [{ text: before }, ...list, { text: after }].filter((part) => "name" in part || part.text !== "");

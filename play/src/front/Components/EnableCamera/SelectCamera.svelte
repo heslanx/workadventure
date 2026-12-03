@@ -14,9 +14,24 @@
         icon?: Snippet;
         title?: Snippet;
         widget?: Snippet;
+        // What is true of this device now (the state line and its action), shown under the title.
+        status?: Snippet;
+        // The "turn off" row reads as selected only when the member picked it. A device that is blocked or missing
+        // also delivers no stream, and is not a choice.
+        offChosen?: boolean;
     }
 
-    let { selectedDevice = undefined, deviceList, onselectdevice, icon, title, widget }: Props = $props();
+    let {
+        selectedDevice = undefined,
+        deviceList,
+        onselectdevice,
+        icon,
+        title,
+        widget,
+        status,
+        offChosen = true,
+    }: Props = $props();
+    let offSelected = $derived(!selectedDevice && offChosen);
     const uid = $props.id();
 </script>
 
@@ -41,6 +56,7 @@
             {!editMode ? $LL.actionbar.edit() : $LL.actionbar.cancel()}
         </Button>
     </div>
+    {@render status?.()}
     <div class="flex w-full items-center justify-center">
         <div
             class="flex flex-wrap w-full items-center justify-center min-h-[129px]"
@@ -48,13 +64,13 @@
             aria-labelledby="{uid}-title"
         >
             <div
-                class="border border-solid w-full rounded-(--k-radius-menu) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) items-center justify-start transition-all overflow-hidden cursor-pointer relative px-8 py-6 space-x-4 {!selectedDevice
+                class="border border-solid w-full rounded-(--k-radius-menu) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) items-center justify-start transition-all overflow-hidden cursor-pointer relative px-8 py-6 space-x-4 {offSelected
                     ? 'bg-(--k-elevated) border-(--k-accent)'
                     : 'border-(--k-border-strong) hover:bg-(--k-hover)'}"
                 class:hidden={!editMode && selectedDevice}
                 class:flex,flex-col={editMode || !selectedDevice}
                 role="radio"
-                aria-checked={!selectedDevice}
+                aria-checked={offSelected}
                 tabindex="0"
                 onclick={() => {
                     onselectdevice?.(undefined);
@@ -71,18 +87,18 @@
             >
                 {#if !editMode && !selectedDevice}
                     <div
-                        class="webrtcsetup flex items-center justify-center w-full aspect-video overflow-hidden bg-(--k-page)"
+                        class="webrtcsetup flex items-center justify-center w-full aspect-video rounded-(--k-radius-inner) overflow-hidden bg-(--k-page)"
                     >
                         <IconVideoOff font-size="28" aria-hidden="true" />
                     </div>
                 {/if}
                 <div class="flex py-4 pe-8 ps-4 items-center gap-4">
                     <div
-                        class="aspect-square me-4 h-6 rounded-full border border-solid flex items-center justify-center {!selectedDevice
+                        class="aspect-square me-4 h-6 rounded-full border border-solid flex items-center justify-center {offSelected
                             ? 'bg-secondary border-secondary'
                             : 'border-(--k-border-strong)'}"
                     >
-                        {#if !selectedDevice}
+                        {#if offSelected}
                             <IconCheck class="text-(--k-on-accent)" aria-hidden="true" />
                         {/if}
                     </div>
@@ -90,7 +106,7 @@
                         <div class="text-lg bold max-w-[241px] truncate text-ellipsis overflow-hidden leading-tight">
                             {$LL.camera.disable()}
                         </div>
-                        {#if !selectedDevice}
+                        {#if offSelected}
                             <Chip>{$LL.camera.active()}</Chip>
                         {:else}
                             <Chip>{$LL.camera.notRecommended()}</Chip>

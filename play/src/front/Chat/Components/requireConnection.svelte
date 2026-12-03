@@ -30,7 +30,7 @@
     </div>
     <div class="flex justify-center">
         <a
-            class="flex justify-center rounded h-10 bg-secondary hover:bg-secondary-800 hover:no-underline hover:text-white no-underline transition-all items-center my-4 text-base px-8 text-white"
+            class="k-focus-ring k-press flex justify-center rounded-(--k-radius-control) min-h-11 bg-(--k-accent) hover:bg-(--k-accent-hover) hover:no-underline hover:text-(--k-on-accent) no-underline transition-colors items-center my-4 text-base font-semibold px-8 text-(--k-on-accent)"
             href="/login"
             onclick={() => analyticsClient.trackAdminEvent("auth.login_clicked")}
         >

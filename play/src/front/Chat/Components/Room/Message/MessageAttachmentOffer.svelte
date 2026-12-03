@@ -4,7 +4,7 @@
     import { formatProximityFileTransferRemainingTime } from "../../../Connection/Proximity/ProximityFileTransferEta";
     import { formatFileSize } from "../../../../Utils/FileSize";
     import LL from "../../../../../i18n/i18n-svelte";
-    import { IconPaperclip } from "@wa-icons";
+    import FileTypeIcon from "../../../../Components/UI/FileTypeIcon.svelte";
 
     interface Props {
         content: Readable<ChatMessageContent>;
@@ -71,13 +71,13 @@
 <div
     class="min-w-[200px] max-w-full overflow-hidden rounded-t-[inherit] bg-white/5 last:rounded-b-[inherit] text-white"
 >
-    <div class="flex items-center justify-between gap-2 px-2.5 py-2">
-        <div class="min-w-0">
-            <div class="flex items-center gap-1 text-sm font-bold">
-                <IconPaperclip aria-hidden="true" font-size={14} class="shrink-0" />
-                <span class="truncate">{$content.body}</span>
+    <div class="flex items-center justify-between gap-2.5 px-2.5 py-2">
+        <div class="flex items-center gap-2.5 min-w-0">
+            <FileTypeIcon fileName={$content.body} size="sm" />
+            <div class="min-w-0">
+                <div class="text-sm font-bold truncate">{$content.body}</div>
+                <div class="text-xs text-white/90">{captionFor(phase, $status)}</div>
             </div>
-            <div class="text-xs text-white/90">{captionFor(phase, $status)}</div>
         </div>
         {#if percent !== undefined}
             <span class="shrink-0 text-sm font-bold">{percent}%</span>

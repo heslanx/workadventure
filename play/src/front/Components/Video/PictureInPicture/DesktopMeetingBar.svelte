@@ -183,42 +183,44 @@
         devicesOpen = false;
     }
 
-    // The look of the app's compact ActionBarButton (as in the mini window), with the theme's colors.
-    const barButton = "inline-flex size-9 items-center justify-center rounded text-neutral-100 [&>svg]:size-6";
-    const activeButton = "bg-secondary hover:bg-secondary-800";
-    // The design system's radii: rounded-sm 4px, rounded 8px, rounded-md 12px.
-    const surface = "rounded-md bg-contrast/90 shadow-lg backdrop-blur";
+    // The look of the app's compact ActionBarButton (as in the mini window), with Konclui tokens.
+    const barButton =
+        "k-focus-ring inline-flex size-9 pointer-coarse:size-11 items-center justify-center rounded-(--k-radius-control) text-(--k-fg) transition-colors motion-reduce:transition-none [&>svg]:size-6";
+    const activeButton = "bg-(--k-accent) text-(--k-on-accent) hover:bg-(--k-accent-hover)";
+    const surface = "k-chrome rounded-(--k-radius-menu)";
     const panel = `${surface} mb-2 flex min-h-0 flex-col`;
-    const panelHead = "flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-2";
+    const panelHead = "flex items-center justify-between gap-2 border-b border-(--k-border-subtle) px-2.5 py-2";
     const closeButton =
-        "hit-area inline-flex size-6 items-center justify-center rounded-sm bg-white/5 hover:bg-white/15";
-    const menuItem = "flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-start text-sm hover:bg-white/10";
+        "hit-area-lg k-focus-ring inline-flex size-7 items-center justify-center rounded-(--k-radius-row) bg-(--k-elevated) text-(--k-fg-2) hover:bg-(--k-hover) hover:text-(--k-fg)";
+    const menuItem =
+        "k-focus-ring k-focus-inset flex min-h-11 w-full items-center gap-2.5 rounded-(--k-radius-inner) px-2.5 py-2 text-start text-sm text-(--k-fg) hover:bg-(--k-hover)";
     const menuIcon = "inline-flex w-8.5 shrink-0 justify-center [&>svg]:size-4.5";
-    const separator = "mx-1.5 my-1 h-px bg-white/10";
-    const muted = "text-xs text-white/60";
+    const separator = "mx-1.5 my-1 h-px bg-(--k-border-subtle)";
+    const muted = "text-xs text-(--k-fg-muted)";
 </script>
 
 {#snippet panelHeader(title: string, closeLabel: string, close: () => void, withKinds: boolean)}
     <div class={panelHead}>
-        <span class="text-xs font-bold">{title}</span>
+        <span class="text-xs font-bold text-(--k-fg)">{title}</span>
         {#if withKinds}
-            <div class="flex gap-1">
+            <div class="flex gap-1" role="tablist" aria-label={$LL.desktop.sourcePicker.sourceType()}>
                 {#each sourceKinds as kind (kind)}
                     <button
-                        class="hit-area rounded-full px-2.5 py-1 text-xxs {pickerKind === kind
-                            ? 'bg-secondary'
-                            : 'bg-white/5 hover:bg-white/10'}"
+                        class="hit-area-lg k-focus-ring min-h-7 rounded-full px-2.5 py-1 text-xxs font-semibold {pickerKind ===
+                        kind
+                            ? 'bg-(--k-accent) text-(--k-on-accent)'
+                            : 'bg-(--k-elevated) text-(--k-fg-2) hover:bg-(--k-hover) hover:text-(--k-fg)'}"
                         type="button"
-                        aria-pressed={pickerKind === kind}
+                        role="tab"
+                        aria-selected={pickerKind === kind}
                         onclick={() => (pickerKind = kind)}
-                        >{kind === "screen"
-                            ? $LL.desktop.meetingBar.screens()
-                            : $LL.desktop.meetingBar.windows()}</button
                     >
+                        {kind === "screen" ? $LL.desktop.meetingBar.screens() : $LL.desktop.meetingBar.windows()}
+                    </button>
                 {/each}
             </div>
         {/if}
-        <button class={closeButton} type="button" aria-label={closeLabel} onclick={close}>
+        <button class={closeButton} type="button" aria-label={closeLabel} title={closeLabel} onclick={close}>
             <IconX class="size-4" aria-hidden="true" />
         </button>
     </div>
@@ -230,7 +232,9 @@
     currentId: string | undefined,
     enabled: boolean,
 )}
-    <div class="flex items-center gap-1.5 px-1 pt-2 pb-1 text-xxs font-bold tracking-wide text-white/60 uppercase">
+    <div
+        class="flex items-center gap-1.5 px-1 pt-2 pb-1 text-xxs font-bold tracking-wide text-(--k-fg-muted) uppercase"
+    >
         {#if kind === "camera"}<IconCamera class="size-3.5" aria-hidden="true" />{:else}<IconMicrophone
                 class="size-3.5"
                 aria-hidden="true"
@@ -249,12 +253,12 @@
         {#each devices as device (device.deviceId)}
             <button
                 type="button"
-                class="flex w-full items-center gap-2 rounded px-2.5 py-2 text-start text-xs hover:bg-white/10"
+                class="k-focus-ring k-focus-inset flex min-h-11 w-full items-center gap-2 rounded-(--k-radius-inner) px-2.5 py-2 text-start text-xs text-(--k-fg) hover:bg-(--k-hover)"
                 aria-current={device.deviceId === currentId ? "true" : undefined}
                 onclick={() => pickDevice(kind, device.deviceId)}
             >
                 <IconCheck
-                    class="size-4 shrink-0 text-secondary-300 {device.deviceId === currentId ? '' : 'invisible'}"
+                    class="size-4 shrink-0 text-(--k-accent) {device.deviceId === currentId ? '' : 'invisible'}"
                     aria-hidden="true"
                 />
                 <span class="truncate">{device.label || device.deviceId}</span>
@@ -264,7 +268,7 @@
 {/snippet}
 
 <!-- Bottom-anchored: the pill stays pinned to the window's bottom edge, so the panels open above it. -->
-<div class="flex h-screen flex-col justify-end text-white">
+<div class="flex h-screen flex-col justify-end text-(--k-fg)">
     {#if pickerOpen}
         <div class="{panel} mx-1 flex-1" role="dialog" aria-label={$LL.desktop.meetingBar.switchSharedScreenDialog()}>
             {@render panelHeader(
@@ -278,24 +282,26 @@
             {:else if !shownSources}
                 <div class="{muted} grid flex-1 place-items-center">{$LL.desktop.meetingBar.loadingSources()}</div>
             {:else}
-                <div class="grid min-h-0 flex-1 grid-cols-2 content-start gap-2 overflow-y-auto p-2">
+                <div
+                    class="k-scroll-y grid min-h-0 flex-1 grid-cols-1 min-[340px]:grid-cols-2 content-start gap-2 overflow-y-auto overscroll-contain p-2"
+                >
                     {#each shownSources as source, index (source.id)}
                         <button
-                            class="flex flex-col overflow-hidden rounded-sm border border-solid border-white/5 bg-white/5 text-start hover:border-secondary/60 hover:bg-secondary/20"
+                            class="k-focus-ring k-focus-inset flex flex-col overflow-hidden rounded-(--k-radius-inner) border border-solid border-(--k-border-subtle) bg-(--k-elevated) text-start hover:border-(--k-accent) hover:bg-(--k-hover)"
                             type="button"
                             title={source.name}
                             onclick={() => pickSource(source)}
                         >
                             <img
-                                class="block aspect-video w-full bg-black object-cover"
+                                class="block aspect-video w-full bg-(--k-page) object-cover"
                                 alt=""
                                 src={source.thumbnailURL}
                             />
-                            <span class="truncate px-1.5 py-1 text-xxs"
-                                >{pickerKind === "screen"
+                            <span class="truncate px-1.5 py-1 text-xxs text-(--k-fg)">
+                                {pickerKind === "screen"
                                     ? `${index + 1} · ${source.name || $LL.desktop.meetingBar.screen()}`
-                                    : source.name || $LL.desktop.meetingBar.untitled()}</span
-                            >
+                                    : source.name || $LL.desktop.meetingBar.untitled()}
+                            </span>
                         </button>
                     {:else}
                         <div class="{muted} col-span-full p-1.5 text-center">
@@ -322,7 +328,7 @@
                 () => (devicesOpen = false),
                 false,
             )}
-            <div class="min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-2">
+            <div class="k-scroll-y min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pt-1.5 pb-2">
                 {@render deviceGroup("camera", $cameraListStore, $usedCameraDeviceIdStore, $requestedCameraState)}
                 {@render deviceGroup(
                     "microphone",
@@ -354,15 +360,15 @@
                 }}
             >
                 <span
-                    class="relative h-4.5 w-8.5 shrink-0 rounded-full transition-colors {tabStripShown
+                    class="relative h-4.5 w-8.5 shrink-0 rounded-full transition-colors motion-reduce:transition-none {tabStripShown
                         ? 'bg-secondary'
-                        : 'bg-white/20'}"
+                        : 'bg-(--k-border)'}"
                     aria-hidden="true"
                 >
                     <span
-                        class="absolute top-0.5 left-0.5 size-3.5 rounded-full transition-transform {tabStripShown
+                        class="absolute top-0.5 left-0.5 size-3.5 rounded-full transition-transform motion-reduce:transition-none {tabStripShown
                             ? 'translate-x-4 bg-contrast-900'
-                            : 'bg-white'}"
+                            : 'bg-(--k-thumb)'}"
                     ></span>
                 </span>
                 <span class="flex-1">{$LL.desktop.meetingBar.displayTabs()}</span>
@@ -391,7 +397,7 @@
             </button>
             <!-- Joins the menu to the "…" button, so it is clear which button opened it. -->
             <span
-                class="pointer-events-none absolute -bottom-2 size-0 -translate-x-1/2 border-x-7 border-t-8 border-solid border-x-transparent border-t-contrast/90"
+                class="pointer-events-none absolute -bottom-2 size-0 -translate-x-1/2 border-x-7 border-t-8 border-solid border-x-transparent border-t-(--k-chrome)"
                 aria-hidden="true"
                 style:left="{caretLeft}px"
             ></span>
@@ -401,15 +407,15 @@
     <div class="flex shrink-0 justify-center px-1 pt-1 pb-2" data-testid="desktop-meeting-bar">
         <!-- Drags the window; the buttons opt out. -->
         <div class="{surface} inline-flex items-center px-2 py-1 [-webkit-app-region:drag]">
-            <IconGripVertical class="me-1.5 size-5 cursor-grab text-white/60" aria-hidden="true" />
+            <IconGripVertical class="me-1.5 size-5 cursor-grab text-(--k-fg-muted)" aria-hidden="true" />
             <div class="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
                 <button
                     type="button"
                     class="{barButton} {$localAnnotationActiveStore
                         ? activeButton
                         : annotateUnavailable
-                          ? 'cursor-not-allowed opacity-40'
-                          : 'hover:bg-white/10'}"
+                          ? 'cursor-not-allowed opacity-50'
+                          : 'hover:bg-(--k-hover)'}"
                     data-testid="desktop-annotate"
                     title={annotateUnavailable
                         ? $LL.desktop.meetingBar.annotateScreenOnly()
@@ -425,7 +431,7 @@
                 </button>
                 <button
                     type="button"
-                    class="{barButton} {othersAllowed ? activeButton : 'hover:bg-white/10'}"
+                    class="{barButton} {othersAllowed ? activeButton : 'hover:bg-(--k-hover)'}"
                     data-testid="desktop-allow-annotations"
                     aria-pressed={othersAllowed}
                     title={othersAllowed
@@ -448,7 +454,7 @@
                 <ScreenSharingMenuItem />
                 <button
                     type="button"
-                    class="{barButton} hover:bg-white/10"
+                    class="{barButton} hover:bg-(--k-hover)"
                     title={$LL.desktop.meetingBar.moreOptions()}
                     aria-label={$LL.desktop.meetingBar.moreOptions()}
                     aria-haspopup="true"

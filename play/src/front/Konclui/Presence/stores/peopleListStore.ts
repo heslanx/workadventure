@@ -45,6 +45,7 @@ function* sessionsOf(users: RosterUsers): Generator<RosterPerson> {
             name: user.name,
             playUri: user.playUri,
             roomName: user.roomName,
+            chatId: user.chatID,
         };
     }
 }

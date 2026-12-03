@@ -37,8 +37,8 @@
     let chatMenuActive = $state(false);
 
     let usersByRoomStore:
-        | Readable<Map<string | undefined, { roomName: string | undefined; users: ChatUser[] }>>
-        | undefined = $state(undefined);
+        Readable<Map<string | undefined, { roomName: string | undefined; users: ChatUser[] }>> | undefined =
+        $state(undefined);
 
     let cleanup: undefined | (() => void);
 
@@ -250,8 +250,8 @@
                     }}
                 >
                     <IconCamera aria-hidden="true" class="w-4" />
-                    {$LL.chat.userList.TalkTo()}</button
-                >
+                    {$LL.chat.userList.TalkTo()}
+                </button>
                 <button
                     type="button"
                     disabled={userToLocate == undefined}
@@ -299,9 +299,10 @@
                         goTo("room", user.playUri ?? "", user.uuid ?? "");
                         closeChatUserMenu();
                     }}
-                    ><img class="noselect" src={teleport} alt="" height="13" width="13" draggable="false" />
-                    {$LL.chat.userList.teleport()}</button
                 >
+                    <img class="noselect" src={teleport} alt="" height="13" width="13" draggable="false" />
+                    {$LL.chat.userList.teleport()}
+                </button>
                 <button
                     type="button"
                     class="invite wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
@@ -335,9 +336,10 @@
                         event.stopPropagation();
                         showBusinessCard(user.visitCardUrl);
                     }}
-                    ><img class="noselect" src={businessCard} alt="" height="13" width="13" draggable="false" />
-                    {$LL.chat.userList.businessCard()}</button
                 >
+                    <img class="noselect" src={businessCard} alt="" height="13" width="13" draggable="false" />
+                    {$LL.chat.userList.businessCard()}
+                </button>
             {/if}
 
             {#if user.username && user.uuid}
@@ -348,8 +350,11 @@
                         event.stopPropagation();
                         openModerationModal(user.uuid ?? "", user.username ?? "");
                         closeChatUserMenu();
-                    }}><IconForbid aria-hidden="true" font-size="13" /> {$LL.report.moderate.action()}</button
+                    }}
                 >
+                    <IconForbid aria-hidden="true" font-size="13" />
+                    {$LL.report.moderate.action()}
+                </button>
             {/if}
         </div>
     {/if}

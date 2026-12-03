@@ -15,12 +15,25 @@ vi.mock("../../../src/front/Phaser/Game/GameManager", () => {
         GameSceneNotFoundError,
         gameManager: {
             currentStartedRoom: { backgroundColor: undefined, backgroundSceneImage: undefined, legals: {} },
+            getCharacterTextureIds: () => [],
             getCurrentGameScene: () => gameScene.lookup(),
         },
     };
 });
-// The real module is the Phaser scene: the component only needs its name.
-vi.mock("../../../src/front/Phaser/Login/EnableCameraScene", () => ({ EnableCameraSceneName: "EnableCameraScene" }));
+// The real modules are the Phaser scenes: the component and entry-flow session only need their constructors/names.
+vi.mock("../../../src/front/Phaser/Login/LoginScene", () => ({ LoginSceneName: "LoginScene", LoginScene: class {} }));
+vi.mock("../../../src/front/Phaser/Login/SelectCharacterScene", () => ({
+    SelectCharacterSceneName: "SelectCharacterScene",
+    SelectCharacterScene: class {},
+}));
+vi.mock("../../../src/front/Phaser/Login/SelectCompanionScene", () => ({
+    SelectCompanionSceneName: "SelectCompanionScene",
+    SelectCompanionScene: class {},
+}));
+vi.mock("../../../src/front/Phaser/Login/EnableCameraScene", () => ({
+    EnableCameraSceneName: "EnableCameraScene",
+    EnableCameraScene: class {},
+}));
 // The devices are not under test, and the real store reaches the browser's media and permission APIs.
 vi.mock("../../../src/front/Stores/MediaStore", async () => {
     const { readable } = await import("svelte/store");
@@ -37,6 +50,12 @@ vi.mock("../../../src/front/Stores/MediaStore", async () => {
         localStreamStore: readable({ type: "error" }),
         requestedCameraState: { enableWebcam: unused, disableWebcam: unused },
         requestedMicrophoneState: { enableMicrophone: unused, disableMicrophone: unused },
+        cameraAccessDeniedStore: readable(false),
+        cameraAccessIssueStore: readable(undefined),
+        microphoneAccessDeniedStore: readable(false),
+        microphoneAccessIssueStore: readable(undefined),
+        deviceListStore: readable(undefined),
+        enableCameraSceneVisibilityStore: { hideEnableCameraScene: unused },
     };
 });
 vi.mock("../../../src/front/Stores/MyMediaStore", () => ({

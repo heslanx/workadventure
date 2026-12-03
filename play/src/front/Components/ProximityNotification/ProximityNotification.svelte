@@ -9,6 +9,7 @@
     import LL from "../../../i18n/i18n-svelte";
     import Avatar from "../../Chat/Components/Avatar.svelte";
     import { focusNotificationTarget } from "./NotificationRoomFocus";
+    import { IconMessageCircle2 } from "@wa-icons";
 
     interface Props {
         notification: ProximityNotification;
@@ -50,9 +51,9 @@
 </script>
 
 <div
-    class="proximity-notification bg-contrast/95 backdrop-blur-md flex gap-3 py-3 pr-2 shadow-lg pointer-events-auto z-[900] cursor-pointer hover:bg-contrast transition-colors text-white w-[60%] min-w-[300px] max-w-[600px] {notification.mention
-        ? 'rounded border border-solid border-danger/60 pl-3.5'
-        : 'rounded pl-5'}"
+    class="proximity-notification k-chrome k-focus-ring flex gap-3 py-3 pr-3 pointer-events-auto z-[900] cursor-pointer hover:bg-(--k-hover) transition-colors text-(--k-fg) w-[min(92vw,600px)] {notification.mention
+        ? 'rounded-(--k-radius-menu) border border-solid border-(--k-danger)/60 pl-3.5'
+        : 'rounded-(--k-radius-menu) pl-4'}"
     onclick={handleClick}
     role="button"
     tabindex="0"
@@ -72,31 +73,35 @@
                 color={notification.mention.color ?? null}
             />
             <span
-                class="absolute -bottom-1.5 -end-1.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-solid border-contrast bg-danger-1000 text-xxs font-bold"
-                aria-hidden="true">@</span
+                class="absolute -bottom-1.5 -end-1.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-solid border-(--k-chrome) bg-danger-1000 text-xxs font-bold text-white"
+                aria-hidden="true"
             >
+                @
+            </span>
         </div>
     {:else}
-        <div class="mt-1 text-white text-xl flex-shrink-0" aria-hidden="true">💬</div>
+        <div class="mt-1 text-(--k-accent) flex-shrink-0" aria-hidden="true">
+            <IconMessageCircle2 class="size-5" aria-hidden="true" />
+        </div>
     {/if}
 
-    <div class="flex flex-col text-white flex-1 min-w-0 overflow-hidden">
+    <div class="flex flex-col text-(--k-fg) flex-1 min-w-0 overflow-hidden">
         {#if notification.mention}
             <div class="mb-1 flex items-center gap-2">
-                <div class="min-w-0 line-clamp-2 font-bold text-base font-['Roboto_Condensed'] tracking-normal">
+                <div class="min-w-0 line-clamp-2 font-bold text-base tracking-normal">
                     {$LL.notification.mention({ name: notification.userName })}
                 </div>
                 {#if $roomType !== "direct"}
                     <span
-                        class="ms-auto min-w-0 max-w-[45%] truncate rounded-full bg-white/10 px-2 py-0.5 text-xs text-white/85"
-                        title={$roomName}>{$roomName}</span
+                        class="ms-auto min-w-0 max-w-[45%] truncate rounded-full bg-(--k-elevated) px-2 py-0.5 text-xs text-(--k-fg-2)"
+                        title={$roomName}
                     >
+                        {$roomName}
+                    </span>
                 {/if}
             </div>
         {:else}
-            <div
-                class="font-bold mb-1 text-base text-white truncate font-['Roboto_Condensed'] tracking-normal align-middle"
-            >
+            <div class="font-bold mb-1 text-base text-(--k-fg) truncate tracking-normal align-middle">
                 {notification.userName}
                 {#if $roomType !== "direct"}
                     {$LL.chat.notification.in()}
@@ -106,7 +111,7 @@
         {/if}
         <div
             data-testid="proximity-notification-message"
-            class="font-['Roboto_Condensed'] font-normal text-base leading-[24px] tracking-normal text-white line-clamp-2"
+            class="font-normal text-base leading-6 tracking-normal text-(--k-fg-2) line-clamp-2"
         >
             {notification.message}
         </div>
@@ -126,6 +131,12 @@
     }
 
     .proximity-notification {
-        animation: slide-up 0.3s ease-out;
+        animation: slide-up var(--k-dur-normal, 200ms) var(--k-ease-out, cubic-bezier(0.32, 0.72, 0, 1));
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .proximity-notification {
+            animation: none;
+        }
     }
 </style>

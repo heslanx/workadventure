@@ -5,6 +5,8 @@ import { get } from "svelte/store";
 import { trackFormFocus } from "../../../Utils/trackFormFocus";
 import { stubWebAnimations, type WebAnimationsStub } from "../../../Utils/webAnimationsStub";
 import { closePreferences, openPreferences, preferencesStore } from "../stores/preferencesStore";
+import { avatarEditorOpen } from "../stores/gameCommands";
+import { gameSceneStore } from "../../../Stores/GameSceneStore";
 import PreferencesHost from "./PreferencesHost.svelte";
 
 vi.mock("../../../../i18n/i18n-svelte", async () => {
@@ -30,6 +32,7 @@ vi.stubGlobal(
     matchMediaWhere(() => false),
 );
 // The sections have tests of their own: here each one is an empty stand-in.
+vi.mock("../../../Components/Woka/OfficeAvatarEditor.svelte", () => ({ default: () => undefined }));
 vi.mock("./GeneralPane.svelte", () => ({ default: () => undefined }));
 vi.mock("./MediaPane.svelte", () => ({ default: () => undefined }));
 vi.mock("./SoundsPane.svelte", () => ({ default: () => undefined }));
@@ -38,6 +41,7 @@ vi.mock("./MiniPane.svelte", () => ({ default: () => undefined }));
 vi.mock("./PerformancePane.svelte", () => ({ default: () => undefined }));
 vi.mock("./ShortcutsPane.svelte", () => ({ default: () => undefined }));
 vi.mock("./ProfilePane.svelte", () => ({ default: () => undefined }));
+vi.mock("../../../Components/Menu/AboutRoomSubMenu.svelte", () => ({ default: () => undefined }));
 
 describe("the preferences dialog", () => {
     const target = document.createElement("div");
@@ -52,6 +56,8 @@ describe("the preferences dialog", () => {
 
     afterEach(async () => {
         closePreferences();
+        avatarEditorOpen.set(false);
+        gameSceneStore.set(undefined);
         const mounted = host;
         host = undefined;
         if (mounted) await unmount(mounted);
@@ -70,6 +76,17 @@ describe("the preferences dialog", () => {
         openPreferences(pane);
         flushSync();
     };
+
+    type SceneStub = NonNullable<Parameters<typeof gameSceneStore.set>[0]>;
+
+    it("closes an avatar draft when the room changes", () => {
+        gameSceneStore.set({} as SceneStub);
+        avatarEditorOpen.set(true);
+        flushSync();
+        gameSceneStore.set({} as SceneStub);
+        flushSync();
+        expect(get(avatarEditorOpen)).toBe(false);
+    });
 
     it("stays closed until something opens it", () => {
         flushSync();

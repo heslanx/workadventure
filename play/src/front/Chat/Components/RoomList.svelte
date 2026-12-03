@@ -2,11 +2,13 @@
     import { get } from "svelte/store";
 
     import { onDestroy, onMount, setContext } from "svelte";
-    import { activateOnEnterOrSpace } from "../../Utils/activateOnEnterOrSpace";
+    import type { Attachment } from "svelte/attachments";
     import { gameManager } from "../../Phaser/Game/GameManager";
     import { warningMessageStore } from "../../Stores/ErrorStore";
     import LL, { locale } from "../../../i18n/i18n-svelte";
     import Button from "../../Components/UI/Button.svelte";
+    import Collapsible from "../../Components/UI/Collapsible.svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
     import { chatSearchBarValue, joignableRoom, navChat } from "../Stores/ChatStore";
     import { selectedRoomStore } from "../Stores/SelectRoomStore";
     import { isThreadPanelEnabledStore, selectedThreadStore } from "../Stores/SelectedThreadStore";
@@ -67,7 +69,14 @@
     import { rowUnreadCount } from "./showMoreUnread";
     import { rovingFocus } from "./roomRowKeyboard";
     import { sortByLastMessage } from "./sortByLastMessage";
-    import { IconChevronUp, IconCloudLock, IconLoader, IconPlus, IconRefresh, IconX } from "@wa-icons";
+    import { IconCloudLock, IconLoader, IconPlus, IconRefresh, IconX } from "@wa-icons";
+
+    const markRovingTrigger: Attachment<HTMLElement> = (node) => {
+        const button = node.closest("button");
+        if (!button) return;
+        button.setAttribute("data-room-row-button", "");
+        button.parentElement?.setAttribute("data-roving-row", "");
+    };
 
     interface Props {
         sideBarWidth?: number;
@@ -136,13 +145,13 @@
         isThreadPanelEnabledStore.set(false);
     });
 
+    // A failure reaches the caller, which tells the member: logging it here would leave the button doing nothing.
     async function initChatConnectionEncryption() {
         try {
             await chat.initEndToEndEncryption();
-        } catch (error) {
-            console.error("Failed to initChatConnectionEncryption", error);
+        } finally {
+            analyticsClient.trackAdminEvent("chat.matrix_encryption_configuration.started");
         }
-        analyticsClient.trackAdminEvent("chat.matrix_encryption_configuration.started");
     }
 
     const isEncryptionRequiredAndNotSet = chat.isEncryptionRequiredAndNotSet;
@@ -183,10 +192,6 @@
     function clearRoomSearch() {
         joignableRoom.set([]);
         chatSearchBarValue.set("");
-    }
-
-    function toggleDisplayRoomInvitations() {
-        displayRoomInvitations = !displayRoomInvitations;
     }
 
     function isThreadConversation(conversation: ChatConversation | undefined): conversation is ChatThread {
@@ -349,14 +354,14 @@
 </script>
 
 <div
-    class="relative overflow-auto h-full grid grid-rows-[1fr_auto] {roomListGridClass}"
+    class="relative overflow-auto k-scroll-y overscroll-contain h-full grid grid-rows-[1fr_auto] {roomListGridClass}"
     style={showRoomSidePanelInThirdColumn
         ? `grid-template-columns: ${$roomListWidthStore}px minmax(0, 1fr) 360px`
         : undefined}
 >
     {#if ($selectedRoomStore === undefined && $folderPanelStore === undefined) || displayTwoColumnLayout}
         <div
-            class="w-full flex flex-col border border-solid border-y-0 border-l-0 border-white/10 relative overflow-y-auto overflow-x-none"
+            class="w-full flex flex-col border border-solid border-y-0 border-l-0 border-(--k-border-subtle) relative overflow-y-auto k-scroll-y overscroll-contain overflow-x-none"
             use:rovingFocus={{ items: "[data-room-row-button]" }}
             style={displayTwoColumnLayout ? `width:${$roomListWidthStore}px ;flex : 0 0 auto` : ``}
         >
@@ -374,14 +379,14 @@
                 {/if}
                 {#if recoveredOutage}
                     <div
-                        class="mx-2 mb-2 flex items-start gap-2 rounded border border-solid border-white/20 bg-white/10 px-3 py-2 text-xs text-white"
+                        class="mx-2 mb-2 flex items-start gap-2 rounded border border-solid border-(--k-border) bg-(--k-elevated) px-3 py-2 text-xs text-(--k-fg)"
                         role="status"
                         data-testid="chatConnectionRecovered"
                     >
                         <p class="m-0 grow">{$LL.chat.connectionRecovered(recoveredOutage)}</p>
                         <button
                             type="button"
-                            class="hit-area m-0 -my-1.5 -me-2 p-1.5 shrink-0 rounded bg-transparent text-white/75 hover:text-white hover:bg-white/10 cursor-pointer"
+                            class="hit-area-lg k-focus-ring m-0 -my-1.5 -me-2 p-1.5 shrink-0 rounded bg-transparent text-(--k-fg-muted) hover:text-(--k-fg) hover:bg-(--k-hover) cursor-pointer transition-colors"
                             aria-label={$LL.chat.connectionRecoveredDismiss()}
                             onclick={() => chatConnectionFailureStore.dismiss()}
                         >
@@ -408,7 +413,7 @@
 
                 {#if $proximityRooms.length > 0}
                     <div
-                        class="px-2 py-3 border border-solid border-x-0 border-t border-y-0 border-b-0 border-white/10"
+                        class="px-2 py-3 border border-solid border-x-0 border-t border-y-0 border-b-0 border-(--k-border-subtle)"
                     >
                         <div class="flex flex-col">
                             <ShowMore
@@ -432,7 +437,7 @@
                 {/if}
                 {#if isReconnecting}
                     <div
-                        class="mx-2 mb-2 flex items-center gap-2 rounded border border-solid border-warning-900/50 bg-warning-900/20 px-3 py-2 text-xs text-white"
+                        class="mx-2 mb-2 flex items-center gap-2 rounded border border-solid border-warning-900/50 bg-warning-900/20 px-3 py-2 text-xs text-(--k-fg)"
                         role="status"
                         data-testid="chatReconnecting"
                     >
@@ -442,13 +447,15 @@
                 {/if}
                 {#if $chatConnectionStatus === "ONLINE" || isReconnecting}
                     {#if hasNoSearchResult}
-                        <p class="px-3 py-2 m-0 text-sm text-center text-white/60" data-testid="chatSearchNoResult">
-                            {$LL.chat.searchNoResult({ search: $chatSearchBarValue.trim() })}
-                        </p>
+                        <EmptyState
+                            size="sm"
+                            dataTestId="chatSearchNoResult"
+                            description={$LL.chat.searchNoResult({ search: $chatSearchBarValue.trim() })}
+                        />
                     {/if}
                     {#if $joignableRoom.length > 0 && $chatSearchBarValue.trim() !== ""}
                         <p
-                            class="px-3 py-1 m-0 text-xs font-bold uppercase text-white/60"
+                            class="px-3 py-1 m-0 text-xs font-bold uppercase text-(--k-fg-muted)"
                             data-testid="chatJoinableRoomsTitle"
                         >
                             {$LL.chat.joinableRooms()} · {$joignableRoom.length}
@@ -464,144 +471,114 @@
                         </div>
                     {/if}
                     {#if filteredRoomInvitations.length > 0}
-                        <button
-                            class="group relative m-0 px-3 rounded-none text-white/75 hover:text-white h-11 hover:bg-contrast-200/10 w-full flex space-x-2 items-center border border-solid border-x-0 border-t border-b-0 border-white/10"
-                            data-room-row-button
-                            aria-expanded={displayRoomInvitations}
-                            onclick={toggleDisplayRoomInvitations}
+                        <Collapsible
+                            bind:open={displayRoomInvitations}
+                            class="border-0 border-t border-solid border-(--k-border-subtle)"
+                            triggerClass="px-3 rounded-none"
+                            bodyClass="flex flex-col overflow-auto k-scroll-y overscroll-contain px-2 pb-2"
                         >
-                            <div class="text-white text-sm font-bold tracking-widest uppercase grow text-start">
-                                {$LL.chat.invitations()} · {filteredRoomInvitations.length}
-                            </div>
-                            <div
-                                class="transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white"
-                            >
-                                <IconChevronUp
-                                    aria-hidden="true"
-                                    class={`transform transition ${!displayRoomInvitations ? "" : "rotate-180"}`}
-                                />
-                            </div>
-                        </button>
-                        {#if displayRoomInvitations}
-                            <div class="flex flex-col overflow-auto px-2 pb-2">
-                                <ShowMore items={filteredRoomInvitations} maxNumber={8} idKey="id">
-                                    {#snippet children({ item: room })}
-                                        <RoomInvitation {room} />
-                                    {/snippet}
-                                </ShowMore>
-                            </div>
-                        {/if}
-                    {/if}
-
-                    <div
-                        class="group relative px-3 m-0 rounded-none text-white/75 hover:text-white h-11 hover:bg-contrast-200/10 w-full flex items-center gap-1 border border-solid border-x-0 border-t border-b-0 border-white/10"
-                    >
-                        <button
-                            type="button"
-                            class="flex items-center min-w-0 flex-1 text-start m-0 p-0 h-full bg-transparent border-0 cursor-pointer text-inherit rounded-none appearance-none"
-                            data-room-row-button
-                            aria-expanded={displayDirectRooms}
-                            onclick={toggleDisplayDirectRooms}
-                        >
-                            <div class="text-white text-sm font-bold tracking-widest uppercase truncate">
-                                {$LL.chat.people()}
-                            </div>
-                        </button>
-                        {#if !displayDirectRooms && $directRoomsUnreadSummary.count > 0}
-                            <!-- The count is a door: it opens the section that holds the unread conversations. -->
-                            <button
-                                type="button"
-                                class="hit-area m-0 p-1 flex items-center bg-transparent border-0 rounded cursor-pointer hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
-                                aria-label={$LL.chat.a11y.showUnreadConversations()}
-                                title={$LL.chat.a11y.showUnreadConversations()}
-                                onclick={toggleDisplayDirectRooms}
-                            >
-                                <UnreadCount
-                                    count={$directRoomsUnreadSummary.count}
-                                    variant={$directRoomsUnreadSummary.muted ? "muted" : "default"}
-                                    size="sm"
-                                />
-                            </button>
-                        {/if}
-                        {#if showDirectMessageUserListButton}
-                            <button
-                                type="button"
-                                data-testid="directMessageOpenUserList"
-                                class="hit-area transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white shrink-0 m-0"
-                                aria-label={$LL.chat.users()}
-                                title={$LL.chat.users()}
-                                onclick={(event) => {
-                                    event.stopPropagation();
-                                    navChat.switchToUserList();
-                                }}
-                            >
-                                <IconPlus aria-hidden="true" />
-                            </button>
-                        {/if}
-                        <button
-                            type="button"
-                            class="hit-area transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white shrink-0 m-0"
-                            aria-label={$LL.chat.people()}
-                            aria-expanded={displayDirectRooms}
-                            onclick={(event) => {
-                                event.stopPropagation();
-                                toggleDisplayDirectRooms();
-                            }}
-                        >
-                            <IconChevronUp
-                                aria-hidden="true"
-                                class={`transform transition ${!displayDirectRooms ? "" : "rotate-180"}`}
-                            />
-                        </button>
-                    </div>
-
-                    {#if displayDirectRooms}
-                        <div class="flex flex-col px-2 pb-2">
-                            <ShowMore
-                                items={filteredDirectRoom}
-                                maxNumber={8}
-                                idKey="id"
-                                showNothingToDisplayMessage={!isSearching}
-                                emptyMessage={$LL.chat.directMessagesEmpty()}
-                                getUnreadCount={(room) =>
-                                    rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
-                            >
+                            {#snippet trigger()}
+                                <span
+                                    {@attach markRovingTrigger}
+                                    class="text-(--k-fg) text-sm font-bold tracking-widest uppercase truncate text-start"
+                                >
+                                    {$LL.chat.invitations()} · {filteredRoomInvitations.length}
+                                </span>
+                            {/snippet}
+                            <ShowMore items={filteredRoomInvitations} maxNumber={8} idKey="id">
                                 {#snippet children({ item: room })}
-                                    <Room {room} />
+                                    <RoomInvitation {room} />
                                 {/snippet}
                             </ShowMore>
-                        </div>
+                        </Collapsible>
                     {/if}
 
-                    <div class="flex items-center space-x-2 grow m-0 p-0">
-                        <!-- TODO : use div instead of button to avoid focus issues try to find a better solution -->
-                        <!-- svelte-ignore a11y_click_events_have_key_events -->
-                        <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div
-                            class="group relative px-3 m-0 mb-2 rounded-none text-white/75 hover:text-white h-11 hover:bg-contrast-200/10 w-full flex gap-1 cursor-pointer items-center border border-solid border-x-0 border-t border-b-0 border-white/10"
-                            onclick={toggleDisplayRooms}
-                            role="button"
-                            tabindex="0"
-                            onkeydown={(event) => activateOnEnterOrSpace(event, toggleDisplayRooms)}
-                            data-testid="roomAccordeon"
+                    <Collapsible
+                        bind:open={displayDirectRooms}
+                        class="border-0 border-t border-solid border-(--k-border-subtle)"
+                        triggerClass="px-3 rounded-none"
+                        bodyClass="flex flex-col px-2 pb-2"
+                    >
+                        {#snippet trigger()}
+                            <span
+                                {@attach markRovingTrigger}
+                                class="text-(--k-fg) text-sm font-bold tracking-widest uppercase truncate text-start"
+                            >
+                                {$LL.chat.people()}
+                            </span>
+                        {/snippet}
+                        {#snippet headerExtra()}
+                            {#if !displayDirectRooms && $directRoomsUnreadSummary.count > 0}
+                                <!-- The count is a door: it opens the section that holds the unread conversations. -->
+                                <button
+                                    type="button"
+                                    class="hit-area-lg k-focus-ring m-0 p-1 flex items-center bg-transparent border-0 rounded cursor-pointer hover:bg-(--k-hover)"
+                                    aria-label={$LL.chat.a11y.showUnreadConversations()}
+                                    title={$LL.chat.a11y.showUnreadConversations()}
+                                    onclick={toggleDisplayDirectRooms}
+                                >
+                                    <UnreadCount
+                                        count={$directRoomsUnreadSummary.count}
+                                        variant={$directRoomsUnreadSummary.muted ? "muted" : "default"}
+                                        size="sm"
+                                    />
+                                </button>
+                            {/if}
+                            {#if showDirectMessageUserListButton}
+                                <button
+                                    type="button"
+                                    data-testid="directMessageOpenUserList"
+                                    class="hit-area-lg k-focus-ring me-1 p-1 rounded aspect-square flex items-center justify-center text-(--k-fg) hover:bg-(--k-hover) shrink-0 m-0 transition-colors"
+                                    aria-label={$LL.chat.users()}
+                                    title={$LL.chat.users()}
+                                    onclick={(event) => {
+                                        event.stopPropagation();
+                                        navChat.switchToUserList();
+                                    }}
+                                >
+                                    <IconPlus aria-hidden="true" />
+                                </button>
+                            {/if}
+                        {/snippet}
+                        <ShowMore
+                            items={filteredDirectRoom}
+                            maxNumber={8}
+                            idKey="id"
+                            showNothingToDisplayMessage={!isSearching}
+                            emptyMessage={$LL.chat.directMessagesEmpty()}
+                            getUnreadCount={(room) =>
+                                rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
                         >
-                            <div class="flex items-center space-x-2 grow m-0 p-0">
-                                <div class="text-white text-sm font-bold tracking-widest uppercase grow text-start">
-                                    {$LL.chat.rooms()}
-                                </div>
-                            </div>
+                            {#snippet children({ item: room })}
+                                <Room {room} />
+                            {/snippet}
+                        </ShowMore>
+                    </Collapsible>
+
+                    <Collapsible
+                        bind:open={displayRooms}
+                        class="border-0 border-t border-solid border-(--k-border-subtle)"
+                        triggerClass="px-3 rounded-none"
+                        bodyClass="px-2 pb-2"
+                    >
+                        {#snippet trigger()}
+                            <span
+                                {@attach markRovingTrigger}
+                                data-testid="roomAccordeon"
+                                class="text-(--k-fg) text-sm font-bold tracking-widest uppercase truncate text-start"
+                            >
+                                {$LL.chat.rooms()}
+                            </span>
+                        {/snippet}
+                        {#snippet headerExtra()}
                             {#if !displayRooms && $roomsUnreadSummary.count > 0}
                                 <!-- The count is a door: it opens the section that holds the unread conversations. -->
                                 <button
                                     type="button"
-                                    class="hit-area m-0 p-1 flex items-center bg-transparent border-0 rounded cursor-pointer hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                                    class="hit-area-lg k-focus-ring m-0 p-1 flex items-center bg-transparent border-0 rounded cursor-pointer hover:bg-(--k-hover)"
                                     aria-label={$LL.chat.a11y.showUnreadConversations()}
                                     title={$LL.chat.a11y.showUnreadConversations()}
-                                    onclick={(event) => {
-                                        // The header row toggles on click too: toggling twice would leave it closed.
-                                        event.stopPropagation();
-                                        toggleDisplayRooms();
-                                    }}
+                                    onclick={toggleDisplayRooms}
                                 >
                                     <UnreadCount
                                         count={$roomsUnreadSummary.count}
@@ -610,37 +587,24 @@
                                     />
                                 </button>
                             {/if}
-                            <CreateRoomOrFolderOption parentID={undefined} parentName="" folder={undefined} />
-                            <button
-                                type="button"
-                                aria-expanded={displayRooms}
-                                aria-label={$LL.chat.rooms()}
-                                class="hit-area transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white cursor-pointer"
-                            >
-                                <IconChevronUp
-                                    aria-hidden="true"
-                                    class={`transform transition ${!displayRooms ? "" : "rotate-180"}`}
-                                />
-                            </button>
-                        </div>
-                    </div>
-                    {#if displayRooms}
-                        <div class="px-2 pb-2">
-                            <ShowMore
-                                items={filteredRooms}
-                                maxNumber={8}
-                                idKey="id"
-                                showNothingToDisplayMessage={!isSearching}
-                                emptyMessage={$LL.chat.roomsEmpty()}
-                                getUnreadCount={(room) =>
-                                    rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
-                            >
-                                {#snippet children({ item: room })}
-                                    <Room {room} />
-                                {/snippet}
-                            </ShowMore>
-                        </div>
-                    {/if}
+                            <div class="me-1">
+                                <CreateRoomOrFolderOption parentID={undefined} parentName="" folder={undefined} />
+                            </div>
+                        {/snippet}
+                        <ShowMore
+                            items={filteredRooms}
+                            maxNumber={8}
+                            idKey="id"
+                            showNothingToDisplayMessage={!isSearching}
+                            emptyMessage={$LL.chat.roomsEmpty()}
+                            getUnreadCount={(room) =>
+                                rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
+                        >
+                            {#snippet children({ item: room })}
+                                <Room {room} />
+                            {/snippet}
+                        </ShowMore>
+                    </Collapsible>
                     <!--roomBySpace-->
                     {#each Array.from($roomFolders.values()) as rootRoomFolder (rootRoomFolder.id)}
                         <RoomFolder folder={rootRoomFolder} rootFolder={true} />
@@ -650,7 +614,7 @@
         </div>
     {/if}
     {#if $selectedRoomStore !== undefined}
-        <div class="relative overflow-y-auto min-w-0">
+        <div class="relative overflow-y-auto k-scroll-y overscroll-contain min-w-0">
             {#key $selectedRoomStore.id}
                 <RoomTimeline
                     room={$selectedRoomStore}
@@ -660,14 +624,14 @@
             {/key}
             {#if showRoomSidePanelAsOverlay && selectedRoomWithSidePanel}
                 <div
-                    class="absolute inset-y-0 end-0 z-10 w-[360px] max-w-full overflow-y-auto border border-solid border-y-0 border-e-0 border-white/10 bg-contrast/95 backdrop-blur-md shadow-lg"
+                    class="absolute inset-y-0 end-0 z-10 w-[360px] max-w-full overflow-y-auto k-scroll-y overscroll-contain border border-solid border-y-0 border-e-0 border-(--k-border-subtle) bg-(--k-chrome) shadow-lg"
                 >
                     <RoomSidePanel room={selectedRoomWithSidePanel} showCloseButton closeOnTimelineFocus />
                 </div>
             {/if}
         </div>
     {:else if $folderPanelStore !== undefined}
-        <div class="relative overflow-y-auto min-w-0">
+        <div class="relative overflow-y-auto k-scroll-y overscroll-contain min-w-0">
             {#key $folderPanelStore.id}
                 <FolderMembersPanel folder={$folderPanelStore} />
             {/key}
@@ -694,15 +658,17 @@
             ondblclick={() => roomListWidthStore.set(ROOM_LIST_DEFAULT_WIDTH)}
             onkeydown={resizeRoomListWithKeyboard}
         >
-            <!-- hit-area: a 28px pointer target around the 4px bar, only in its own height so the header stays clear. -->
+            <!-- hit-area-lg: a 44px pointer target around the 4px bar, only in its own height so the header stays clear. -->
             <span
-                class="hit-area w-1 h-32 rounded bg-white/20 transition-colors group-hover:bg-white group-focus-visible:bg-white"
+                class="hit-area-lg w-1 h-32 rounded bg-white/20 transition-colors group-hover:bg-white group-focus-visible:bg-(--k-accent)"
             ></span>
         </div>
     {/if}
 
     {#if showRoomSidePanelInThirdColumn && selectedRoomWithSidePanel}
-        <div class="overflow-y-auto min-w-0 border border-solid border-y-0 border-r-0 border-white/10">
+        <div
+            class="overflow-y-auto k-scroll-y overscroll-contain min-w-0 border border-solid border-y-0 border-r-0 border-(--k-border-subtle)"
+        >
             <RoomSidePanel room={selectedRoomWithSidePanel} />
         </div>
     {/if}

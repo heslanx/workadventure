@@ -11,7 +11,7 @@
     let { toastUuid, recorderName = null }: Props = $props();
 </script>
 
-<ToastContainer extraClasses="recording-modal" duration={5000} theme="error" {toastUuid}>
+<ToastContainer extraClasses="recording-modal" duration={5000} theme="error" showIcon={false} {toastUuid}>
     <div class="recording-content" data-testid="recording-started-modal">
         <!-- Main content -->
         <div class="flex flex-row items-center justify-start gap-4 px-2 py-3">

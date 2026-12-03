@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { Snippet } from "svelte";
+    import PrefNote from "./PrefNote.svelte";
 
     interface Option {
         value: string;
@@ -32,11 +33,13 @@
 </script>
 
 <div class="k-pref-item">
-    <span class="k-pref-text">
+    <!-- A press on the title or the note puts the focus on the list. -->
+    <label class="k-pref-text" for="{id}-control">
         <b id="{id}-title">{title}</b>
-        {#if note}<small id="{id}-hint">{note}</small>{/if}
-    </span>
+        <PrefNote id="{id}-hint" text={note} />
+    </label>
     <select
+        id="{id}-control"
         class="k-pref-select"
         aria-labelledby="{id}-title"
         aria-describedby={note ? `${id}-hint` : undefined}

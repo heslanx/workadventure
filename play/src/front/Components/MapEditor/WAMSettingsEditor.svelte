@@ -1,7 +1,8 @@
 <script lang="ts">
     import type { Component } from "svelte";
     import { onDestroy, onMount } from "svelte";
-    import { fly } from "../../Utils/reducedMotion";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import { LL } from "../../../i18n/i18n-svelte";
     import { gameManager } from "../../Phaser/Game/GameManager";
     import { EditorToolName } from "../../Phaser/Game/MapEditor/MapEditorModeManager";
@@ -12,14 +13,39 @@
     import { userIsAdminStore, userIsEditorStore } from "../../Stores/GameStore";
     import ButtonClose from "../Input/ButtonClose.svelte";
     import Button from "../UI/Button.svelte";
-    import { activateOnEnterOrSpace } from "../../Utils/activateOnEnterOrSpace";
     import Megaphone from "./ConfigureMyRoom/Megaphone.svelte";
     import RecordingSettings from "./ConfigureMyRoom/RecordingSettings.svelte";
     import RoomSettings from "./ConfigureMyRoom/RoomSettings.svelte";
 
     import { IconChevronRight } from "@wa-icons";
 
+    const uid = $props.id();
+    const titleId = `wam-settings-title-${uid}`;
+    const panelId = `wam-settings-panel-${uid}`;
+
     let isVisible: boolean = $state(false);
+    let tabElements: Partial<Record<WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM, HTMLButtonElement>> = $state({});
+
+    let availableMenuItems = $derived.by(() => {
+        const items: { id: WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM; label: string }[] = [];
+        if ($userIsAdminStore) {
+            items.push({
+                id: WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings,
+                label: $LL.mapEditor.settings.room.title(),
+            });
+        }
+        items.push({
+            id: WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Megaphone,
+            label: $LL.mapEditor.settings.megaphone.title(),
+        });
+        if ($userIsEditorStore || $userIsAdminStore) {
+            items.push({
+                id: WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Recording,
+                label: $LL.mapEditor.settings.recording.title(),
+            });
+        }
+        return items;
+    });
 
     onMount(() => {
         isVisible = true;
@@ -57,85 +83,114 @@
         mapEditorWamSettingsEditorToolCurrentMenuItemStore.set(menuItem);
     }
 
+    function handleTabKeydown(event: KeyboardEvent, index: number) {
+        if (availableMenuItems.length === 0) return;
+        let nextIndex: number | undefined;
+        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+            nextIndex = (index + 1) % availableMenuItems.length;
+        } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+            nextIndex = (index - 1 + availableMenuItems.length) % availableMenuItems.length;
+        } else if (event.key === "Home") {
+            nextIndex = 0;
+        } else if (event.key === "End") {
+            nextIndex = availableMenuItems.length - 1;
+        }
+        if (nextIndex === undefined) return;
+        event.preventDefault();
+        const target = availableMenuItems[nextIndex];
+        if (!target) return;
+        selectMenuItem(target.id);
+        tabElements[target.id]?.focus();
+    }
+
     function close() {
         mapEditorWamSettingsEditorToolCurrentMenuItemStore.set(undefined);
         gameManager.getCurrentGameScene().getMapEditorModeManager()?.equipTool(EditorToolName.EntityEditor);
     }
+
+    function onKeyDown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        }
+    }
 </script>
 
-<div>
+<div
+    class="k-scrim z-[700] pointer-events-auto"
+    role="presentation"
+    onpointerdown={(event) => {
+        if (event.target === event.currentTarget) {
+            close();
+        }
+    }}
+>
+    <div class="k-scrim-dim" aria-hidden="true" transition:surface={{ x: 0, y: 0, scale: 1 }}></div>
     <div
-        class="configure-my-room bg-contrast/95 overflow-hidden backdrop-blur-md flex flex-col justify-between absolute rounded-lg w-4/6 min-h-96 top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-fit z-[700]"
-        in:fly={{ x: 100, duration: 250, delay: 200 }}
-        out:fly={{ x: 100, duration: 200 }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabindex="-1"
+        use:focusTrap
+        onkeydown={onKeyDown}
+        class="configure-my-room k-chrome k-dialog max-w-4xl min-h-96 justify-between relative text-(--k-fg)"
+        transition:surface
     >
-        <div class="absolute top-2 right-2 z-50 close-window {isVisible ? 'visible' : ''} ">
+        <div class="absolute top-2 right-2 z-50 close-window {isVisible ? 'visible' : ''}">
             <ButtonClose onclick={close} size="md" />
         </div>
-        <div class="flex flex-wrap w-full grow max-h-[70vh] overflow-auto">
-            <div class="menu mx-auto flex flex-col relative">
+        <div
+            class="flex flex-col md:flex-row w-full grow min-h-0 max-h-[75dvh] k-scroll-y overscroll-contain scroll-pt-4"
+        >
+            <div
+                class="menu mx-auto flex flex-col relative w-full md:w-60 shrink-0 p-4 border-b md:border-b-0 md:border-e border-solid border-(--k-border-subtle)"
+            >
                 <div class="sticky top-0 left-0 w-full">
-                    <h3>{$LL.mapEditor.sideBar.configureMyRoom()}</h3>
-                    <ul role="tablist" aria-orientation="vertical">
-                        <!-- check if the user has right to update room settings -->
-                        {#if $userIsAdminStore}
-                            <li
+                    <h3 id={titleId} class="m-0 mb-3 text-lg font-bold text-(--k-fg)">
+                        {$LL.mapEditor.sideBar.configureMyRoom()}
+                    </h3>
+                    <div
+                        role="tablist"
+                        aria-orientation="vertical"
+                        aria-labelledby={titleId}
+                        class="flex flex-col gap-1"
+                    >
+                        {#each availableMenuItems as item, index (item.id)}
+                            {@const selected = $mapEditorWamSettingsEditorToolCurrentMenuItemStore === item.id}
+                            <button
+                                bind:this={tabElements[item.id]}
+                                id="{uid}-tab-{item.id}"
+                                type="button"
                                 role="tab"
-                                tabindex="0"
-                                aria-selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                    WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings}
-                                class="cursor-pointer"
-                                class:selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                    WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings}
-                                onclick={() => selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings)}
-                                onkeydown={(event) =>
-                                    activateOnEnterOrSpace(event, () =>
-                                        selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings),
-                                    )}
+                                tabindex={selected ? 0 : -1}
+                                aria-selected={selected}
+                                aria-controls={panelId}
+                                class="k-menu-row k-focus-ring hit-area-lg min-h-11 w-full justify-between {selected
+                                    ? 'bg-(--k-elevated) text-(--k-accent)'
+                                    : ''}"
+                                class:selected
+                                onclick={() => selectMenuItem(item.id)}
+                                onkeydown={(event) => handleTabKeydown(event, index)}
                             >
-                                <span>{$LL.mapEditor.settings.room.title()}</span>
-                                <IconChevronRight class="-mr-2" aria-hidden="true" />
-                            </li>
-                        {/if}
-                        <li
-                            role="tab"
-                            tabindex="0"
-                            aria-selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Megaphone}
-                            class="cursor-pointer"
-                            class:selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Megaphone}
-                            onclick={() => selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Megaphone)}
-                            onkeydown={(event) =>
-                                activateOnEnterOrSpace(event, () =>
-                                    selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Megaphone),
-                                )}
-                        >
-                            <span>{$LL.mapEditor.settings.megaphone.title()}</span>
-                        </li>
-                        {#if $userIsEditorStore || $userIsAdminStore}
-                            <li
-                                role="tab"
-                                tabindex="0"
-                                aria-selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                    WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Recording}
-                                class="cursor-pointer"
-                                class:selected={$mapEditorWamSettingsEditorToolCurrentMenuItemStore ===
-                                    WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Recording}
-                                onclick={() => selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Recording)}
-                                onkeydown={(event) =>
-                                    activateOnEnterOrSpace(event, () =>
-                                        selectMenuItem(WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.Recording),
-                                    )}
-                            >
-                                <span>{$LL.mapEditor.settings.recording.title()}</span>
-                            </li>
-                        {/if}
-                    </ul>
+                                <span>{item.label}</span>
+                                {#if item.id === WAM_SETTINGS_EDITOR_TOOL_MENU_ITEM.RoomSettings}
+                                    <IconChevronRight class="size-4 shrink-0" aria-hidden="true" />
+                                {/if}
+                            </button>
+                        {/each}
+                    </div>
                 </div>
             </div>
 
-            <div class="content space-y-6 space overflow-y-scroll" role="tabpanel">
+            <div
+                id={panelId}
+                role="tabpanel"
+                aria-labelledby={$mapEditorWamSettingsEditorToolCurrentMenuItemStore
+                    ? `${uid}-tab-${$mapEditorWamSettingsEditorToolCurrentMenuItemStore}`
+                    : undefined}
+                class="content flex-1 min-w-0 p-4 space-y-6 k-scroll-y overscroll-contain scroll-pt-4"
+            >
                 {#if $mapEditorWamSettingsEditorToolCurrentMenuItemStore !== undefined}
                     {@const SvelteComponent = getCurrentComponent()}
                     <SvelteComponent />
@@ -143,10 +198,14 @@
             </div>
         </div>
 
-        <div class="w-full h-fit flex items-center justify-center p-2 space-x-2 bg-contrast/50 pointer-events-auto">
-            <div class="flex flex-row justify-content-center w-full gap-2">
+        <div
+            class="w-full h-fit flex items-center justify-center p-3 gap-2 bg-(--k-card) border-t border-solid border-(--k-border-subtle) pointer-events-auto"
+        >
+            <div class="flex flex-row justify-center w-full gap-2">
                 <Button
-                    class="btn-outline hover:bg-white/10 w-full close-window"
+                    variant="light"
+                    appearance="border"
+                    class="w-full min-h-11 close-window"
                     onclick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();

@@ -8,7 +8,7 @@
         EntityDataPropertiesKeys,
         EntityDataProperty,
     } from "@workadventure/map-editor";
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import { mapEditorModeStore, mapExplorationObjectSelectedStore } from "../../Stores/MapEditorStore";
     import { Entity } from "../../Phaser/ECS/Entity";
     import { AreaPreview } from "../../Phaser/Components/MapEditor/AreaPreview";
@@ -193,8 +193,9 @@
 
 <div class="absolute bottom-0 w-full h-fit flex flex-row justify-center">
     <div
-        class="object-menu min-h-fit rounded-lg overflow-visible max-w-full w-full md:min-w-[360px] md:w-fit mx-1"
-        transition:fly={{ y: 1000, duration: 500 }}
+        class="object-menu k-chrome min-h-fit rounded-lg overflow-visible max-w-full w-full md:min-w-[360px] md:w-fit mx-1"
+        style="--k-enter-y: 16px;"
+        transition:surface
     >
         {#if $mapExplorationObjectSelectedStore instanceof Entity}
             <div class="p-8 flex flex-col justify-center items-center">
@@ -217,8 +218,8 @@
             </div>
             <div class="buttons-wrapper flex items-center justify-center p-2 space-x-2 bg-contrast pointer-events-auto">
                 <div class="flex flex-row justify-center w-full gap-2">
-                    <Button class="btn-outline w-full hover:bg-contrast-600/50" onclick={close}
-                        >{$LL.mapEditor.explorer.details.close()}
+                    <Button class="btn-outline w-full hover:bg-contrast-600/50" onclick={close}>
+                        {$LL.mapEditor.explorer.details.close()}
                     </Button>
                     <Button variant="secondary" class="w-full whitespace-nowrap" onclick={goTo}>
                         {actionButtonText}
@@ -260,8 +261,6 @@
         word-break: break-all;
         pointer-events: auto;
         color: whitesmoke;
-        background-color: #1b2a41d9;
-        backdrop-filter: blur(40px);
         bottom: 0;
         right: 0;
         left: 0;

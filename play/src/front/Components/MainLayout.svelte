@@ -491,9 +491,12 @@
                 height: 100%;
                 overflow: hidden;
                 border-radius: 0.5rem;
-                transition-property: all;
-                transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-                transition-duration: 300ms;
+                transition-property: opacity, transform, filter;
+                transition-timing-function: var(--k-ease-out, cubic-bezier(0.32, 0.72, 0, 1));
+                transition-duration: var(--k-dur-moderate, 300ms);
+                @media (prefers-reduced-motion: reduce) {
+                    transition: none;
+                }
             }
             &:first-child {
                 position: relative;

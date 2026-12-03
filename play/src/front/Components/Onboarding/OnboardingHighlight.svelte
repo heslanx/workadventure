@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount, tick } from "svelte";
-    import * as Phaser from "phaser";
+    import type * as Phaser from "phaser";
     import { PositionMessage_Direction } from "@workadventure/messages";
     import { CancelablePromise } from "cancelable-promise";
     import { gameManager } from "../../Phaser/Game/GameManager";
@@ -15,6 +15,7 @@
     import { hasMovedEventName } from "../../Phaser/Player/Player";
     import type { GameScene } from "../../Phaser/Game/GameScene";
     import { isReducedMotion } from "../../Utils/reducedMotion";
+    import { isTourStep, tourAnchorSelector } from "./tourSteps";
 
     let highlightElement: HTMLElement | null = $state(null);
     let previousElement: HTMLElement | null = null;
@@ -25,6 +26,12 @@
     // Read once when the highlight is created: the pulse is redrawn every frame.
     let pulseDisabled = false;
     let phaserUpdateCallback: (() => void) | null = null;
+    let postUpdateEventName = "postupdate";
+    let destroyed = false;
+    let highlightRafId: number | null = null;
+    let highlightResizeObserver: ResizeObserver | null = null;
+    let observedTarget: HTMLElement | null = null;
+    let anchorWaitObserver: MutationObserver | null = null;
 
     // Shared bubble instance across components (module-level variable)
     let sharedBubble: ConversationBubble | null = $state(null);
@@ -48,21 +55,78 @@
         }
     }
 
+    function scheduleHighlightUpdate() {
+        if (destroyed || highlightRafId !== null) return;
+        highlightRafId = requestAnimationFrame(() => {
+            highlightRafId = null;
+            if (destroyed) return;
+            updateHighlight().catch((error) => {
+                console.error("Error updating highlight", error);
+            });
+        });
+    }
+
+    function stopWaitingForAnchor() {
+        if (anchorWaitObserver) {
+            anchorWaitObserver.disconnect();
+            anchorWaitObserver = null;
+        }
+    }
+
+    function waitForAnchorIfMissing() {
+        if (destroyed || anchorWaitObserver || typeof MutationObserver === "undefined" || !document.body) return;
+        anchorWaitObserver = new MutationObserver(() => {
+            scheduleHighlightUpdate();
+        });
+        anchorWaitObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["data-testid", "data-tour", "hidden", "style", "class"],
+        });
+    }
+
     onMount(() => {
         updateHighlight().catch((error) => {
             console.error("Error updating highlight", error);
         });
-        const interval = setInterval(() => {
-            updateHighlight().catch((error) => {
-                console.error("Error updating highlight", error);
+
+        if (typeof ResizeObserver !== "undefined") {
+            highlightResizeObserver = new ResizeObserver(() => {
+                scheduleHighlightUpdate();
             });
-        }, 100);
+            if (document.body) {
+                highlightResizeObserver.observe(document.body);
+            }
+        }
+        window.addEventListener("resize", scheduleHighlightUpdate);
+        window.addEventListener("scroll", scheduleHighlightUpdate, true);
 
         currentGameScene = gameManager.getCurrentGameScene();
         currentGameScene?.CurrentPlayer?.on(hasMovedEventName, handlePlayerMove);
 
         return () => {
-            clearInterval(interval);
+            destroyed = true;
+            if (highlightRafId !== null) {
+                cancelAnimationFrame(highlightRafId);
+                highlightRafId = null;
+            }
+            if (highlightResizeObserver) {
+                highlightResizeObserver.disconnect();
+                highlightResizeObserver = null;
+            }
+            observedTarget = null;
+            stopWaitingForAnchor();
+            window.removeEventListener("resize", scheduleHighlightUpdate);
+            window.removeEventListener("scroll", scheduleHighlightUpdate, true);
+            if (playingEmojiTimeout) {
+                clearTimeout(playingEmojiTimeout);
+                playingEmojiTimeout = null;
+            }
+            if (timeOutToMoveSimulatedPlayer) {
+                clearTimeout(timeOutToMoveSimulatedPlayer);
+                timeOutToMoveSimulatedPlayer = null;
+            }
             destroyPhaserHighlight();
             destroyConversationBubble();
             destroySimulatedRemotePlayer();
@@ -77,7 +141,9 @@
         // Handle player highlight for movement step
         if (step === "movement") {
             if (!highlightGraphics) {
-                createPhaserHighlight();
+                createPhaserHighlight().catch((error) => {
+                    console.error("Error creating Phaser highlight", error);
+                });
             }
         } else {
             destroyPhaserHighlight();
@@ -147,17 +213,21 @@
         }
     });
 
-    function createPhaserHighlight() {
+    async function createPhaserHighlight() {
         const scene = gameManager.getCurrentGameScene();
-        if (!scene) return;
+        if (!scene || highlightGraphics || destroyed) return;
 
+        const phaserModule = await import("phaser");
+        if (destroyed || $onboardingStore !== "movement" || highlightGraphics) return;
+
+        postUpdateEventName = phaserModule.Scenes.Events.POST_UPDATE;
         pulseDisabled = isReducedMotion();
         highlightGraphics = scene.add.graphics();
         highlightGraphics.setDepth(10000); // Very high depth to be on top
 
         // Use Phaser's POST_UPDATE to sync with player position (avoids frame delay / vibration)
         phaserUpdateCallback = () => updatePhaserHighlight();
-        scene.events.on(Phaser.Scenes.Events.POST_UPDATE, phaserUpdateCallback);
+        scene.events.on(postUpdateEventName, phaserUpdateCallback);
         updatePhaserHighlight();
     }
 
@@ -192,7 +262,7 @@
     }
 
     function destroyPhaserHighlight() {
-        if (phaserUpdateCallback) currentGameScene?.events.off(Phaser.Scenes.Events.POST_UPDATE, phaserUpdateCallback);
+        if (phaserUpdateCallback) currentGameScene?.events.off(postUpdateEventName, phaserUpdateCallback);
         phaserUpdateCallback = null;
         if (highlightGraphics) {
             highlightGraphics.destroy();
@@ -460,38 +530,66 @@
 
     async function updateHighlight() {
         await tick();
+        if (destroyed) return;
 
         const step = $onboardingStore;
 
         // Handle player highlight for movement step
-        if (step === "movement") {
-            updatePhaserHighlight();
+        if (step === "movement" || step === null) {
+            if (step === "movement") updatePhaserHighlight();
             highlightVisible = false; // Phaser highlight, not DOM
+            highlightElement = null;
+            if (observedTarget && highlightResizeObserver) {
+                highlightResizeObserver.unobserve(observedTarget);
+                observedTarget = null;
+            }
+            stopWaitingForAnchor();
             removeClickInterceptor();
             return;
         }
 
         // Handle UI button highlights based on current step
         let element: HTMLElement | null = null;
+        let expectsAnchor = false;
 
         switch (step) {
             case "lockBubble":
+                expectsAnchor = true;
                 element = document.querySelector('[data-testid="lock-button"]');
                 break;
             case "screenSharing":
+                expectsAnchor = true;
                 element = document.querySelector('[data-testid="screenShareButton"]');
                 break;
             case "pictureInPicture":
+                expectsAnchor = true;
                 element = document.querySelector('[data-testid="pictureInPictureButton"]');
                 break;
-            default:
-                element = null;
+            default: {
+                // The steps of the office tour point at a control of the shell by its data-tour attribute. A control
+                // that is not on the page (no desk yet) leaves the card without a ring.
+                const selector = isTourStep(step) ? tourAnchorSelector(step) : undefined;
+                expectsAnchor = selector !== undefined;
+                // The logo of the office menu is in the rail and in the top row: take the one that is drawn.
+                element =
+                    selector === undefined
+                        ? null
+                        : (Array.from(document.querySelectorAll<HTMLElement>(selector)).find(
+                              (candidate) => candidate.getClientRects().length > 0,
+                          ) ?? null);
+            }
         }
 
         if (element) {
+            stopWaitingForAnchor();
             // Remove interceptor from previous element if it changed
             if (highlightElement && highlightElement !== element) {
                 removeClickInterceptor();
+            }
+            if (observedTarget !== element && highlightResizeObserver) {
+                if (observedTarget) highlightResizeObserver.unobserve(observedTarget);
+                highlightResizeObserver.observe(element);
+                observedTarget = element;
             }
 
             highlightElement = element;
@@ -504,6 +602,15 @@
             // Add click interceptor to intercept clicks during onboarding
             addClickInterceptor(element);
         } else {
+            if (observedTarget && highlightResizeObserver) {
+                highlightResizeObserver.unobserve(observedTarget);
+                observedTarget = null;
+            }
+            if (expectsAnchor) {
+                waitForAnchorIfMissing();
+            } else {
+                stopWaitingForAnchor();
+            }
             removeClickInterceptor();
             highlightVisible = false;
             highlightElement = null;
@@ -558,7 +665,7 @@
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-        class="fixed z-[2999] pointer-events-none rounded-lg border-4 border-solid border-red-500 animate-pulse motion-reduce:animate-none"
+        class="fixed z-[2999] pointer-events-none rounded-lg border-4 border-solid border-(--k-accent) animate-pulse motion-reduce:animate-none"
         style={highlightStyle}
         data-testid={`onboarding-highlight-${$onboardingStore}`}
     ></div>

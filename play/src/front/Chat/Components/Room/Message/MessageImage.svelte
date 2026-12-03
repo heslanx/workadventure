@@ -29,7 +29,7 @@
 {#if canDisplayImage}
     <div class="cursor-pointer relative group block p-1 pb-0">
         <div
-            class="bg-contrast/50 p-1 rounded absolute top-2 right-2 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-all h-fit w-fit z-10"
+            class="bg-(--k-chrome) p-1 rounded absolute top-2 right-2 flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity h-fit w-fit z-10"
             role="group"
             aria-label={$LL.chat.imagePreview.imageActions()}
         >
@@ -38,7 +38,7 @@
                     href={previewUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="hit-area hover:bg-white/10 rounded-sm p-1"
+                    class="hit-area-lg k-focus-ring hover:bg-(--k-hover) rounded-sm p-1"
                     onclick={(event) => {
                         event.stopPropagation();
                     }}

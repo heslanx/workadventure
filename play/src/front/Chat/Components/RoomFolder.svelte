@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import type { Attachment } from "svelte/attachments";
     import { get } from "svelte/store";
     import type { RoomFolder, ChatRoomModeration } from "../Connection/ChatConnection";
     import LL from "../../../i18n/i18n-svelte";
@@ -8,6 +9,8 @@
     import { matrixUnreadMessagesCountStore } from "../Stores/UnreadMessagesCountStore";
     import Alert from "../../Components/UI/Alert.svelte";
     import Button from "../../Components/UI/Button.svelte";
+    import Collapsible from "../../Components/UI/Collapsible.svelte";
+    import EmptyState from "../../Components/UI/EmptyState.svelte";
     import RoomSubFolder from "./RoomFolder.svelte";
     import Room from "./Room/Room.svelte";
     import CreateRoomOrFolderOption from "./Room/CreateRoomOrFolderOption.svelte";
@@ -17,7 +20,14 @@
     import UnreadCount from "./UnreadCount.svelte";
     import { rowUnreadCount } from "./showMoreUnread";
     import { sortByLastMessage } from "./sortByLastMessage";
-    import { IconChevronUp, IconExclamation, IconLoader } from "@wa-icons";
+    import { IconExclamation, IconLoader } from "@wa-icons";
+
+    const markRovingTrigger: Attachment<HTMLElement> = (node) => {
+        const button = node.closest("button");
+        if (!button) return;
+        button.setAttribute("data-room-row-button", "");
+        button.parentElement?.setAttribute("data-roving-row", "");
+    };
 
     interface Props {
         rootFolder: boolean;
@@ -68,18 +78,14 @@
         return folder.getUnreadSummary();
     }
 
-    function toggleFolder() {
-        isOpen = !isOpen;
+    function handleToggleFolder(nextOpen: boolean) {
+        isOpen = nextOpen;
         if (isOpen) {
             localUserStore.addFolderOpened(id);
             loadOpenedFolderContent();
         } else {
             localUserStore.removeFolderOpened(id);
         }
-    }
-
-    function toggleJoinableRooms() {
-        joinableRoomsOpen = !joinableRoomsOpen;
     }
 
     function loadOpenedFolderContent() {
@@ -100,36 +106,33 @@
     });
 </script>
 
-<div class={`${!rootFolder ? "mx-2 p-1 bg-contrast-300/10 rounded-xl mb-4" : ""}`} data-roving-group>
-    <div
-        class={`group relative px-3 m-0 text-white/75 hover:text-white h-11 hover:bg-contrast-200/10 w-full flex space-x-2 items-center ${
-            rootFolder ? "border-solid border-x-0 border-t border-b-0 border-white/10 rounded-none" : "rounded-lg"
-        }`}
-        class:mb-2={isOpen || rootFolder}
-        data-roving-row
+<div class={`${!rootFolder ? "mx-2 p-1 bg-(--k-well) rounded-xl mb-4" : ""}`} data-roving-group>
+    <Collapsible
+        open={isOpen}
+        ontoggle={handleToggleFolder}
+        class={rootFolder ? "border-0 border-t border-solid border-(--k-border-subtle)" : ""}
+        triggerClass={rootFolder ? "px-3 rounded-none" : "px-3 rounded-lg"}
+        bodyClass="flex flex-col"
     >
-        <div class="flex min-w-0 items-center space-x-2 grow m-0 p-0">
-            <button
-                class="flex min-w-0 items-center space-x-2 grow m-0 p-0 focus-visible:ring-2 focus-visible:ring-white/70"
-                data-room-row-button
-                aria-expanded={isOpen}
-                onclick={toggleFolder}
+        {#snippet trigger()}
+            <span
+                {@attach markRovingTrigger}
+                data-testid={`toggleFolder${$name}`}
+                class="flex min-w-0 items-center gap-2 text-(--k-fg) text-sm font-bold tracking-widest uppercase grow text-start"
             >
-                <div
-                    class="flex min-w-0 items-center gap-2 text-white text-sm font-bold tracking-widest uppercase grow text-start"
-                >
-                    <span class="truncate" title={$name}>{$name}</span>
-                    {#if hasSuggestedRooms}
-                        <span
-                            class="shrink-0 inline-flex items-center rounded-full bg-secondary/50 px-2 py-0.5 text-xxs font-semibold uppercase tracking-wide text-white/95 border border-secondary/60"
-                            title={$LL.chat.suggestedRooms()}
-                            aria-label={$LL.chat.suggestedRooms()}
-                        >
-                            {$suggestedRooms.length}
-                        </span>
-                    {/if}
-                </div>
-            </button>
+                <span class="truncate" title={$name}>{$name}</span>
+                {#if hasSuggestedRooms}
+                    <span
+                        class="shrink-0 inline-flex items-center rounded-full bg-secondary/50 px-2 py-0.5 text-xxs font-semibold uppercase tracking-wide text-(--k-fg) border border-secondary/60"
+                        title={$LL.chat.suggestedRooms()}
+                        aria-label={$LL.chat.suggestedRooms()}
+                    >
+                        {$suggestedRooms.length}
+                    </span>
+                {/if}
+            </span>
+        {/snippet}
+        {#snippet headerExtra()}
             {#if collapsedUnreadSummary && collapsedUnreadSummary.count > 0}
                 <UnreadCount
                     count={collapsedUnreadSummary.count}
@@ -137,141 +140,106 @@
                     size="sm"
                 />
             {/if}
-            <CreateRoomOrFolderOption {folder} parentID={id} parentName={$name} />
-        </div>
+            <div class="me-1">
+                <CreateRoomOrFolderOption {folder} parentID={id} parentName={$name} />
+            </div>
+        {/snippet}
 
-        <button
-            class="hit-area transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white"
-            data-testid={`toggleFolder${$name}`}
-            tabindex="-1"
-            aria-hidden="true"
-            onclick={toggleFolder}
-        >
-            <IconChevronUp aria-hidden="true" class={`transform transition ${!isOpen ? "" : "rotate-180"}`} />
-        </button>
-    </div>
-    <div class="flex flex-col">
-        {#if isOpen}
-            <div class="flex flex-col">
-                {#if $hasChildRoomsError}
-                    <div class="px-2 pb-2" role="alert" data-testid="joinableRoomsError">
-                        <Alert variant="danger" class="w-full">
-                            <div class="flex gap-2 items-center">
-                                <IconExclamation aria-hidden="true" font-size="20" class="shrink-0" />
-                                <span class="grow min-w-0 text-white">{$LL.chat.joinableRoomsError()}</span>
-                                <Button
-                                    variant="danger"
-                                    size="sm"
-                                    class="shrink-0"
-                                    dataTestId="joinableRoomsRetry"
-                                    disabled={$joinableRoomsLoading}
-                                    onclick={loadJoinableRooms}
-                                >
-                                    {$LL.chat.connectionErrorRetry()}
-                                </Button>
-                            </div>
-                        </Alert>
-                    </div>
-                {/if}
-                {#if $joinableRoomsLoading || $suggestedRooms.length > 0 || filteredJoinableRooms.length > 0}
-                    <div class="mx-2 p-1 bg-secondary/30 rounded-xl mb-4 border border-solid border-secondary/80">
-                        <div
-                            class="group relative px-3 m-0 rounded-[7px] text-white/75 hover:text-white h-8 hover:bg-contrast-200/10 w-full flex space-x-2 items-center"
-                            class:mb-2={joinableRoomsOpen}
-                        >
-                            <div class="flex items-center space-x-2 grow m-0 p-0">
-                                <button
-                                    class="flex items-center space-x-2 grow m-0 p-0"
-                                    data-testid="openJoinableRooms"
-                                    onclick={toggleJoinableRooms}
-                                >
-                                    <div class="text-white text-sm font-bold tracking-widest uppercase grow text-start">
-                                        {$LL.chat.joinableRooms()}
-                                    </div>
-                                </button>
-                            </div>
-                            <button
-                                class="hit-area transition-all group-hover:bg-white/10 p-1 rounded aspect-square flex items-center justify-center text-white"
-                                aria-label={$LL.chat.joinableRooms()}
-                                aria-expanded={joinableRoomsOpen}
-                                onclick={toggleJoinableRooms}
+        <div class="flex flex-col">
+            {#if $hasChildRoomsError}
+                <div class="px-2 pb-2" role="alert" data-testid="joinableRoomsError">
+                    <Alert variant="danger" class="w-full">
+                        <div class="flex gap-2 items-center">
+                            <IconExclamation aria-hidden="true" font-size="20" class="shrink-0" />
+                            <span class="grow min-w-0 text-(--k-fg)">{$LL.chat.joinableRoomsError()}</span>
+                            <Button
+                                variant="danger"
+                                size="sm"
+                                class="shrink-0"
+                                dataTestId="joinableRoomsRetry"
+                                disabled={$joinableRoomsLoading}
+                                onclick={loadJoinableRooms}
                             >
-                                <IconChevronUp
-                                    aria-hidden="true"
-                                    class={`transform transition ${!joinableRoomsOpen ? "" : "rotate-180"}`}
-                                />
-                            </button>
+                                {$LL.chat.connectionErrorRetry()}
+                            </Button>
                         </div>
-                        {#if joinableRoomsOpen}
-                            <div class="flex flex-col overflow-auto ps-3 pe-4 pb-3">
-                                {#if $joinableRoomsLoading}
-                                    <div
-                                        class="flex items-center justify-center p-2 text-white/70"
-                                        role="status"
-                                        aria-label={$LL.chat.loader()}
-                                    >
-                                        <IconLoader aria-hidden="true" class="animate-spin" />
-                                    </div>
-                                {:else if $suggestedRooms.length > 0}
-                                    <div class="bg-white/10 rounded-md">
-                                        <span class="text-sm opacity-80 p-2">
-                                            {$LL.chat.suggestedRooms()} :
-                                        </span>
-                                        <ShowMore items={$suggestedRooms} maxNumber={8} idKey="id">
-                                            {#snippet children({ item: room })}
-                                                <RoomSuggested roomInformation={room} suggested />
-                                            {/snippet}
-                                        </ShowMore>
-                                    </div>
-                                {/if}
-                                {#if filteredJoinableRooms.length > 0}
-                                    <ShowMore items={filteredJoinableRooms} maxNumber={8} idKey="id">
-                                        {#snippet children({ item: room })}
-                                            <RoomSuggested roomInformation={room} />
-                                        {/snippet}
-                                    </ShowMore>
-                                {/if}
+                    </Alert>
+                </div>
+            {/if}
+            {#if $joinableRoomsLoading || $suggestedRooms.length > 0 || filteredJoinableRooms.length > 0}
+                <div class="mx-2 p-1 bg-secondary/30 rounded-xl mb-4 border border-solid border-secondary/80">
+                    <Collapsible
+                        bind:open={joinableRoomsOpen}
+                        triggerClass="px-3 rounded-[7px]"
+                        bodyClass="flex flex-col overflow-auto k-scroll-y overscroll-contain ps-3 pe-4 pb-3"
+                    >
+                        {#snippet trigger()}
+                            <span
+                                data-testid="openJoinableRooms"
+                                class="text-(--k-fg) text-sm font-bold tracking-widest uppercase grow text-start"
+                            >
+                                {$LL.chat.joinableRooms()}
+                            </span>
+                        {/snippet}
+                        {#if $joinableRoomsLoading}
+                            <div
+                                class="flex items-center justify-center p-2 text-(--k-fg-muted)"
+                                role="status"
+                                aria-busy="true"
+                                aria-label={$LL.chat.loader()}
+                            >
+                                <IconLoader aria-hidden="true" class="animate-spin" />
+                            </div>
+                        {:else if $suggestedRooms.length > 0}
+                            <div class="bg-(--k-elevated) rounded-md">
+                                <span class="text-sm text-(--k-fg-2) p-2">
+                                    {$LL.chat.suggestedRooms()} :
+                                </span>
+                                <ShowMore items={$suggestedRooms} maxNumber={8} idKey="id">
+                                    {#snippet children({ item: room })}
+                                        <RoomSuggested roomInformation={room} suggested />
+                                    {/snippet}
+                                </ShowMore>
                             </div>
                         {/if}
-                    </div>
-                {/if}
-            </div>
-            <div class="flex flex-col overflow-visible">
-                {#if $invitations.length > 0}
-                    <div class="flex flex-col overflow-auto ps-3 pe-4 pb-3">
-                        <ShowMore items={$invitations} maxNumber={8} idKey="id">
-                            {#snippet children({ item: room })}
-                                <RoomInvitation {room} />
-                            {/snippet}
-                        </ShowMore>
-                    </div>
-                {/if}
-                {#each Array.from($folders.values()) as folder (folder.id)}
-                    <RoomSubFolder {folder} rootFolder={false} />
-                {/each}
-                <ShowMore
-                    items={filteredRoom}
-                    maxNumber={8}
-                    idKey="id"
-                    showNothingToDisplayMessage={false}
-                    getUnreadCount={(room) => rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
-                >
-                    {#snippet children({ item: room })}
-                        <Room {room} />
-                    {/snippet}
-                </ShowMore>
-                {#if $rooms.length === 0 && $folders.length === 0 && $suggestedRooms.length === 0}
-                    <p
-                        class={`${
-                            rootFolder
-                                ? "self-center text-md text-white/60"
-                                : "py-2 px-3 m-0 text-white/60 italic text-sm"
-                        }`}
-                    >
-                        {$LL.chat.folderEmpty()}
-                    </p>
-                {/if}
-            </div>
-        {/if}
-    </div>
+                        {#if filteredJoinableRooms.length > 0}
+                            <ShowMore items={filteredJoinableRooms} maxNumber={8} idKey="id">
+                                {#snippet children({ item: room })}
+                                    <RoomSuggested roomInformation={room} />
+                                {/snippet}
+                            </ShowMore>
+                        {/if}
+                    </Collapsible>
+                </div>
+            {/if}
+        </div>
+        <div class="flex flex-col overflow-visible">
+            {#if $invitations.length > 0}
+                <div class="flex flex-col overflow-auto k-scroll-y overscroll-contain ps-3 pe-4 pb-3">
+                    <ShowMore items={$invitations} maxNumber={8} idKey="id">
+                        {#snippet children({ item: room })}
+                            <RoomInvitation {room} />
+                        {/snippet}
+                    </ShowMore>
+                </div>
+            {/if}
+            {#each Array.from($folders.values()) as folder (folder.id)}
+                <RoomSubFolder {folder} rootFolder={false} />
+            {/each}
+            <ShowMore
+                items={filteredRoom}
+                maxNumber={8}
+                idKey="id"
+                showNothingToDisplayMessage={false}
+                getUnreadCount={(room) => rowUnreadCount(room.hasUnreadMessages, room.unreadNotificationCount)}
+            >
+                {#snippet children({ item: room })}
+                    <Room {room} />
+                {/snippet}
+            </ShowMore>
+            {#if $rooms.length === 0 && $folders.length === 0 && $suggestedRooms.length === 0}
+                <EmptyState size="sm" description={$LL.chat.folderEmpty()} />
+            {/if}
+        </div>
+    </Collapsible>
 </div>

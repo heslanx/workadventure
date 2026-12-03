@@ -14,9 +14,24 @@
         icon?: Snippet;
         title?: Snippet;
         widget?: Snippet;
+        // What is true of this device now (the state line and its action), shown under the title.
+        status?: Snippet;
+        // The "turn off" row reads as selected only when the member picked it. A device that is blocked or missing
+        // also delivers no stream, and is not a choice.
+        offChosen?: boolean;
     }
 
-    let { selectedDevice = undefined, deviceList, onselectdevice, icon, title, widget }: Props = $props();
+    let {
+        selectedDevice = undefined,
+        deviceList,
+        onselectdevice,
+        icon,
+        title,
+        widget,
+        status,
+        offChosen = true,
+    }: Props = $props();
+    let offSelected = $derived(!selectedDevice && offChosen);
     const uid = $props.id();
 </script>
 
@@ -41,17 +56,18 @@
             {!editMode ? $LL.actionbar.edit() : $LL.actionbar.cancel()}
         </Button>
     </div>
+    {@render status?.()}
 
     <div class="flex w-full">
         <div class="flex flex-wrap justify-center w-full min-h-[129px]" role="radiogroup" aria-labelledby="{uid}-title">
             <div
-                class="flex border border-solid w-full rounded-(--k-radius-menu) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) items-center justify-start transition-all overflow-hidden cursor-pointer px-8 py-6 space-x-4 {!selectedDevice
+                class="flex border border-solid w-full rounded-(--k-radius-menu) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent) items-center justify-start transition-all overflow-hidden cursor-pointer px-8 py-6 space-x-4 {offSelected
                     ? 'bg-(--k-elevated) border-(--k-accent)'
                     : 'border-(--k-border-strong) hover:bg-(--k-hover) pt-4'} "
                 class:hidden={!editMode && selectedDevice}
                 class:flex={editMode || !selectedDevice}
                 role="radio"
-                aria-checked={!selectedDevice}
+                aria-checked={offSelected}
                 tabindex="0"
                 onclick={() => {
                     onselectdevice?.(undefined);
@@ -67,11 +83,11 @@
                 }}
             >
                 <div
-                    class="aspect-square me-4 h-6 rounded-full border border-solid flex items-center justify-center {!selectedDevice
+                    class="aspect-square me-4 h-6 rounded-full border border-solid flex items-center justify-center {offSelected
                         ? 'bg-secondary border-secondary'
                         : 'border-(--k-border-strong)'}"
                 >
-                    {#if !selectedDevice}
+                    {#if offSelected}
                         <IconCheck font-size="20" class="text-(--k-on-accent)" aria-hidden="true" />
                     {/if}
                 </div>
@@ -84,7 +100,7 @@
 
                         {$LL.audio.disable()}
                     </div>
-                    {#if !selectedDevice}
+                    {#if offSelected}
                         <Chip>{$LL.camera.active()}</Chip>
                     {:else}
                         <Chip>{$LL.camera.notRecommended()}</Chip>

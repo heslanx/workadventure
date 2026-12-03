@@ -1,5 +1,6 @@
 <script lang="ts">
     import { indexAfter } from "../domain/panes";
+    import PrefNote from "./PrefNote.svelte";
 
     interface Option {
         value: string;
@@ -80,11 +81,7 @@
     <span class="k-pref-text">
         <b id="{id}-title">{title}</b>
         <!-- The note is read when its text changes, as one sentence; the button stays outside it. -->
-        {#if note}
-            <small id="{id}-hint" class:k-pref-error={error !== undefined} aria-live="polite" aria-atomic="true">
-                {note}
-            </small>
-        {/if}
+        <PrefNote id="{id}-hint" text={note} error={error !== undefined} />
         {#if actionLabel && onaction}
             <button
                 type="button"

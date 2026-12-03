@@ -30,6 +30,7 @@
     import UnreadCount from "../UnreadCount.svelte";
     import { hasPendingMentionElsewhere } from "../../Stores/ChatMessageBannerStore";
     import Button from "../../../Components/UI/Button.svelte";
+    import EmptyState from "../../../Components/UI/EmptyState.svelte";
     import Avatar from "../Avatar.svelte";
     import RefreshChat from "../RefreshChat.svelte";
     import ChatMessageBanner from "./ChatMessageBanner.svelte";
@@ -49,6 +50,13 @@
         reuseUnchangedRenderItems,
         type RoomTimelineRenderItem,
     } from "./RoomTimelineRenderItems";
+    import {
+        adjustWindowSizeOnItemsChange,
+        computeTimelineWindow,
+        TIMELINE_WINDOW_INITIAL_SIZE,
+        TIMELINE_WINDOW_STEP,
+        windowSizeForTargetIndex,
+    } from "./RoomTimelineWindow";
     import {
         IconArrowDown,
         IconChevronLeft,
@@ -114,6 +122,9 @@
     let positionedOnOpen = $state(false);
     /** The room opened but its history did not come: the list is empty for that reason, not because the room is. */
     let historyLoadFailed = $state(false);
+    // Some messages are on screen but an earlier page could not be fetched: said at the top of the list, with a
+    // retry, and no automatic one (scrolling would hit the same failure over and over).
+    let olderLoadFailed = $state(false);
     /** Messages from others that arrived while the user was reading history (autoScroll off). */
     let newMessagesCount = $state(0);
     /** Screen-reader line for the latest message from someone else; history pages are never announced. */
@@ -203,7 +214,6 @@
     let typingMembers = $derived(room.typingMembers);
     let timelineItems = $derived(room.timelineItems);
     let initializationState = $derived(room.initializationState);
-    let initializationError = $derived(room.initializationError);
     // threads exist only on ChatRoom, not when this timeline shows a thread (ThreadPanel).
     let threadsStore = $derived(isChatRoom(room) ? room.threads : undefined);
     let threadSummariesStore = $derived(threadsStore ?? emptyThreadSummaries);
@@ -261,6 +271,31 @@
     // and the line must stay where the user stopped reading for as long as the room stays open.
     const readMarker = untrack(() => room.getReadMarker?.());
     let firstUnreadKey = $derived(readMarker ? findFirstUnreadKey(renderItems, readMarker, myChatID) : undefined);
+
+    let windowSize = $state(TIMELINE_WINDOW_INITIAL_SIZE);
+    let previousWindowTotal = 0;
+    let previousWindowFirstKey: string | undefined;
+    let windowedSlice = $derived(computeTimelineWindow(renderItems, windowSize, firstUnreadKey));
+    let visibleRenderItems = $derived(windowedSlice.items);
+    let hasHiddenOlderWindow = $derived(windowedSlice.startIndex > 0);
+
+    $effect.pre(() => {
+        const nextLength = renderItems.length;
+        const nextFirstKey = renderItems[0]?.key;
+        const adjusted = adjustWindowSizeOnItemsChange({
+            currentWindowSize: untrack(() => windowSize),
+            previousLength: previousWindowTotal,
+            nextLength,
+            previousFirstKey: previousWindowFirstKey,
+            nextFirstKey,
+            autoScroll: untrack(() => autoScroll),
+        });
+        previousWindowTotal = nextLength;
+        previousWindowFirstKey = nextFirstKey;
+        if (adjusted !== untrack(() => windowSize)) {
+            windowSize = adjusted;
+        }
+    });
 
     onMount(() => {
         // Catches every height change: async markdown, lazy-loaded highlight.js, images, edits.
@@ -335,6 +370,7 @@
         if (!messageListRef) return;
         initialMessagesLoaded = false;
         historyLoadFailed = false;
+        olderLoadFailed = false;
 
         try {
             await room.ensureTimelineInitialized();
@@ -347,7 +383,9 @@
         } catch (error) {
             console.error(`Failed to load messages: ${error}`);
             // A failed initialization has its own error state; this one covers the pages fetched after it.
-            historyLoadFailed = get(room.initializationState) === "ready";
+            const initialized = get(room.initializationState) === "ready";
+            historyLoadFailed = initialized;
+            olderLoadFailed = initialized && get(room.timelineItems).length > 0;
         } finally {
             // Must be set even on failure, otherwise the $roomTimelineFocusStore effect stays frozen.
             initialMessagesLoaded = true;
@@ -597,6 +635,7 @@
         if (messageListRef == undefined) return;
         releaseScrollAnchor();
         autoScroll = true;
+        windowSize = TIMELINE_WINDOW_INITIAL_SIZE;
         beginProgrammaticScroll("pin-bottom");
         messageListRef.scroll({ top: messageListRef.scrollHeight, behavior });
     }
@@ -638,8 +677,34 @@
         scrollTimer = setTimeout(loadMorePreviousMessages, 100);
     }
 
+    function retryOlderMessages() {
+        olderLoadFailed = false;
+        loadMorePreviousMessages();
+    }
+
+    function revealOlderWindow(): boolean {
+        if (!hasHiddenOlderWindow || !messageListRef) return false;
+        const containerTop = messageListRef.getBoundingClientRect().top;
+        const items = Array.from(messageListRef.querySelectorAll<HTMLLIElement>("li[data-event-id]"));
+        const firstVisibleIndex = items.findIndex((item) => item.getBoundingClientRect().top >= containerTop);
+        if (firstVisibleIndex === -1 || firstVisibleIndex >= PAGINATION_TRIGGER_ITEM_INDEX) {
+            return false;
+        }
+        captureScrollAnchor();
+        armAnchorHardRelease();
+        windowSize = Math.min(renderItems.length, windowSize + TIMELINE_WINDOW_STEP);
+        tick()
+            .then(() => {
+                restoreScrollAnchor();
+                armAnchorIdleRelease();
+            })
+            .catch((error) => console.error(error));
+        return true;
+    }
+
     function loadMorePreviousMessages() {
-        if (loadingMessagePromise || !shouldLoadMoreMessages()) return;
+        if (revealOlderWindow()) return;
+        if (loadingMessagePromise || olderLoadFailed || !shouldLoadMoreMessages()) return;
 
         // Synchronous, before any await: the DOM here is exactly what the user is looking at.
         captureScrollAnchor();
@@ -656,7 +721,10 @@
 
         loadingMessagePromise = pending;
         pending
-            .catch((error) => console.error(`Failed to load messages: ${error}`))
+            .catch((error) => {
+                console.error(`Failed to load messages: ${error}`);
+                olderLoadFailed = true;
+            })
             .finally(() => {
                 // The identity check keeps a stale round from clearing a newer one.
                 if (loadingMessagePromise === pending) loadingMessagePromise = undefined;
@@ -710,9 +778,29 @@
         );
 
         if (!target) {
+            const loadedIndex = renderItems.findIndex(
+                (item) => item.kind === "item" && item.timelineItem.id === request.eventId,
+            );
+            if (loadedIndex !== -1) {
+                windowSize = windowSizeForTargetIndex(renderItems.length, windowSize, loadedIndex);
+                await tick();
+                target = Array.from(messageListRef?.querySelectorAll<HTMLLIElement>("li[data-event-id]") ?? []).find(
+                    (element) => element.dataset.eventId === request.eventId,
+                );
+            }
+        }
+
+        if (!target) {
             const wasMadeVisible = (await room.ensureTimelineEventVisible?.(request.eventId)) ?? false;
             if (wasMadeVisible) {
                 await tick();
+                const loadedIndex = renderItems.findIndex(
+                    (item) => item.kind === "item" && item.timelineItem.id === request.eventId,
+                );
+                if (loadedIndex !== -1) {
+                    windowSize = windowSizeForTargetIndex(renderItems.length, windowSize, loadedIndex);
+                    await tick();
+                }
                 target = Array.from(messageListRef?.querySelectorAll<HTMLLIElement>("li[data-event-id]") ?? []).find(
                     (element) => element.dataset.eventId === request.eventId,
                 );
@@ -758,19 +846,15 @@
         {#if !compactHeader}
             <!-- A container, so the header can show more once the conversation itself is wide enough. -->
             <div class="@container flex flex-col gap-2">
-                <div
-                    class="p-2 flex items-center border border-solid border-x-0 border-b border-t-0 border-white/10 {shouldReserveHeaderEndSpace
-                        ? 'pe-14'
-                        : ''}"
-                >
+                <div class="conversation-header p-2 flex items-center {shouldReserveHeaderEndSpace ? 'pe-14' : ''}">
                     <!-- No arrow while the room list is beside the timeline: the title then sits on the left, by its avatar. -->
                     {#if (chatRoomsEnableInAdmin || (compact && backAction)) && showBackButton}
                         <!-- Lit up while other conversations have unread messages, so they are not missed from here. -->
                         <div class="relative shrink-0">
                             <button
-                                class="back-roomlist p-3 hover:bg-white/10 rounded aspect-square w-12 h-12 !text-white {$unreadElsewhereStore >
+                                class="back-roomlist k-focus-ring k-press p-3 hover:bg-(--k-hover) rounded-(--k-radius-inner) aspect-square w-12 h-12 !text-(--k-fg) transition-colors {$unreadElsewhereStore >
                                 0
-                                    ? 'bg-white/10'
+                                    ? 'bg-(--k-elevated)'
                                     : ''}"
                                 data-testid={backButtonTestId}
                                 aria-label={$unreadElsewhereStore > 0
@@ -790,7 +874,7 @@
                                 <!-- A target of its own: the arrow always goes back to the list, the count jumps to a conversation. -->
                                 <button
                                     type="button"
-                                    class="absolute top-0 end-0 rounded-full p-0.5 before:absolute before:-inset-1"
+                                    class="hit-area-lg k-focus-ring absolute top-0 end-0 rounded-full p-0.5"
                                     data-testid="unreadElsewhereButton"
                                     aria-label={$LL.chat.a11y.showUnreadConversations()}
                                     aria-haspopup="true"
@@ -843,8 +927,8 @@
                                     roomSidePanelToggleIsOpen && $roomSidePanelStore.activeSection === section}
                                 <button
                                     type="button"
-                                    class="px-3 h-9 rounded text-sm font-bold whitespace-nowrap !text-white hover:bg-white/10 {isActive
-                                        ? 'bg-white/10'
+                                    class="hit-area-lg k-focus-ring k-press px-3 h-9 rounded-(--k-radius-inner) text-sm font-bold whitespace-nowrap !text-(--k-fg) hover:bg-(--k-hover) transition-colors {isActive
+                                        ? 'bg-(--k-elevated)'
                                         : ''}"
                                     aria-pressed={isActive}
                                     onclick={() => roomSidePanelStore.setActiveSection(section)}
@@ -858,8 +942,8 @@
                     {#if showRoomSidePanelToggle && !compact}
                         <button
                             type="button"
-                            class="relative p-3 rounded aspect-square w-12 h-12 shrink-0 !text-white hover:bg-white/10 {roomSidePanelToggleIsOpen
-                                ? 'bg-white/10'
+                            class="k-focus-ring k-press relative p-3 rounded-(--k-radius-inner) aspect-square w-12 h-12 shrink-0 !text-(--k-fg) hover:bg-(--k-hover) transition-colors {roomSidePanelToggleIsOpen
+                                ? 'bg-(--k-elevated)'
                                 : ''}"
                             data-testid="toggleRoomSidePanelButton"
                             title={roomSidePanelToggleIsOpen
@@ -869,19 +953,20 @@
                             onclick={() => roomSidePanelStore.toggle()}
                         >
                             <IconInfoCircle aria-hidden="true" font-size="20" />
-                            <span class="sr-only"
-                                >{roomSidePanelToggleIsOpen
+                            <span class="sr-only">
+                                {roomSidePanelToggleIsOpen
                                     ? $LL.chat.roomPanel.toggleClose()
-                                    : $LL.chat.roomPanel.toggleOpen()}</span
-                            >
+                                    : $LL.chat.roomPanel.toggleOpen()}
+                            </span>
                             {#if unreadSidePanelCount > 0}
                                 <span
                                     class="absolute right-2 top-2 h-2.5 w-2.5 rounded-full border border-solid border-contrast bg-success"
                                     data-testid="toggleRoomSidePanelUnreadBadge"
-                                    ><span class="sr-only"
-                                        >{$LL.chat.a11y.unreadCount({ count: unreadSidePanelCount })}</span
-                                    ></span
                                 >
+                                    <span class="sr-only">
+                                        {$LL.chat.a11y.unreadCount({ count: unreadSidePanelCount })}
+                                    </span>
+                                </span>
                             {/if}
                         </button>
                     {:else if !roomListVisible}
@@ -915,7 +1000,7 @@
         <div
             bind:this={messageListRef}
             bind:clientHeight={messageListHeight}
-            class="flex overflow-auto h-full justify-center items-end relative"
+            class="flex overflow-auto k-scroll-y overscroll-contain h-full justify-center items-end relative"
             onscroll={handleScroll}
             onwheel={cancelProgrammaticScroll}
             ontouchstart={cancelProgrammaticScroll}
@@ -930,56 +1015,67 @@
                     <!-- Until the first pages are in, an empty list means "not loaded yet", never "no message". -->
                     <RoomTimelineLoading />
                 {:else if $initializationState === "error" || (historyLoadFailed && $timelineItems.length === 0)}
-                    <li class="flex flex-col items-center justify-center gap-3 text-center px-3 max-w-md">
-                        <div class="text-lg font-bold text-center">
-                            {$initializationState === "error"
+                    <li class="w-full flex justify-center px-3">
+                        <EmptyState
+                            role="alert"
+                            size="sm"
+                            title={$initializationState === "error"
                                 ? $LL.chat.connectionError()
                                 : $LL.chat.timeLine.loadError()}
-                        </div>
-                        <div class="text-sm opacity-50 text-center">
-                            {$initializationError?.message ?? ""}
-                        </div>
+                            description={$initializationState === "error"
+                                ? $LL.chat.connectionErrorImpact()
+                                : undefined}
+                        >
+                            {#snippet action()}
+                                <button
+                                    type="button"
+                                    class="k-focus-ring k-press min-h-11 px-4 py-2 rounded-(--k-radius-control) bg-(--k-elevated) hover:bg-(--k-hover) text-(--k-fg) text-sm font-semibold transition-colors"
+                                    data-testid="retryLoadingMessagesButton"
+                                    onclick={retryLoading}
+                                >
+                                    {$LL.chat.timeLine.retry()}
+                                </button>
+                            {/snippet}
+                        </EmptyState>
+                    </li>
+                {:else if $timelineItems.length === 0}
+                    {#if room instanceof ProximityChatRoom}
+                        <li class="w-full flex justify-center px-3">
+                            <EmptyState title={$LL.chat.getCloserTitle()} description={$LL.chat.getCloserDesc()}>
+                                {#snippet icon()}
+                                    <img class="mx-auto" draggable="false" src={getCloseImg} alt="" />
+                                {/snippet}
+                            </EmptyState>
+                        </li>
+                    {:else}
+                        <li class="w-full flex justify-center px-3 relative">
+                            <EmptyState title={$LL.chat.noMessage()} description={$LL.chat.beFirst()}>
+                                {#snippet icon()}
+                                    <IconMailBox aria-hidden="true" font-size="40" />
+                                {/snippet}
+                            </EmptyState>
+                        </li>
+                    {/if}
+                {/if}
+                {#if olderLoadFailed}
+                    <!-- Above the first message, where the missing ones would be: this row exists in every layout. -->
+                    <li
+                        class="flex flex-wrap items-center justify-center gap-2 w-full px-3 pt-1 text-sm text-(--k-fg-2)"
+                        role="alert"
+                        data-testid="olderMessagesLoadError"
+                    >
+                        <span>{$LL.chat.olderMessagesLoadFailed()}</span>
                         <button
-                            class="px-3 py-2 rounded bg-white/10 hover:bg-white/20 text-sm"
-                            data-testid="retryLoadingMessagesButton"
-                            onclick={retryLoading}
+                            type="button"
+                            class="k-focus-ring k-press min-h-11 m-0 px-3 py-2 rounded-(--k-radius-inner) bg-(--k-elevated) hover:bg-(--k-hover) text-(--k-fg) text-sm cursor-pointer transition-colors"
+                            data-testid="retryLoadingOlderMessages"
+                            onclick={retryOlderMessages}
                         >
                             {$LL.chat.timeLine.retry()}
                         </button>
                     </li>
-                {:else if $timelineItems.length === 0}
-                    {#if room instanceof ProximityChatRoom}
-                        <li class="text-center px-3 max-w-md">
-                            <img class="mx-auto" draggable="false" src={getCloseImg} alt="" />
-                            <div class="text-lg font-bold text-center">{$LL.chat.getCloserTitle()}</div>
-                            <div class="text-sm opacity-50 text-center">
-                                {$LL.chat.getCloserDesc()}
-                            </div>
-                        </li>
-                    {:else}
-                        <li class="text-center px-3 max-w-md relative">
-                            <IconMailBox aria-hidden="true" font-size="40" />
-                            <div class="text-lg font-bold text-center">{$LL.chat.noMessage()}</div>
-                            <div class="text-sm opacity-50 text-center">{$LL.chat.beFirst()}</div>
-                            <div class="absolute w-10 h-10 -bottom-1.5 -left-10">
-                                <svg
-                                    width="51"
-                                    height="45"
-                                    viewBox="0 0 51 45"
-                                    fill="none"
-                                    xmlns="http://www.w3.org/2000/svg"
-                                    aria-hidden="true"
-                                >
-                                    <path
-                                        d="M7.46934 42.1088C7.31199 42.9222 7.84378 43.7091 8.65713 43.8664C9.47048 44.0238 10.2574 43.492 10.4147 42.6786L7.46934 42.1088ZM48.8329 3.45148C49.6538 3.34051 50.2294 2.58502 50.1184 1.76406C50.0074 0.943102 49.2519 0.367545 48.431 0.47852L48.8329 3.45148ZM3.03603 31.9911C2.60916 31.2811 1.68756 31.0516 0.977578 31.4785C0.267597 31.9053 0.038091 32.8269 0.464962 33.5369L3.03603 31.9911ZM7.22548 41.8701L5.93995 42.643L5.94067 42.6442L7.22548 41.8701ZM10.842 42.9209L10.2291 41.5518L10.2278 41.5524L10.842 42.9209ZM21.7611 39.6758C22.5172 39.3373 22.8557 38.4499 22.5172 37.6938C22.1787 36.9377 21.2913 36.5992 20.5352 36.9377L21.7611 39.6758ZM8.94203 42.3937C10.4147 42.6786 10.4147 42.679 10.4146 42.6792C10.4146 42.6792 10.4146 42.6794 10.4146 42.6794C10.4146 42.6794 10.4146 42.6792 10.4147 42.6786C10.4149 42.6776 10.4153 42.6755 10.416 42.6723C10.4172 42.666 10.4193 42.6556 10.4222 42.641C10.4281 42.612 10.4375 42.5667 10.4504 42.5059C10.4762 42.3842 10.5163 42.2006 10.5721 41.9611C10.6837 41.4819 10.8576 40.7796 11.1039 39.9023C11.5969 38.1466 12.3779 35.6973 13.5261 32.9384C15.8321 27.3978 19.5724 20.7218 25.3326 15.8605L23.3977 13.5678C17.1251 18.8616 13.1538 26.0254 10.7564 31.7857C9.55296 34.6773 8.73434 37.2439 8.21562 39.0914C7.95608 40.0157 7.77112 40.7618 7.6503 41.2807C7.58987 41.5402 7.54545 41.743 7.51573 41.883C7.50087 41.953 7.48968 42.0074 7.48201 42.0452C7.47817 42.0642 7.47521 42.079 7.4731 42.0896C7.47205 42.095 7.47121 42.0992 7.47059 42.1024C7.47027 42.104 7.47001 42.1054 7.46981 42.1064C7.4697 42.107 7.46959 42.1076 7.46953 42.1078C7.46943 42.1084 7.46934 42.1088 8.94203 42.3937ZM25.3326 15.8605C37.1451 5.89135 46.5336 3.76229 48.8329 3.45148L48.431 0.47852C45.5724 0.86493 35.6508 3.2269 23.3977 13.5678L25.3326 15.8605ZM0.464962 33.5369L5.93995 42.643L8.51102 41.0972L3.03603 31.9911L0.464962 33.5369ZM5.94067 42.6442C7.08293 44.54 9.46921 45.1811 11.4562 44.2894L10.2278 41.5524C9.52671 41.8671 8.81489 41.6015 8.51029 41.096L5.94067 42.6442ZM11.4549 44.29L21.7611 39.6758L20.5352 36.9377L10.2291 41.5518L11.4549 44.29Z"
-                                        fill="#FAF7F0"
-                                    />
-                                </svg>
-                            </div>
-                        </li>
-                    {/if}
                 {/if}
-                {#each renderItems as item (item.key)}
+                {#each visibleRenderItems as item (item.key)}
                     <li class="last:pb-3" data-event-id={item.kind === "item" ? item.timelineItem.id : undefined}>
                         {#if item.key === firstUnreadKey}
                             <div
@@ -995,9 +1091,11 @@
                         {#if item.kind === "separator"}
                             <div class="flex justify-center items-center pt-3 pb-1 px-6">
                                 <span
-                                    class="text-xs font-condensed min-w-32 text-center block opacity-75 py-1.5 px-3"
-                                    data-options-obstacle>{item.label}</span
+                                    class="text-xs font-condensed min-w-32 text-center block text-(--k-fg-muted) py-1.5 px-3"
+                                    data-options-obstacle
                                 >
+                                    {item.label}
+                                </span>
                             </div>
                         {:else if item.timelineItem.kind === "system"}
                             <MessageSystem message={item.timelineItem.message} />
@@ -1073,6 +1171,11 @@
 </div>
 
 <style>
+    .conversation-header {
+        border: 0;
+        border-bottom: 1px solid rgb(255 255 255 / 0.1);
+    }
+
     :global(li.highlight-message) {
         background-color: rgba(255, 255, 255, 0.1);
         border-radius: 8px;

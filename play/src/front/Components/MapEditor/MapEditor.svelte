@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import { EditorToolName } from "../../Phaser/Game/MapEditor/MapEditorModeManager";
     import { mapEditorSelectedToolStore, mapEditorVisibilityStore } from "../../Stores/MapEditorStore";
     import Explorer from "../Exploration/Explorer.svelte";
@@ -46,8 +46,7 @@
     class="z-[500] flex flex-row items-start justify-end gap-4 absolute h-full max-w-full md:max-w-[calc(100%-18px)] top-0 end-0 pointer-events-none"
 >
     <div
-        in:fly={{ x: 100, duration: 250, delay: 300 }}
-        out:fly={{ x: 100, duration: 200, delay: 100 }}
+        transition:surface={{ x: 24, y: 0, scale: 1 }}
         class="hidden md:block"
         class:!block={$mapEditorVisibilityStore == false}
     >
@@ -69,9 +68,9 @@
                 />
             </div>
             <div
-                class="sidebar h-dvh bg-contrast/95 backdrop-blur-md p-2 md:p-4"
-                in:fly={{ x: 100, duration: 200, delay: 200 }}
-                out:fly={{ x: 100, duration: 200 }}
+                class="sidebar h-dvh k-chrome border-s border-solid border-(--k-border) p-2 md:p-4"
+                style="--k-enter-x: 24px; --k-enter-y: 0px; --k-enter-scale: 1;"
+                transition:surface
             >
                 {#if $mapEditorSelectedToolStore === EditorToolName.TrashEditor}
                     <TrashEditor />

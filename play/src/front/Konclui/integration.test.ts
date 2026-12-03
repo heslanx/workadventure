@@ -6,16 +6,21 @@ import {
     registerAppFrame,
     registerMapTools,
     registerSceneExtension,
+    registerSettingsOpener,
+    registerSharedMenu,
     registerWorldSpaceExtension,
     setEmbeddedChatHost,
 } from "../ExternalModule/ClientExtensionPoints";
 import type { SceneFrameContext } from "../ExternalModule/ClientExtensionPoints";
 import { registerCustomEmoteProvider } from "../Phaser/Entity/CustomEmotes";
 import { registerReactionsMenu } from "../ExternalModule/ReactionsMenuPort";
+import { menuVisiblilityStore } from "../Stores/MenuStore";
 import { installKonclui } from "./integration";
 import { createBrowserEffectsPort } from "./Ambience/phaser/browserEffectsPort";
 import { gameActions } from "./Preferences/phaser/gameActions";
 import { installGameCommands } from "./Preferences/stores/gameCommands";
+import { openPreferences } from "./Preferences/stores/preferencesStore";
+import { sharedMenu } from "./OfficeMenu/components/sharedMenu";
 import { cameraSceneAdapter } from "./OfficeMenu/phaser/cameraSceneAdapter";
 import { mapToolsAdapter } from "./OfficeMenu/phaser/mapToolsAdapter";
 import { installCameraScene } from "./OfficeMenu/stores/cameraScene";
@@ -48,6 +53,9 @@ vi.mock("./Ambience/phaser/browserEffectsPort", () => ({ createBrowserEffectsPor
 vi.mock("./Preferences/components/PreferencesHost.svelte", () => ({ default: {} }));
 vi.mock("./Preferences/phaser/gameActions", () => ({ gameActions: { openNameEditor: vi.fn() } }));
 vi.mock("./Preferences/stores/gameCommands", () => ({ installGameCommands: vi.fn() }));
+vi.mock("./Preferences/stores/preferencesStore", () => ({ openPreferences: vi.fn() }));
+vi.mock("../Stores/MenuStore", () => ({ menuVisiblilityStore: { set: vi.fn() } }));
+vi.mock("./OfficeMenu/components/sharedMenu", () => ({ sharedMenu: { row: vi.fn() } }));
 vi.mock("./OfficeMenu/phaser/cameraSceneAdapter", () => ({ cameraSceneAdapter: { openCameraScene: vi.fn() } }));
 vi.mock("./OfficeMenu/stores/cameraScene", () => ({ installCameraScene: vi.fn() }));
 vi.mock("./OfficeMenu/phaser/mapToolsAdapter", () => ({ mapToolsAdapter: { equip: vi.fn() } }));
@@ -88,6 +96,8 @@ vi.mock("../ExternalModule/ClientExtensionPoints", () => ({
     registerActionBar: vi.fn(),
     registerMapTools: vi.fn(),
     registerSceneExtension: vi.fn(),
+    registerSettingsOpener: vi.fn(),
+    registerSharedMenu: vi.fn(),
     registerWorldSpaceExtension: vi.fn(),
     setEmbeddedChatHost: vi.fn(),
 }));
@@ -117,6 +127,17 @@ describe("installKonclui", () => {
             "konclui.desks",
             "konclui.tileInteraction",
         ]);
+    });
+
+    it("points every settings entry at the preferences dialog, on the section it asks for, and shares the menu rows", () => {
+        installKonclui();
+
+        expect(registerSharedMenu).toHaveBeenCalledExactlyOnceWith(sharedMenu);
+        expect(registerSettingsOpener).toHaveBeenCalledTimes(1);
+        const from = {} as HTMLElement;
+        vi.mocked(registerSettingsOpener).mock.calls[0][0]({ pane: "microphone", from });
+        expect(menuVisiblilityStore.set).toHaveBeenCalledWith(false);
+        expect(openPreferences).toHaveBeenCalledExactlyOnceWith("microphone", from);
     });
 
     it("feeds the presence store from the one presence extension, so the pill and the place chip share one walk of the scene", () => {

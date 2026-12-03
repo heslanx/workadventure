@@ -156,7 +156,11 @@ export interface ChatConversation {
     readonly activateVisibleProfileSync?: () => () => void;
     readonly messages: Readable<readonly ChatMessage[]>;
     readonly timelineItems: Readable<readonly ChatTimelineItem[]>;
-    readonly sendMessage: (message: string) => void;
+    /**
+     * Rejects when the message could not be sent. The caller then gives the text back to the member and offers a retry:
+     * a failed send must leave nothing behind in the room that would be sent a second time later.
+     */
+    readonly sendMessage: (message: string) => void | Promise<void>;
     /** Who the composer offers to mention after an "@". Only subscribed to once an "@" is typed. */
     readonly mentionCandidates?: Readable<readonly MentionCandidate[]>;
     readonly sendFiles: (files: FileList) => Promise<void>;
@@ -336,7 +340,8 @@ export interface ChatMessageReaction {
     readonly users: MapStore<string, ChatUser>;
     // Key of the current user in `users`
     readonly myChatId: string;
-    readonly react: () => void;
+    /** Rejects when the server refused the change: the reaction on screen is then still what it was. */
+    readonly react: () => void | Promise<void>;
     readonly reacted: Readable<boolean>;
     readonly canReact: Readable<boolean>;
     readonly component: {

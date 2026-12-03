@@ -28,7 +28,7 @@
 
 <div
     data-testid="raise-hand-space-picker"
-    class="bg-contrast/95 backdrop-blur-md rounded-md shadow-lg p-2 max-w-96 overflow-auto flex flex-col gap-1"
+    class="k-chrome rounded-lg p-2 max-w-96 overflow-auto flex flex-col gap-1"
     use:clickOutside={() => onclose?.()}
 >
     <div class="text-sm font-semibold text-white px-2 pb-1">

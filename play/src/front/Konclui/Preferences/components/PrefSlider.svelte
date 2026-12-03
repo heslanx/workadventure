@@ -1,4 +1,6 @@
 <script lang="ts">
+    import PrefNote from "./PrefNote.svelte";
+
     interface Props {
         title: string;
         hint?: string;
@@ -19,12 +21,14 @@
 </script>
 
 <div class="k-pref-item k-pref-stack">
-    <span class="k-pref-text">
+    <!-- A press on the title or the note puts the focus on the slider. -->
+    <label class="k-pref-text" for="{id}-control">
         <b id="{id}-title">{title}</b>
-        {#if hint}<small id="{id}-hint">{hint}</small>{/if}
-    </span>
+        <PrefNote id="{id}-hint" text={hint} />
+    </label>
     <span class="k-pref-range">
         <input
+            id="{id}-control"
             type="range"
             min="0"
             max="1"

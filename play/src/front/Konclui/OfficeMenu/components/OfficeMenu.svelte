@@ -3,10 +3,13 @@
     import { LL } from "../../../../i18n/i18n-svelte";
     import { glide } from "../../../Utils/glide";
     import { surface } from "../../../Utils/surfaceTransition";
+    import type {
+        SharedMenuRow,
+        SharedMenuRowId,
+        SharedStatusRow,
+    } from "../../../ExternalModule/ClientExtensionPoints";
     import MenuGroup from "../../Controls/components/MenuGroup.svelte";
     import MenuRow from "../../Controls/components/MenuRow.svelte";
-    import { openCompanionEditor, openNameEditor, openWokaEditor } from "../../Preferences/stores/gameCommands";
-    import { openPreferences } from "../../Preferences/stores/preferencesStore";
     import {
         entryKey,
         rowAfter,
@@ -15,30 +18,23 @@
         type MenuGroupId,
         type StatusChoice,
     } from "../domain/officeMenu";
-    import { openCameraScene } from "../stores/cameraScene";
     import { broadcastModeStore, openGlobalMessage } from "../stores/globalMessage";
     import { mapEditorOnStore, mapExplorerOnStore, toggleMapEditor, toggleMapExplorer } from "../stores/mapTools";
     import { menuGroupsStore } from "../stores/menuGroupsStore";
     import { chooseStatus, dotColorOf, statusStateStore } from "../stores/menuStatus";
     import { copyOfficeLink } from "../stores/officeLink";
     import { closeOfficeMenu, isOfficeMenuOpener, officeMenuOpenStore } from "../stores/officeMenuStore";
-    import {
-        IconCamera,
-        IconLink,
-        IconMapEditor,
-        IconMapSearch,
-        IconPencil,
-        IconSettings,
-        IconSpeakerPhone,
-        IconUserEdit,
-        IconUserPlus,
-    } from "@wa-icons";
+    import { sharedGroupTitle, sharedRowOf, statusRowOf } from "./sharedMenu";
+    import StatusRow from "./StatusRow.svelte";
+    import { IconCheck, IconLink, IconMapEditor, IconMapSearch, IconSpeakerPhone } from "@wa-icons";
 
     // The menu the logo opens (the reference's `kmh-menu`): your status, your profile, the settings and the tools of
-    // the room, in one place. Each row does what the upstream screen it comes from does. The panel is a menu: the
-    // arrow keys, Home and End move between the rows, Esc and Tab close it and hand the focus back to the logo, and a
-    // press anywhere else closes it. The box carries upstream's `block-user-action`: while the focus is inside it,
-    // the game's keys are held, so an arrow moves the row and not the player.
+    // the room, in one place. Each row does what the upstream screen it comes from does. The rows it shares with the
+    // dock avatar's profile menu (the status list, the name, the avatar, the companion, the camera and microphone, the
+    // settings) come from `sharedMenu.ts`, which that menu reads too, so each is one row in two places.
+    // The panel is a menu: the arrow keys, Home and End move between the rows, Esc and Tab close it and hand the focus
+    // back to the logo, and a press anywhere else closes it. The box carries upstream's `block-user-action`: while the
+    // focus is inside it, the game's keys are held, so an arrow moves the row and not the player.
 
     const id = $props.id();
     let panel: HTMLDivElement | undefined = $state();
@@ -55,16 +51,16 @@
     let locked = $derived($statusStateStore.locked);
 
     let groupTitles = $derived<Record<MenuGroupId, string>>({
-        status: t.statusGroup(),
-        profile: t.profileGroup(),
-        settings: t.settingsGroup(),
+        status: sharedGroupTitle("status", $LL),
+        profile: sharedGroupTitle("profile", $LL),
+        settings: sharedGroupTitle("settings", $LL),
         tools: t.toolsGroup(),
     });
-    let statusLabels = $derived<Record<StatusChoice, string>>({
-        online: t.online(),
-        busy: t.busy(),
-        away: t.away(),
-        doNotDisturb: t.doNotDisturb(),
+    let statusRows = $derived<Record<StatusChoice, SharedStatusRow>>({
+        online: statusRowOf("online", $LL),
+        busy: statusRowOf("busy", $LL),
+        away: statusRowOf("away", $LL),
+        doNotDisturb: statusRowOf("doNotDisturb", $LL),
     });
     let noticeShown = $derived(feedback ?? lastFeedback);
     let noticeText = $derived(
@@ -112,8 +108,7 @@
         try {
             await copyOfficeLink();
             showFeedback("copied");
-        } catch (error: unknown) {
-            console.error("[konclui] office menu: could not copy the office link", error);
+        } catch {
             showFeedback("failed");
         }
     }
@@ -138,16 +133,35 @@
         run: () => void;
         on?: () => boolean;
     }
+
+    function leaveThenRun(row: SharedMenuRow): void {
+        leave();
+        row.run();
+    }
+
+    /** A row the profile menu lists too: its text, icon and action are the shared row's. */
+    function sharedAction(id: SharedMenuRowId, run: (row: SharedMenuRow) => void): ActionRow {
+        return {
+            label: () => sharedRowOf(id, $LL).label,
+            get icon() {
+                return sharedRowOf(id, $LL).icon;
+            },
+            run: () => run(sharedRowOf(id, $LL)),
+        };
+    }
     const actionRows: Record<MenuActionId, ActionRow> = {
-        editName: { label: () => t.editName(), icon: IconPencil, run: leaveThen(openNameEditor) },
-        avatar: { label: () => t.avatar(), icon: IconUserEdit, run: leaveThen(openWokaEditor) },
-        companion: { label: () => t.companion(), icon: IconUserPlus, run: leaveThen(openCompanionEditor) },
+        editName: sharedAction("editName", leaveThenRun),
+        avatar: sharedAction("avatar", leaveThenRun),
+        companion: sharedAction("companion", leaveThenRun),
         // The screen upstream's profile menu opens for "Edit cam / mic", with the preview and the save button.
-        cameraMicrophone: { label: () => t.cameraMicrophone(), icon: IconCamera, run: leaveThen(openCameraScene) },
-        settings: { label: () => t.allSettings(), icon: IconSettings, run: () => openPreferences(undefined, leave()) },
+        cameraMicrophone: sharedAction("cameraMicrophone", leaveThenRun),
+        // The dialog gives the focus back to the logo, which `leave()` hands over.
+        settings: sharedAction("settings", (row) => row.run(leave())),
         shareLink: {
             label: () => t.shareLink(),
-            icon: IconLink,
+            get icon() {
+                return feedback === "copied" ? IconCheck : IconLink;
+            },
             run: () => {
                 shareLink().catch((error: unknown) => console.error(error));
             },
@@ -237,7 +251,8 @@
                     {#each group.entries as entry (entryKey(entry))}
                         {@const index = keys.indexOf(entryKey(entry))}
                         {#if entry.kind === "status"}
-                            <MenuRow
+                            {@const status = statusRows[entry.choice]}
+                            <StatusRow
                                 role="menuitemradio"
                                 aria-checked={$statusStateStore.choice === entry.choice}
                                 aria-disabled={locked}
@@ -246,16 +261,11 @@
                                 data-testid="office-menu-status-{entry.choice}"
                                 onfocus={() => (active = index)}
                                 onclick={() => activate(entry)}
-                                label={statusLabels[entry.choice]}
+                                label={status.label}
+                                hint={status.hint}
+                                dotColor={dotColorOf(entry.choice)}
                                 marked={$statusStateStore.choice === entry.choice}
-                            >
-                                {#snippet lead()}
-                                    <i
-                                        class="block size-2.5 rounded-full"
-                                        style="background-color: {dotColorOf(entry.choice)}"
-                                    ></i>
-                                {/snippet}
-                            </MenuRow>
+                            />
                         {:else}
                             {@const row = actionRows[entry.id]}
                             {@const Icon = row.icon}

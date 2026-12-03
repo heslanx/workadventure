@@ -436,6 +436,45 @@ describe("the preference sections", () => {
     const media = "konclui.preferences.media";
     const sounds = "konclui.preferences.sounds";
 
+    it("groups the audio and video rows by what they are for, the daily ones first and the expert switches last", () => {
+        show(MediaPane);
+
+        // The camera test and the background picker are stand-ins here, so the sections that hold only them have no rows.
+        const sections = [...target.querySelectorAll<HTMLElement>("section.k-pref-block")].map((section) => ({
+            title: section.querySelector("h3")?.textContent,
+            rows: [...section.querySelectorAll(".k-pref-item .k-pref-text > b")].map((title) => title.textContent),
+        }));
+
+        const M = "konclui.preferences.media";
+        expect(sections).toEqual([
+            { title: `${M}.devices`, rows: [`${M}.camera`, `${M}.microphone`] },
+            { title: `${M}.background`, rows: [] },
+            { title: `${M}.microphoneSection`, rows: [`${M}.noise`] },
+            { title: `${M}.video`, rows: [`${M}.videoQuality`] },
+            { title: `${M}.screen`, rows: [`${M}.screenQuality`, `${M}.bandwidth`] },
+            { title: `${M}.hidden`, rows: [`${M}.cameraHidden`, `${M}.microphoneHidden`] },
+            { title: `${M}.advanced`, rows: [`${M}.autoGain`, `${M}.echo`, `${M}.stats`] },
+        ]);
+    });
+
+    it("shows the noise options with the noise switch and the browser's own reduction with the expert switches", () => {
+        writableMock(noiseSuppressionEnabledStore).set(true);
+        writableMock(voiceIsolationSupportedStore).set(true);
+        browserNoiseSuppressionSupportedStore.set(true);
+        show(MediaPane);
+
+        const M = "konclui.preferences.media";
+        const rows = (title: string) => {
+            const section = [...target.querySelectorAll<HTMLElement>("section.k-pref-block")].find(
+                (element) => element.querySelector("h3")?.textContent === title,
+            );
+            return [...(section?.querySelectorAll(".k-pref-item .k-pref-text > b") ?? [])].map((b) => b.textContent);
+        };
+
+        expect(rows(`${M}.microphoneSection`)).toEqual([`${M}.noise`, `${M}.noiseMode`, `${M}.noiseEngine`]);
+        expect(rows(`${M}.advanced`)).toEqual([`${M}.autoGain`, `${M}.echo`, `${M}.browserNoise`, `${M}.stats`]);
+    });
+
     it("sends the video quality and the screen quality each to its own store", () => {
         show(MediaPane);
 

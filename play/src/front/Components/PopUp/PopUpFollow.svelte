@@ -83,7 +83,7 @@
     {/if}
 
     {#if $followStateStore === "ending"}
-        <div class="w-56 min-h-10 bottom-12 text-center z-[150] bg-contrast/95 backdrop-blur rounded-lg text-white">
+        <div class="w-56 min-h-10 bottom-12 text-center z-[150] rounded-lg text-white">
             <div>{$LL.follow.interactMenu.title.interact()}</div>
             {#if $followRoleStore === "follower"}
                 <div class="m-1">{$LL.follow.interactMenu.stop.follower({ leader: name($followUsersStore[0]) })}</div>
@@ -188,7 +188,8 @@
                         event.preventDefault();
                         reset();
                     }}
-                    >{$LL.actionbar.help.unfollow.title()}
+                >
+                    {$LL.actionbar.help.unfollow.title()}
                 </Button>
             {:else if $followUsersStore.length === 1}
                 <Button
@@ -199,7 +200,8 @@
                         event.preventDefault();
                         reset();
                     }}
-                    >{$LL.actionbar.help.unfollow.title()}
+                >
+                    {$LL.actionbar.help.unfollow.title()}
                 </Button>
             {:else if $followUsersStore.length > 2}
                 <Button
@@ -210,7 +212,8 @@
                         event.preventDefault();
                         reset();
                     }}
-                    >{$LL.actionbar.cancel()}
+                >
+                    {$LL.actionbar.cancel()}
                 </Button>
             {/if}
         {/if}

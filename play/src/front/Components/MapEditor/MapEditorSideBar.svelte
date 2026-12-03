@@ -128,7 +128,7 @@
                     width="w-4.5"
                     strokeColor="stroke-white"
                     fillColor="fill-transparent"
-                    classList={`aspect-ratio transition-all motion-reduce:transition-none ${direction === "rtl" ? "rotate-180" : ""} ${
+                    classList={`aspect-ratio transition-transform motion-reduce:transition-none ${direction === "rtl" ? "rotate-180" : ""} ${
                         $mapEditorVisibilityStore ? "" : "rotate-180"
                     }`}
                 />
@@ -153,7 +153,7 @@
                         <ToolIcon aria-hidden="true" />
                     </button>
                     <div
-                        class=" bg-contrast/90 backdrop-blur-xl text-white tooltip absolute text-nowrap px-2 py-1 text-sm invisible opacity-0 transition-all motion-reduce:transition-none peer-hover:visible peer-hover:opacity-100 peer-focus-visible:visible peer-focus-visible:opacity-100 rounded top-1/2 -translate-y-1/2 right-11"
+                        class="bg-contrast/90 text-white tooltip absolute text-nowrap px-2 py-1 text-sm invisible opacity-0 transition-opacity motion-reduce:transition-none peer-hover:visible peer-hover:opacity-100 peer-focus-visible:visible peer-focus-visible:opacity-100 rounded top-1/2 -translate-y-1/2 right-11"
                     >
                         {tool.tooltiptext}
                     </div>

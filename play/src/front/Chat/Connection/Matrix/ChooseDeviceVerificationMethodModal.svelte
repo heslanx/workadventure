@@ -2,6 +2,7 @@
     import Popup from "../../../Components/Modal/Popup.svelte";
     import Button from "../../../Components/UI/Button.svelte";
     import LL from "../../../../i18n/i18n-svelte";
+    import { warningMessageStore } from "../../../Stores/ErrorStore";
     import { matrixSecurity } from "./MatrixSecurity";
     import VerificationMethodCard from "./VerificationMethodCard.svelte";
     import { IconDevices, IconKey } from "@wa-icons";
@@ -13,9 +14,12 @@
 
     let { isOpen }: Props = $props();
 
+    // The choice closes at once and the flow goes on in its own dialogs: when it cannot even start, the member
+    // is told here, so the press does not look like it did nothing.
     function startVerificationWithPassphrase() {
         matrixSecurity.initClientCryptoConfiguration().catch((error) => {
             console.error("Failed to startVerificationWithPassphrase : ", error);
+            warningMessageStore.addWarningMessage($LL.chat.e2ee.configureFailed(), { closable: true });
         });
         modals.close();
     }
@@ -23,6 +27,9 @@
     function startVerificationWithOtherDevice() {
         matrixSecurity.verifyOwnDevice().catch((error) => {
             console.error("Failed to verify own device : ", error);
+            warningMessageStore.addWarningMessage($LL.chat.askStartVerificationModal.startFailed(), {
+                closable: true,
+            });
         });
         modals.close();
     }

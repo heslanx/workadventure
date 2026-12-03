@@ -6,6 +6,8 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
     import { LL } from "../../../i18n/i18n-svelte";
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
     import { showModalGlobalComminucationVisibilityStore } from "../../Stores/ModalStore";
     import { gameManager } from "../../Phaser/Game/GameManager";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
@@ -50,12 +52,19 @@
     );
     let previewDate = new Date();
 
+    const uid = $props.id();
+    const titleId = `announcement-title-${uid}`;
+
     function close() {
         showModalGlobalComminucationVisibilityStore.set(false);
     }
 
     function onKeyDown(e: KeyboardEvent) {
-        if (e.key === "Escape") close();
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            close();
+        }
     }
 
     function setAudience(world: boolean) {
@@ -92,30 +101,47 @@
 <svelte:window onkeydown={onKeyDown} />
 
 <div
-    class="absolute z-[308] w-full h-full inset-0 flex items-center justify-center overflow-hidden pointer-events-none"
+    class="k-scrim pointer-events-auto z-[308]"
+    role="presentation"
+    onpointerdown={(event) => {
+        if (event.target === event.currentTarget) {
+            close();
+        }
+    }}
 >
+    <div class="k-scrim-dim" aria-hidden="true" transition:surface={{ x: 0, y: 0, scale: 1 }}></div>
     <div
-        class="pointer-events-auto bg-contrast/95 backdrop-blur rounded-md max-h-screen overflow-y-auto w-full md:w-[46rem] text-white"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabindex="-1"
+        use:focusTrap
+        transition:surface
+        class="pointer-events-auto k-chrome k-dialog max-w-[46rem] k-scroll-y overscroll-contain text-(--k-fg)"
         data-testid="announcement-composer"
     >
-        <header class="flex flex-row items-center justify-between p-4 pb-2">
-            <h2 class="text-base md:text-xl m-0 flex items-center gap-2">
+        <header
+            class="flex flex-row items-center justify-between border-b border-solid border-(--k-border-subtle) p-4 pb-3"
+        >
+            <h2 id={titleId} class="text-base md:text-xl m-0 flex items-center gap-2 text-(--k-fg)">
                 <IconMessageShare font-size="22" aria-hidden="true" />
                 {$LL.megaphone.announcement.title()}
             </h2>
             <ButtonClose onclick={close} />
         </header>
 
-        <div class="flex flex-col gap-4 p-4 pt-2">
+        <div class="flex flex-col gap-4 p-4">
             <!-- The audience first: it is the heaviest choice. -->
             <section>
-                <h3 class="text-sm uppercase text-white/60 mb-2">{$LL.megaphone.announcement.audience()}</h3>
-                <div class="flex gap-2" role="radiogroup">
+                <h3 class="text-sm uppercase text-(--k-fg-muted) mb-2">{$LL.megaphone.announcement.audience()}</h3>
+                <div class="flex flex-wrap gap-2" role="radiogroup">
                     <button
                         type="button"
                         role="radio"
                         aria-checked={!broadcastToWorld}
-                        class="btn btn-sm {broadcastToWorld ? 'btn-ghost btn-light' : 'btn-light'}"
+                        class="k-focus-ring btn btn-sm min-h-11 {broadcastToWorld
+                            ? 'btn-ghost btn-light'
+                            : 'btn-light'}"
                         onclick={() => setAudience(false)}
                     >
                         {$LL.megaphone.announcement.thisRoom()}
@@ -124,7 +150,9 @@
                         type="button"
                         role="radio"
                         aria-checked={broadcastToWorld}
-                        class="btn btn-sm {broadcastToWorld ? 'btn-light' : 'btn-ghost btn-light'}"
+                        class="k-focus-ring btn btn-sm min-h-11 {broadcastToWorld
+                            ? 'btn-light'
+                            : 'btn-ghost btn-light'}"
                         onclick={() => setAudience(true)}
                     >
                         {$LL.megaphone.announcement.wholeWorld()}
@@ -144,7 +172,7 @@
             </section>
 
             <section>
-                <h3 class="text-sm uppercase text-white/60 mb-2 flex items-center gap-1">
+                <h3 class="text-sm uppercase text-(--k-fg-muted) mb-2 flex items-center gap-1">
                     <IconMapPin font-size="16" aria-hidden="true" />
                     {$LL.megaphone.announcement.place()}
                 </h3>
@@ -155,13 +183,13 @@
                     {/each}
                 </Select>
                 {#if places.length === 0}
-                    <p class="text-xs text-white/60 mt-1 mb-0">{$LL.megaphone.announcement.noPlaceOnMap()}</p>
+                    <p class="text-xs text-(--k-fg-muted) mt-1 mb-0">{$LL.megaphone.announcement.noPlaceOnMap()}</p>
                 {/if}
             </section>
 
             {#if delta}
                 <section>
-                    <h3 class="text-sm uppercase text-white/60 mb-2">{$LL.megaphone.announcement.preview()}</h3>
+                    <h3 class="text-sm uppercase text-(--k-fg-muted) mb-2">{$LL.megaphone.announcement.preview()}</h3>
                     <AnnouncementCard
                         text={delta}
                         {senderName}

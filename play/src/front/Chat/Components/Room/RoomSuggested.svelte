@@ -58,7 +58,7 @@
 </script>
 
 <div
-    class="wa-chat-item text-md flex gap-2 flex-row items-center transition-all hover:bg-white/10 hover:rounded hover:!cursor-pointer px-2 py-2"
+    class="wa-chat-item text-md flex gap-2 flex-row items-center transition-colors hover:bg-(--k-hover) rounded-(--k-radius-inner) hover:!cursor-pointer px-2 py-2"
     data-testid="userInvitation"
 >
     <div class="relative shrink-0">
@@ -66,7 +66,9 @@
     </div>
     <div class="m-0 grow min-w-0">
         <div class="text-sm font-bold truncate" title={roomName}>
-            {#each nameChunks as chunk (chunk.key)}<span class:text-light-blue={chunk.match}>{chunk.text}</span>{/each}
+            {#each nameChunks as chunk (chunk.key)}<span class={chunk.match ? "text-(--k-accent)" : ""}>
+                    {chunk.text}
+                </span>{/each}
         </div>
         {#if roomInformation.folderName || roomInformation.topic || memberCount}
             <!-- Only the topic is cut: the folder and the member count stay readable on narrow chats. -->

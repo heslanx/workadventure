@@ -64,7 +64,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.personalAreaPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.personalAreaPropertyData.description()}
-        style={`z-index: 310;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 310;"
+        active={isActive}
         testId="personalAreaPropertyData"
         {disabled}
         onclick={(event) => {
@@ -77,7 +78,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.restrictedRightsPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.restrictedRightsPropertyData.rightTitle()}
-        style={`z-index: 300;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 300;"
+        active={isActive}
         testId="restrictedRightsPropertyData"
         {disabled}
         onclick={(event) => {
@@ -91,7 +93,8 @@
         headerText={$LL.mapEditor.properties.focusable.label()}
         descriptionText={$LL.mapEditor.properties.focusable.description()}
         img={IconZoomInArea}
-        style={`z-index: 280;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 280;"
+        active={isActive}
         testId="focusable"
         {disabled}
         onclick={(event) => {
@@ -104,7 +107,8 @@
         headerText={$LL.mapEditor.properties.highlight.label()}
         descriptionText={$LL.mapEditor.properties.highlight.description()}
         img={IconFocus}
-        style={`z-index: 280;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 280;"
+        active={isActive}
         testId="highlight"
         {disabled}
         onclick={(event) => {
@@ -117,7 +121,8 @@
         headerText={$LL.mapEditor.properties.silent.label()}
         descriptionText={$LL.mapEditor.properties.silent.description()}
         img={IconMicrophoneOff}
-        style={`z-index: 270;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 270;"
+        active={isActive}
         {disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -130,7 +135,8 @@
         headerText={$LL.mapEditor.properties.jitsiRoomProperty.label()}
         descriptionText={$LL.mapEditor.properties.jitsiRoomProperty.description()}
         img={jitsiPng}
-        style={`z-index: 260;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 260;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -143,7 +149,8 @@
         headerText={$LL.mapEditor.properties.speakerMegaphone.label()}
         descriptionText={$LL.mapEditor.properties.speakerMegaphone.description()}
         img={IconMicrophone}
-        style={`z-index: 250;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 250;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -156,7 +163,8 @@
         headerText={$LL.mapEditor.properties.listenerMegaphone.label()}
         descriptionText={$LL.mapEditor.properties.listenerMegaphone.description()}
         img={IconEar}
-        style={`z-index: 240;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 240;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -168,7 +176,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.start.label()}
         descriptionText={$LL.mapEditor.properties.start.description()}
-        style={`z-index: 230;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 230;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -181,7 +190,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.exit.label()}
         descriptionText={$LL.mapEditor.properties.exit.description()}
-        style={`z-index: 220;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 220;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -194,7 +204,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.playAudio.label()}
         descriptionText={$LL.mapEditor.properties.playAudio.description()}
-        style={`z-index: 210;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 210;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -207,7 +218,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.openWebsite.label()}
         descriptionText={$LL.mapEditor.properties.openWebsite.description()}
-        style={`z-index: 200;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 200;"
+        active={isActive}
         onclick={(event) => {
             onclick?.(event);
         }}
@@ -223,7 +235,8 @@
             ? $LL.mapEditor.properties.klaxoon.description()
             : $LL.mapEditor.properties.klaxoon.disabled()}
         img={klaxoonSvg}
-        style={`z-index: 170;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 170;"
+        active={isActive}
         disabled={!applicationManager.klaxoonToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -238,7 +251,8 @@
             ? $LL.mapEditor.properties.youtube.description()
             : $LL.mapEditor.properties.youtube.disabled()}
         img={youtubeSvg}
-        style={`z-index: 160;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 160;"
+        active={isActive}
         disabled={!applicationManager.youtubeToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -253,7 +267,8 @@
             ? $LL.mapEditor.properties.googleDrive.description()
             : $LL.mapEditor.properties.googleDrive.disabled()}
         img={googleDriveSvg}
-        style={`z-index: 150;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 150;"
+        active={isActive}
         disabled={!applicationManager.googleDriveToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -268,7 +283,8 @@
             ? $LL.mapEditor.properties.googleDocs.description()
             : $LL.mapEditor.properties.googleDocs.disabled()}
         img={googleDocsSvg}
-        style={`z-index: 140;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 140;"
+        active={isActive}
         disabled={!applicationManager.googleDocsToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -283,7 +299,8 @@
             ? $LL.mapEditor.properties.googleSheets.description()
             : $LL.mapEditor.properties.googleSheets.disabled()}
         img={googleSheetsSvg}
-        style={`z-index: 130;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 130;"
+        active={isActive}
         disabled={!applicationManager.googleSheetsToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -298,7 +315,8 @@
             ? $LL.mapEditor.properties.googleSlides.description()
             : $LL.mapEditor.properties.googleSlides.disabled()}
         img={googleSlidesSvg}
-        style={`z-index: 120;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 120;"
+        active={isActive}
         disabled={!applicationManager.googleSlidesToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -313,7 +331,8 @@
             ? $LL.mapEditor.properties.eraser.description()
             : $LL.mapEditor.properties.eraser.disabled()}
         img={eraserSvg}
-        style={`z-index: 110;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 110;"
+        active={isActive}
         disabled={!applicationManager.eraserToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -329,7 +348,8 @@
             ? $LL.mapEditor.properties.excalidraw.description()
             : $LL.mapEditor.properties.excalidraw.disabled()}
         img={excalidrawSvg}
-        style={`z-index: 100;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 100;"
+        active={isActive}
         disabled={!applicationManager.excalidrawToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -345,7 +365,8 @@
             ? $LL.mapEditor.properties.cards.description()
             : $LL.mapEditor.properties.cards.disabled()}
         img={cardsPng}
-        style={`z-index: 100;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 100;"
+        active={isActive}
         disabled={!applicationManager.cardsToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -361,7 +382,8 @@
             ? $LL.mapEditor.properties.tldraw.description()
             : $LL.mapEditor.properties.tldraw.disabled()}
         img={tldrawsJpeg}
-        style={`z-index: 100;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 100;"
+        active={isActive}
         disabled={!applicationManager.tldrawToolActivated || disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -387,7 +409,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.matrixRoomPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.matrixRoomPropertyData.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
         testId="matrixRoomPropertyData"
         {disabled}
         onclick={(event) => {
@@ -401,7 +424,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.tooltipPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.tooltipPropertyData.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
         {disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -414,7 +438,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.openFile.label()}
         descriptionText={$LL.mapEditor.properties.openFile.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
         testId="openFile"
         {disabled}
         onclick={(event) => {
@@ -427,12 +452,13 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.livekitRoomProperty.label()}
         descriptionText={$LL.mapEditor.properties.livekitRoomProperty.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
+        testId="livekitRoomProperty"
         {disabled}
         onclick={(event) => {
             onclick?.(event);
         }}
-        testId="livekitRoomProperty"
         img={IconUsersGroup}
     />
 {/if}
@@ -441,7 +467,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.maxUsersInAreaPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.maxUsersInAreaPropertyData.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
         {disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -455,7 +482,8 @@
     <AddPropertyButton
         headerText={$LL.mapEditor.properties.lockableAreaPropertyData.label()}
         descriptionText={$LL.mapEditor.properties.lockableAreaPropertyData.description()}
-        style={`z-index: 180;${isActive ? "background-color: #4156f6;" : ""}`}
+        style="z-index: 180;"
+        active={isActive}
         {disabled}
         onclick={(event) => {
             onclick?.(event);
@@ -471,6 +499,7 @@
             descriptionText={app.description}
             img={app.image}
             style={`z-index: ${1 + index};`}
+            active={isActive}
             {disabled}
             onclick={(event) => {
                 onclick?.(event);

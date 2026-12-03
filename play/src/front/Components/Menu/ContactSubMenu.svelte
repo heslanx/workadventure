@@ -1,16 +1,6 @@
 <script lang="ts">
     import { LL } from "../../../i18n/i18n-svelte";
     import { contactPageStore } from "../../Stores/MenuStore";
-
-    function goToGettingStarted() {
-        const sparkHost = "https://workadventu.re/getting-started";
-        window.open(sparkHost, "_blank");
-    }
-
-    function goToBuildingMap() {
-        const sparkHost = "https://workadventu.re/map-building/";
-        window.open(sparkHost, "_blank");
-    }
 </script>
 
 <div>
@@ -26,25 +16,29 @@
                 style="color-scheme: auto"
             ></iframe>
         {:else}
-            <section>
-                <h3 class="blue-title">{$LL.menu.contact.gettingStarted.title()}</h3>
-                <p>{$LL.menu.contact.gettingStarted.description()}</p>
-                <div class="centered-column">
-                    <button type="button" class="light hit-area" onclick={goToGettingStarted}>
-                        {$LL.menu.contact.gettingStarted.title()}</button
-                    >
-                </div>
-            </section>
+            <div class="flex flex-col gap-4 p-4 text-(--k-fg)">
+                <section
+                    class="rounded-(--k-radius-menu) border border-solid border-(--k-border) bg-(--k-elevated) p-4"
+                >
+                    <h3 class="m-0 text-base font-semibold text-(--k-fg)">
+                        {$LL.menu.contact.gettingStarted.title()}
+                    </h3>
+                    <p class="mt-2 mb-0 text-sm text-(--k-fg-2)">
+                        {$LL.menu.contact.gettingStarted.description()}
+                    </p>
+                </section>
 
-            <section>
-                <h3 class="blue-title">{$LL.menu.contact.createMap.title()}</h3>
-                <p>{$LL.menu.contact.createMap.description()}</p>
-                <div class="centered-column">
-                    <button type="button" class="light hit-area" onclick={goToBuildingMap}>
-                        {$LL.menu.contact.createMap.title()}</button
-                    >
-                </div>
-            </section>
+                <section
+                    class="rounded-(--k-radius-menu) border border-solid border-(--k-border) bg-(--k-elevated) p-4"
+                >
+                    <h3 class="m-0 text-base font-semibold text-(--k-fg)">
+                        {$LL.menu.contact.createMap.title()}
+                    </h3>
+                    <p class="mt-2 mb-0 text-sm text-(--k-fg-2)">
+                        {$LL.menu.contact.createMap.description()}
+                    </p>
+                </section>
+            </div>
         {/if}
     </section>
 </div>

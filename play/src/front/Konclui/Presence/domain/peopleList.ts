@@ -12,6 +12,8 @@ export interface RosterPerson {
     /** The room the session is in, as the page's address. */
     readonly playUri: string;
     readonly roomName: string | undefined;
+    /** The chat account of the session, which a direct conversation with the person is opened by. `undefined` for a guest. */
+    readonly chatId?: string | undefined;
 }
 
 /** A character the scene holds: someone in the area of interest, whose place and distance the scene knows. */
@@ -22,6 +24,8 @@ export interface NearbyRow {
     /** The status the scene last heard of, or `undefined` when it holds none. */
     readonly status: number | undefined;
     readonly place: Place | undefined;
+    /** The chat account the scene last heard of, or `undefined` when it holds none. */
+    readonly chatId?: string | undefined;
 }
 
 /** What a row of the list says about a person. */
@@ -38,6 +42,8 @@ export interface PersonRow {
     /** In another room of the world: the player cannot walk there from this map. */
     readonly elsewhere: boolean;
     readonly roomName: string | undefined;
+    /** The chat account the person is written to by, when it is known: a person without one cannot be messaged. */
+    readonly chatId?: string | undefined;
 }
 
 export interface PeopleListInput {
@@ -76,6 +82,7 @@ function nearbyRow(person: NearbyRow, roomKey: string): PersonRow {
         status: person.status,
         elsewhere: false,
         roomName: undefined,
+        chatId: person.chatId,
     };
 }
 
@@ -121,6 +128,7 @@ export function listPeople(input: PeopleListInput): PeopleList {
             status: seen?.status,
             elsewhere: person.playUri !== input.roomKey,
             roomName: person.roomName,
+            chatId: person.chatId ?? seen?.chatId,
         };
         const index = aroundIndex.get(person.spaceUserId);
         if (index === undefined) others.push(row);

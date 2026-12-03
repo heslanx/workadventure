@@ -104,7 +104,7 @@
         </div>
     </div>
 
-    <div class="flex-1 overflow-y-auto px-3 py-3">
+    <div class="flex-1 overflow-y-auto k-scroll-y overscroll-contain px-3 py-3">
         {#if hasPollRichHydrationState && ($pollRichHydrationState.status === "loading" || $pollRichHydrationState.status === "idle")}
             <div
                 class="rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-sm opacity-60"

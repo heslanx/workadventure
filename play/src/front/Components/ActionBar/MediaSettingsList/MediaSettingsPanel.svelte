@@ -26,6 +26,7 @@
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import { noiseSuppressionEnabledStore, noiseSuppressionStateStore } from "../../../Stores/NoiseSuppressionStore";
     import { handleOpenMenuEvent, settingsSubMenuTargetStore, SubMenusInterface } from "../../../Stores/MenuStore";
+    import { openSettings } from "../../../ExternalModule/ClientExtensionPoints";
     import { LL } from "../../../../i18n/i18n-svelte";
     import { showHelpCameraSettings } from "../../../Stores/HelpSettingsStore";
     import InputSwitch from "../../Input/InputSwitch.svelte";
@@ -77,8 +78,18 @@
     }
 
     function openMicrophoneSettings(): void {
-        settingsSubMenuTargetStore.set("microphone");
-        handleOpenMenuEvent(SubMenusInterface.settings);
+        // This popover closes as the settings open, and takes the gear with it: the button that opened the popover
+        // gets the focus back when they close.
+        openSettings(
+            {
+                pane: "microphone",
+                from: document.querySelector<HTMLElement>('[data-testid="media-settings-toggle-button"]') ?? undefined,
+            },
+            () => {
+                settingsSubMenuTargetStore.set("microphone");
+                handleOpenMenuEvent(SubMenusInterface.settings);
+            },
+        );
         onsettingsopened?.();
     }
 
@@ -145,7 +156,7 @@
                 {:else if $rawLocalStreamStore.type === "error"}
                     <p class={noteTitle}>{$LL.camera.startError.camera()}</p>
                 {:else}
-                    <p class={noteTitle}>{$LL.chat.loading()}...</p>
+                    <p class={noteTitle}>{$LL.chat.loading()}…</p>
                 {/if}
             </div>
             {#if $silentStore == false}
@@ -224,7 +235,7 @@
                     </span>
                 </InputSwitch>
                 {#if $noiseSuppressionStateStore.status === "initializing"}
-                    <div class="ms-14 px-3 text-sm text-white/60">
+                    <div class="ms-14 px-3 text-sm text-(--k-fg-muted)">
                         {$LL.actionbar.microphone.noiseSuppressionInitializing()}
                     </div>
                 {:else if $noiseSuppressionStateStore.status === "unsupported"}
@@ -255,7 +266,7 @@
                 {:else if $rawLocalStreamStore.type === "error"}
                     <p class={noteTitle}>{$LL.camera.startError.microphone()}</p>
                 {:else}
-                    <p class={noteTitle}>{$LL.chat.loading()}...</p>
+                    <p class={noteTitle}>{$LL.chat.loading()}…</p>
                 {/if}
             </div>
             {#if $silentStore == false}

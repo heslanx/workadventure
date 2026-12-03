@@ -46,9 +46,9 @@
             </span>
         {/if}
         <span class="min-w-0 truncate">
-            {#each parts as part, index (index)}{#if "name" in part}<span class="font-medium text-white"
-                        >{part.name}</span
-                    >{:else}{part.text}{/if}{/each}
+            {#each parts as part, index (index)}{#if "name" in part}<span class="font-medium text-white">
+                        {part.name}
+                    </span>{:else}{part.text}{/if}{/each}
         </span>
         <TypingDots />
     {/if}

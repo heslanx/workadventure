@@ -4,7 +4,9 @@
     import { getChatInteraction } from "../../ChatInteractionContext";
     import type { ChatAttachmentStatus, ChatMessage } from "../../Connection/ChatConnection";
     import LL from "../../../../i18n/i18n-svelte";
+    import { copyToClipboard } from "../../../Utils/copyToClipboard";
     import { showFloatingUi } from "../../../Utils/svelte-floatingui-show";
+    import { warningMessageStore } from "../../../Stores/ErrorStore";
     import { decodeHtmlEntities } from "../../decodeHtmlEntities";
     import EmojiButton from "./EmojiButton.svelte";
     import MessageMoreMenu from "./MessageMoreMenu.svelte";
@@ -46,8 +48,12 @@
         selectedChatMessageToEdit.set(message);
     }
 
+    // The reaction shows on the message only once the server took it: a refusal is said where the member pressed.
     function addReaction(emoji: string) {
-        message.addReaction(emoji).catch((error) => console.error(error));
+        message.addReaction(emoji).catch((error) => {
+            console.error(error);
+            warningMessageStore.addWarningMessage($LL.chat.reactionFailed(), { closable: true });
+        });
     }
 
     let { content, canDelete, canReact, canEdit } = $derived(message);
@@ -62,8 +68,11 @@
     // Proximity (bubble) messages are plain text too.
     let canCopy = $derived((message.type === "text" || message.type === "proximity") && $content.body !== "");
 
-    function copyText(): Promise<void> {
-        return navigator.clipboard.writeText(decodeHtmlEntities($content.body));
+    async function copyText(): Promise<void> {
+        const result = await copyToClipboard(decodeHtmlEntities($content.body));
+        if (!result.ok) {
+            throw result.error instanceof Error ? result.error : new Error("Clipboard unavailable");
+        }
     }
 
     const QUICK_REACTIONS = ["👍", "❤️", "😂"];
@@ -118,6 +127,8 @@
             false,
             true,
             () => (closeMoreMenu = undefined),
+            3000,
+            true,
         );
     }
 </script>
@@ -128,7 +139,7 @@
         {#each QUICK_REACTIONS as emoji (emoji)}
             <button
                 type="button"
-                class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-all cursor-pointer text-base leading-none"
+                class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-colors cursor-pointer text-base leading-none"
                 aria-label={$LL.chat.messageActions.reactWith({ emoji })}
                 title={$LL.chat.messageActions.reactWith({ emoji })}
                 onclick={() => addReaction(emoji)}
@@ -144,7 +155,7 @@
     {#if $canReply}
         <button
             type="button"
-            class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-all cursor-pointer"
+            class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-colors cursor-pointer"
             data-testid="replyToMessageButton"
             aria-label={$LL.chat.reply()}
             title={$LL.chat.reply()}
@@ -156,7 +167,7 @@
     {#if hasMoreActions}
         <button
             type="button"
-            class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-all cursor-pointer"
+            class="p-0 m-0 w-7 h-7 grid place-items-center rounded text-white/80 hover:text-white hover:bg-white/10 focus-visible:text-white focus-visible:ring-2 focus-visible:ring-white/70 transition-colors cursor-pointer"
             data-testid="moreMessageActionsButton"
             aria-label={$LL.chat.messageActions.label()}
             title={$LL.chat.messageActions.label()}

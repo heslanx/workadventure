@@ -1,5 +1,6 @@
 <script lang="ts">
     import PopupGeneric from "../Modal/Popup.svelte";
+    import Button from "../UI/Button.svelte";
     import LL from "../../../i18n/i18n-svelte";
     import { modals } from "@wa-modals";
 
@@ -15,31 +16,48 @@
 
 <PopupGeneric {isOpen}>
     {#snippet title()}
-        <h1>{$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.title()}</h1>
+        <h2 class="m-0 text-lg font-bold text-(--k-fg)">
+            {$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.title()}
+        </h2>
     {/snippet}
     {#snippet content()}
-        <div class="whitespace-nowrap">
+        <p class="m-0 text-sm text-(--k-fg-2) text-center">
             {$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.description()}
-        </div>
+        </p>
     {/snippet}
     {#snippet action()}
-        <button
-            onclick={() => {
-                onDeleteEntities();
-                modals.close();
-            }}>{$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.remove()}</button
-        >
-        <button
-            onclick={() => {
-                onKeepEntities();
-                modals.close();
-            }}>{$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.keep()}</button
-        >
-        <button
-            onclick={() => {
-                onCancel();
-                modals.close();
-            }}>{$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.cancel()}</button
-        >
+        <div class="flex flex-wrap items-center justify-end gap-2 w-full">
+            <Button
+                variant="light"
+                appearance="ghost"
+                class="flex-1 min-h-11"
+                onclick={() => {
+                    onCancel();
+                    modals.close();
+                }}
+            >
+                {$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.cancel()}
+            </Button>
+            <Button
+                variant="secondary"
+                class="flex-1 min-h-11"
+                onclick={() => {
+                    onKeepEntities();
+                    modals.close();
+                }}
+            >
+                {$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.keep()}
+            </Button>
+            <Button
+                variant="danger"
+                class="flex-1 min-h-11"
+                onclick={() => {
+                    onDeleteEntities();
+                    modals.close();
+                }}
+            >
+                {$LL.mapEditor.areaEditor.actionPopupOnPersonalAreaWithEntities.buttons.remove()}
+            </Button>
+        </div>
     {/snippet}
 </PopupGeneric>

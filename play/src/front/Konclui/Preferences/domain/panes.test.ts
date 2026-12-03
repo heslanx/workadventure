@@ -9,7 +9,7 @@ describe("paneFrom", () => {
 
     it("maps upstream menu keys and devices to their section", () => {
         expect(paneFrom("settings")).toBe("general");
-        expect(paneFrom("credit")).toBe("general");
+        expect(paneFrom("credit")).toBe("credits");
         expect(paneFrom("microphone")).toBe("media");
         expect(paneFrom("pip")).toBe("mini");
         expect(paneFrom("fx")).toBe("performance");
@@ -45,7 +45,8 @@ describe("indexAfter", () => {
 describe("paneAfter", () => {
     it("walks the section list in order, Perfil last", () => {
         expect(paneAfter("general", "ArrowDown")).toBe("media");
-        expect(paneAfter("shortcuts", "ArrowDown")).toBe("profile");
+        expect(paneAfter("shortcuts", "ArrowDown")).toBe("credits");
+        expect(paneAfter("credits", "ArrowDown")).toBe("profile");
         expect(paneAfter("profile", "ArrowDown")).toBe("general");
         expect(paneAfter("general", "End")).toBe(PANE_IDS[PANE_IDS.length - 1]);
         expect(paneAfter("general", "Tab")).toBeUndefined();

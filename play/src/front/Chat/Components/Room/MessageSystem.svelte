@@ -15,9 +15,9 @@
         <span class="messageTextBody text-white/80 group-hover:text-white/100">
             {$content.body}
         </span>
-        {#if date}<span class="text-white/60"
-                >{("0" + date.getHours().toString()).slice(-2)}:{("0" + date.getMinutes().toString()).slice(-2)}</span
-            >{/if}
+        {#if date}<span class="text-white/60">
+                {("0" + date.getHours().toString()).slice(-2)}:{("0" + date.getMinutes().toString()).slice(-2)}
+            </span>{/if}
     </span>
 </div>
 

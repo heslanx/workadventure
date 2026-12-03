@@ -1,11 +1,11 @@
 <script lang="ts">
-    import { AskPositionMessage_AskType } from "@workadventure/messages";
+    import { AskPositionMessage_AskType, AvailabilityStatus } from "@workadventure/messages";
     import * as Sentry from "@sentry/svelte";
     import highlightWords from "highlight-words";
     import { defaultColor } from "@workadventure/shared-utils";
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import { availabilityStatusStore } from "../../../Stores/MediaStore";
-    import { getColorHexOfStatus, getStatusLabel } from "../../../Utils/AvailabilityStatus";
+    import { getStatusLabel } from "../../../Utils/AvailabilityStatus";
     import type { ChatUser } from "../../Connection/ChatConnection";
     import { LL } from "../../../../i18n/i18n-svelte";
     import { chatSearchBarValue } from "../../Stores/ChatStore";
@@ -13,7 +13,7 @@
     import { getMatrixClientForChatTint, openDirectChatRoom, openingDirectChatIdsStore } from "../../Utils";
     import { gameManager } from "../../../Phaser/Game/GameManager";
     import { analyticsClient } from "../../../Administration/AnalyticsClient";
-    import { createFloatingUiActions } from "../../../Utils/svelte-floatingui";
+    import Tooltip from "../../../Components/UI/Tooltip.svelte";
     import Avatar from "../Avatar.svelte";
     import UserActionButton from "./UserActionButton.svelte";
     import { IconLoader, IconSend } from "@wa-icons";
@@ -40,11 +40,31 @@
 
     let userStatus = $derived(isMe ? availabilityStatusStore : availabilityStatus);
 
-    let sendButtonTooltipVisible = $state(false);
-    const [sendButtonFloatingRef, sendButtonFloatingContent, sendButtonArrowAction] = createFloatingUiActions(
-        { placement: "top" },
-        8,
-    );
+    function statusTokenKey(
+        status: AvailabilityStatus | number | undefined,
+    ): "available" | "away" | "busy" | "dnd" | "offline" {
+        switch (status) {
+            case AvailabilityStatus.ONLINE:
+            case AvailabilityStatus.JITSI:
+            case AvailabilityStatus.BBB:
+            case AvailabilityStatus.LIVEKIT:
+            case AvailabilityStatus.LISTENER:
+                return "available";
+            case AvailabilityStatus.BACK_IN_A_MOMENT:
+            case AvailabilityStatus.SOUND_BLOCKED:
+                return "away";
+            case AvailabilityStatus.AWAY:
+            case AvailabilityStatus.BUSY:
+            case AvailabilityStatus.SPEAKER:
+            case AvailabilityStatus.IDLE:
+                return "busy";
+            case AvailabilityStatus.DO_NOT_DISTURB:
+            case AvailabilityStatus.SILENT:
+                return "dnd";
+            default:
+                return "offline";
+        }
+    }
 
     let chunks = $derived(
         highlightWords({
@@ -84,12 +104,12 @@
     <div
         class="wa-chat-item {isAdmin
             ? 'admin'
-            : 'user'} group/chatItem relative mb-[1px] text-md flex gap-2 flex-row items-center transition-all hover:bg-white/10 hover:rounded hover:!cursor-pointer px-2 py-2 cursor-pointer"
+            : 'user'} group/chatItem relative mb-[1px] text-md flex gap-2 flex-row items-center transition-colors hover:bg-(--k-hover) rounded-(--k-radius-inner) hover:!cursor-pointer px-2 py-2 cursor-pointer"
     >
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
-            class="relative shrink-0 wa-avatar {!$userStatus ? 'opacity-50' : ''} cursor-pointer"
+            class="relative shrink-0 wa-avatar {!$userStatus ? 'opacity-65' : ''} cursor-pointer"
             aria-hidden="true"
             onclick={(event) => {
                 event.stopPropagation();
@@ -99,7 +119,7 @@
             <Avatar compact {pictureStore} fallbackName={username || "?"} color={resolvedAvatarColor} />
         </div>
         <div
-            class={`flex-auto min-w-0 ${!$userStatus && "opacity-50"} cursor-pointer`}
+            class="k-focus-ring flex-auto min-w-0 rounded-(--k-radius-row) cursor-pointer"
             title={username}
             role="button"
             tabindex="0"
@@ -116,70 +136,78 @@
             }}
         >
             <div class="flex min-w-0 items-center h-4">
-                <div class="text-sm font-bold mb-0 flex min-w-0 items-center truncate">
+                <div
+                    class="text-sm font-bold mb-0 flex min-w-0 items-center truncate {!$userStatus
+                        ? 'text-(--k-fg-muted)'
+                        : 'text-(--k-fg)'}"
+                >
                     {#each chunks as chunk (chunk.key)}
-                        <div class={`${chunk.match ? "text-light-blue" : ""}`}>
+                        <span class={chunk.match ? "text-(--k-accent)" : ""}>
                             {chunk.text}
-                        </div>
+                        </span>
                     {/each}
                     {#if username && username.match(/\[\d*]/)}
-                        <div class="font-light text-xs text-gray">
+                        <span class="font-light text-xs text-(--k-fg-muted)">
                             #{username
                                 .match(/\[\d*]/)
                                 ?.join()
                                 ?.replace("[", "")
                                 ?.replace("]", "")}
-                        </div>
+                        </span>
                     {/if}
                     {#if isAdmin}
-                        <div class="text-xxs bg-secondary rounded-sm px-1 py-0.5 ms-1" title={$LL.chat.role.admin()}>
+                        <span
+                            class="text-xxs bg-(--k-accent) text-(--k-on-accent) rounded-sm px-1 py-0.5 ms-1 font-semibold"
+                            title={$LL.chat.role.admin()}
+                        >
                             {$LL.chat.role.adminShort()}
-                        </div>
+                        </span>
                     {/if}
                 </div>
             </div>
-            <div class="text-xs mb-0 font-condensed self-end">
+            <div class="text-xs mb-0 font-condensed self-end mt-0.5">
                 {#if isMe}
-                    <span class="opacity-75">{$LL.chat.you()}</span>
+                    <span class="text-(--k-fg-muted)">{$LL.chat.you()}</span>
                 {:else if $userStatus}
-                    <div class="flex items-center brightness-150" style="color:{getColorHexOfStatus($userStatus)}">
-                        <div
-                            class="rounded-full me-1 h-1.5 w-1.5"
-                            style="background:{getColorHexOfStatus($userStatus)}"
-                        ></div>
+                    <span class="k-status-badge" data-status={statusTokenKey($userStatus)}>
+                        <span class="k-status-dot" aria-hidden="true"></span>
                         {getStatusLabel($userStatus)}
-                    </div>
+                    </span>
                 {:else}
-                    <span class="opacity-75">{$LL.chat.userList.disconnected()}</span>
+                    <span class="text-(--k-fg-muted)">{$LL.chat.userList.disconnected()}</span>
                 {/if}
             </div>
         </div>
         <div class="flex flex-wrap justify-start items-start content-start">
-            <div class="transition-all">
+            <div>
                 {#if !isMe && $userStatus != 0}
                     <UserActionButton {user} />
                 {/if}
             </div>
             {#if !isMe && isMatrixChatEnabled}
-                <!-- svelte-ignore a11y_no_static_element_interactions -->
-                <div
-                    class="relative"
-                    use:sendButtonFloatingRef
-                    onmouseenter={() => (sendButtonTooltipVisible = true)}
-                    onmouseleave={() => (sendButtonTooltipVisible = false)}
+                <Tooltip
+                    text={openingDirectChat
+                        ? ""
+                        : canSendMessage
+                          ? $LL.chat.userList.sendMessage()
+                          : $LL.chat.remoteUserNotConnected()}
                 >
                     <button
-                        class="transition-all hover:bg-white/10 p-2 rounded flex items-center justify-center m-0"
-                        class:text-white={canSendMessage}
-                        class:text-gray-400={!canSendMessage}
+                        type="button"
+                        class="hit-area-lg k-focus-ring k-press transition-colors hover:bg-(--k-hover) p-2 rounded-(--k-radius-inner) flex items-center justify-center m-0 aria-disabled:cursor-not-allowed {canSendMessage
+                            ? 'text-(--k-fg)'
+                            : 'text-(--k-fg-muted) opacity-60'}"
                         class:aspect-square={!openingDirectChat}
                         data-testId={`send-message-${user.username}`}
-                        disabled={!canSendMessage || openingDirectChat}
+                        aria-disabled={!canSendMessage || openingDirectChat}
+                        aria-busy={openingDirectChat}
                         aria-label={canSendMessage
                             ? $LL.chat.userList.sendMessage()
                             : $LL.chat.remoteUserNotConnected()}
                         onclick={(event) => {
                             event.stopPropagation();
+                            // Focusable but not actionable: the tooltip (also shown on focus) says why.
+                            if (!canSendMessage || openingDirectChat) return;
                             openDirectChatRoom(chatId, username).catch((error) => {
                                 console.error("Error opening direct chat room:", error);
                                 Sentry.captureException(error, {
@@ -201,40 +229,8 @@
                             <IconSend aria-hidden="true" font-size="16" />
                         {/if}
                     </button>
-                    <!-- The wrapper, not the button, listens: a disabled button gets no mouse events, and its
-                         tooltip is where we say why nobody can write to this person. -->
-                    {#if sendButtonTooltipVisible && !openingDirectChat}
-                        <div
-                            use:sendButtonFloatingContent
-                            class="send-button-tooltip absolute z-50 bg-contrast/90 backdrop-blur-xl text-white text-nowrap p-2 rounded text-sm"
-                        >
-                            <div class="!top-[30%] !-translate-x-1/2" use:sendButtonArrowAction></div>
-                            {canSendMessage ? $LL.chat.userList.sendMessage() : $LL.chat.remoteUserNotConnected()}
-                        </div>
-                    {/if}
-                </div>
+                </Tooltip>
             {/if}
         </div>
     </div>
 </div>
-
-<style>
-    .status {
-        background-color: var(--color);
-    }
-
-    .send-button-tooltip {
-        opacity: 0;
-        transition: opacity 0.2s ease-in-out;
-        animation: sendButtonTooltipFadeIn 0.2s forwards;
-    }
-
-    @keyframes sendButtonTooltipFadeIn {
-        from {
-            opacity: 0;
-        }
-        to {
-            opacity: 1;
-        }
-    }
-</style>

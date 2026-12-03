@@ -83,16 +83,18 @@
         <span
             class="{chunk.match ? 'text-light-blue' : ''} {$hasUnreadMessage
                 ? 'text-white'
-                : 'text-white/75'} cursor-default text-sm font-bold">{chunk.text}</span
+                : 'text-white/75'} cursor-default text-sm font-bold"
         >
-    {/each}{#if peerWaDisplayNameParens}<span class="text-xs font-normal opacity-75 ml-0.5"
-            >({peerWaDisplayNameParens})</span
-        >{/if}
+            {chunk.text}
+        </span>
+    {/each}{#if peerWaDisplayNameParens}<span class="text-xs font-normal opacity-75 ml-0.5">
+            ({peerWaDisplayNameParens})
+        </span>{/if}
 {/snippet}
 
 <div
     class={[
-        "wa-chat-item group/chatItem relative mb-[1px] text-md m-0 flex gap-2 flex-row items-center transition-all hover:bg-white/10 hover:rounded hover:!cursor-pointer pe-2 cursor-pointer w-full",
+        "wa-chat-item group/chatItem relative mb-[1px] text-md m-0 flex gap-2 flex-row items-center transition-colors hover:bg-white/10 hover:rounded hover:!cursor-pointer pe-2 cursor-pointer w-full",
         {
             "bg-white/15 rounded before:absolute before:start-0 before:inset-y-2 before:w-[3px] before:rounded-full before:bg-secondary":
                 isSelected,
@@ -132,9 +134,9 @@
                     {/if}
                 </span>
                 {#if typingText}
-                    <span class="block truncate text-sm font-normal text-success" data-testid="roomRowTyping"
-                        >{typingText}</span
-                    >
+                    <span class="block truncate text-sm font-normal text-success" data-testid="roomRowTyping">
+                        {typingText}
+                    </span>
                 {:else}
                     <LastMessagePreview preview={lastMessagePreview} showSender={$roomType !== "direct"} />
                 {/if}

@@ -190,12 +190,12 @@
         type="button"
         data-testid={testId}
         {onclick}
-        class="flex flex-row items-center gap-3 w-full p-3 rounded-lg text-left bg-white/5 hover:bg-white/15 transition-colors"
+        class="k-focus-ring flex flex-row items-center gap-3 w-full min-h-11 p-3 rounded-lg text-left bg-(--k-elevated) hover:bg-(--k-hover) border border-solid border-(--k-border-subtle) transition-colors"
     >
         <span class="flex items-center">{@render icon()}</span>
         <span class="flex flex-col">
-            <span class="font-semibold">{label}</span>
-            <span class="text-xs opacity-60">{hint}</span>
+            <span class="font-semibold text-(--k-fg)">{label}</span>
+            <span class="text-xs text-(--k-fg-muted)">{hint}</span>
         </span>
     </button>
 {/snippet}
@@ -258,10 +258,10 @@
                     )}
                 {/if}
                 {#if $userIsAdminStore}
-                    <div class="flex flex-row items-center gap-3 text-xs uppercase opacity-60">
-                        <span class="h-px grow bg-white/20"></span>
+                    <div class="flex flex-row items-center gap-3 text-xs uppercase text-(--k-fg-muted)">
+                        <span class="h-px grow bg-(--k-border-subtle)"></span>
                         {$LL.report.moderate.adminOnly()}
-                        <span class="h-px grow bg-white/20"></span>
+                        <span class="h-px grow bg-(--k-border-subtle)"></span>
                     </div>
                     {#if removableSpaces.length > 0}
                         {@render actionRow(
@@ -290,7 +290,7 @@
                     {/if}
                 {/if}
             {:else}
-                <p class="mb-0 opacity-70">
+                <p class="mb-0 text-(--k-fg-2)">
                     {#if step === "report"}
                         {$LL.report.content()}
                     {:else if step === "remove"}
@@ -317,7 +317,10 @@
                             id="moderation-ban-scope-ip"
                         />
                         <!-- On its own line, aligned with the text of the label: 8px padding + 20px radio + 8px gap + 12px label padding. -->
-                        <p class="mb-0 -mt-2 pl-12 text-xs opacity-60" data-testid="moderation-ban-scope-ip-hint">
+                        <p
+                            class="mb-0 -mt-2 pl-12 text-xs text-(--k-fg-muted)"
+                            data-testid="moderation-ban-scope-ip-hint"
+                        >
                             {#if ipPreviewFailed}
                                 {$LL.report.moderate.ban.scope.error()}
                             {:else if ipPreview === undefined}
@@ -333,7 +336,7 @@
                     </fieldset>
                     {#if banScope === "ip" && ipPreview !== undefined && canBanIp}
                         <div
-                            class="flex flex-col gap-2 p-3 rounded-lg bg-white/5"
+                            class="flex flex-col gap-2 p-3 rounded-lg bg-(--k-elevated) border border-solid border-(--k-border-subtle)"
                             data-testid="moderation-ban-ip-preview"
                         >
                             {#if ipPreview.users.length === 0}
@@ -343,7 +346,9 @@
                                     <IconAlertTriangle font-size="20" class="shrink-0" aria-hidden="true" />
                                     {$LL.report.moderate.ban.scope.others({ count: ipPreview.users.length })}
                                 </p>
-                                <ul class="mb-0 flex flex-col gap-1 max-h-40 overflow-y-auto list-none p-0 pl-7">
+                                <ul
+                                    class="mb-0 flex flex-col gap-1 max-h-40 k-scroll-y overscroll-contain list-none p-0 pl-7"
+                                >
                                     {#each ipPreview.users as user, index (index)}
                                         <li class="text-sm">{user.name}</li>
                                     {/each}

@@ -6,6 +6,11 @@
     import Button from "../UI/Button.svelte";
     import VisitCard from "../VisitCard/VisitCard.svelte";
 
+    import { focusTrap } from "../../Utils/focusTrap";
+    import { surface } from "../../Utils/surfaceTransition";
+    import { toastStore } from "../../Stores/ToastStoreSingleton";
+    import TextToast from "../Toasts/TextToast.svelte";
+    import { LL } from "../../../i18n/i18n-svelte";
     import type { ActionsMenuAction, ActionsMenuData } from "../../Stores/ActionsMenuStore";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
 
@@ -61,7 +66,13 @@
 
 {#if actionsMenuData}
     <div
-        class="m-auto my-0 h-fit min-h-fit max-w-lg min-w-48 max-sm:max-w-[89%] z-50 bg-contrast/95 transition-all backdrop-blur rounded-lg pointer-events-auto overflow-hidden md:mr-0"
+        role="dialog"
+        aria-modal="false"
+        aria-label={actionsMenuData.menuName || $LL.camera.menu.moreAction()}
+        tabindex="-1"
+        use:focusTrap={{ cycle: false }}
+        transition:surface
+        class="m-auto my-0 h-fit max-h-[calc(100dvh-2rem)] min-h-fit max-w-lg min-w-48 max-sm:max-w-[89%] z-50 k-chrome rounded-(--k-radius-surface) pointer-events-auto k-scroll-y overscroll-contain md:mr-0 text-(--k-fg)"
         data-testid="actions-menu"
     >
         <div>
@@ -83,7 +94,7 @@
                             />
                         </div>
                     {/if}
-                    <h3 class="p-0 m-0">{actionsMenuData.menuName}</h3>
+                    <h3 class="p-0 m-0 text-(--k-fg)">{actionsMenuData.menuName}</h3>
                 </div>
 
                 {#if actionsMenuData.visitCardUrl}
@@ -95,7 +106,7 @@
                 {/if}
             </div>
             {#if actionsMenuData.menuDescription}
-                <p class="text-sm opacity-60 text-white px-4">
+                <p class="text-sm text-(--k-fg-muted) px-4">
                     {actionsMenuData.menuDescription}
                 </p>
             {/if}
@@ -103,7 +114,7 @@
 
         {#if sortedActions}
             <div
-                class="flex items-center bg-contrast/80 p-2 gap-2"
+                class="flex items-center bg-(--k-card) border-t border-solid border-(--k-border-subtle) p-2 gap-2"
                 class:margin-close={!actionsMenuData.menuName}
                 class:flex-col={buttonsLayout === "column"}
                 class:flex-row={buttonsLayout === "row"}
@@ -112,7 +123,7 @@
                     <Button
                         variant="light"
                         appearance="ghost"
-                        class="text-nowrap w-full h-full !bg-white/10 hover:!bg-white/20 {action.style ??
+                        class="text-nowrap w-full min-h-11 h-full !bg-white/10 hover:!bg-white/20 {action.style ??
                             ''} {buttonsLayout === 'column' ? 'mx-2' : ''}"
                         onclick={(event) => {
                             analyticsClient.trackAdminEvent("map_editor.property.clicked", {
@@ -122,6 +133,10 @@
                             event.preventDefault();
                             Promise.resolve(action.callback()).catch((error) => {
                                 console.error("Failed to run action", error);
+                                toastStore.addToast(TextToast, {
+                                    message: $LL.error.errorDialog.summaryClosable(),
+                                    theme: "danger",
+                                });
                             });
                         }}
                     >

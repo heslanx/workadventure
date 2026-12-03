@@ -18,22 +18,33 @@
     import type { ViewportBounds } from "../../../Stores/CoWebsiteLayout";
     import { coWebsites } from "../../../Stores/CoWebsiteStore";
     import { glide } from "../../../Utils/glide";
-    import { fade } from "../../../Utils/reducedMotion";
+    import { motionDuration } from "../../../Utils/reducedMotion";
     import { blocker } from "../../../Utils/screenBlocker";
     import { cubicBezier } from "../../../Utils/spring";
     import { surface } from "../../../Utils/surfaceTransition";
+    import { swipeDismiss } from "../../../Utils/swipeDismiss";
     import { toGameViewport } from "../domain/gameViewport";
     import {
         focusAfterClose,
+        headcountBadgeText,
         isWideScreen,
+        namesButtonOnRelease,
         panelButtonFor,
         type PanelButton,
+        peopleCount,
+        PANEL_WIDTH_MIN,
+        sidePanelWidth,
         type SidePanelView,
+        unreadBadgeText,
     } from "../domain/sidePanel";
+    import { chatUnreadStore } from "../stores/chatUnreadStore";
     import { chatInputFocusStore, chatVisibilityStore, forceRefreshChatStore } from "../../../Stores/ChatStore";
     import { openPreferences, preferencesStore } from "../../Preferences/stores/preferencesStore";
+    import Kbd from "../../Controls/components/Kbd.svelte";
     import OfficeMenu from "../../OfficeMenu/components/OfficeMenu.svelte";
     import { officeMenuOpenStore, toggleOfficeMenu } from "../../OfficeMenu/stores/officeMenuStore";
+    import { isCommandPaletteShortcut } from "../domain/commandPalette";
+    import { commandPaletteOpenStore, toggleCommandPalette } from "../stores/commandPaletteStore";
     import ChatSidebar from "../../../Chat/ChatSidebar.svelte";
     import PeoplePanel from "../../Presence/components/PeoplePanel.svelte";
     import PeoplePill from "../../Presence/components/PeoplePill.svelte";
@@ -41,8 +52,11 @@
     import WalkNotice from "../../Presence/components/WalkNotice.svelte";
     import { isSearchShortcut } from "../../Presence/domain/peopleSearch";
     import { requestSearchFocus } from "../../Presence/stores/peopleSearchStore";
+    import { peoplePillStore } from "../../Presence/stores/peoplePillStore";
     import { combinationKeys } from "../../Preferences/domain/shortcutKeys";
     import { isMac } from "../../../WebRtc/DeviceUtils";
+    import EmptyState from "../../../Components/UI/EmptyState.svelte";
+    import CommandPalette from "./CommandPalette.svelte";
     import { IconUsersGroup, IconSettings, IconMessageCircle2, IconChevronLeft, IconSearch } from "@wa-icons";
 
     /** What the buttons that open the card point at: the card's id, while the card is there. */
@@ -67,15 +81,16 @@
     // What the card holds. It changes while the card stays open (people to chat), and then the content fades in.
     let contentKey = $derived(conversationShown ? "conversation" : peopleListShown ? "people" : "notice");
 
-    // The fade of the content when the card swaps between its views: `--k-dur-fast` on `--k-ease-out-expo`, and only
-    // opacity, so the card itself does not move (tests/front/Style pins both to the tokens). It is a local `in:`, so it
-    // plays when the key changes and not when the card opens, which is the card's own entrance (and not when the shell
-    // appears with the card already open, at room entry). Where `Element.animate` is missing (jsdom) it is instant.
-    const SWAP_FADE_MS = 150;
-    const swapEasing = cubicBezier(0.16, 1, 0.3, 1);
+    // Only the incoming view moves, so there is never a second live people list or chat. The card remains still.
+    const SWAP_FADE_MS = 200;
+    const swapEasing = cubicBezier(0.22, 0.61, 0.36, 1);
     function swap(node: Element): TransitionConfig {
         if (typeof node.animate !== "function") return { duration: 0 };
-        return fade(node, { duration: SWAP_FADE_MS, easing: swapEasing });
+        return {
+            duration: motionDuration(SWAP_FADE_MS),
+            easing: swapEasing,
+            css: (t) => `opacity: ${0.55 + 0.45 * t}; transform: translateY(${(1 - t) * 4}px)`,
+        };
     }
 
     // The key of the search shortcut as it reads on this keyboard: ⌘K on a Mac, Ctrl K elsewhere.
@@ -84,14 +99,72 @@
         { mac: isMac(), shift: "" },
     );
     const searchShortcutLabel = searchKeys.join(searchKeys[0] === "⌘" ? "" : " ");
+    // The same shortcut as assistive technology reads it (`aria-keyshortcuts`).
+    const searchAriaShortcut = isMac() ? "Meta+K" : "Control+K";
+
+    // The key of the quick-command palette shortcut: ⌘P on a Mac, Ctrl P elsewhere.
+    const commandKeys = combinationKeys(
+        { label: "P", mod: true, alt: false, shift: false },
+        { mac: isMac(), shift: "" },
+    );
+    const commandShortcutLabel = commandKeys.join(commandKeys[0] === "⌘" ? "" : " ");
+    const commandAriaShortcut = isMac() ? "Meta+P" : "Control+P";
+
+    // The unread messages, the number the dock's chat button shows. It is in the name of the rail's chat button as well:
+    // the badge is hidden from assistive technology so that the count is read once.
+    let unread = $derived($chatUnreadStore);
+    let chatLabel = $derived(
+        unread > 0 ? `${$LL.konclui.chat()}, ${$LL.chat.a11y.unreadCount({ count: unread })}` : $LL.konclui.chat(),
+    );
+
+    // How many people are online, as the phone's pill says it. The badge on the rail's People button draws the number, and
+    // the button's name carries it (and how many are near), so it is read once. While the world's list has not
+    // synchronised there is no number: no badge is drawn and the name says the count is unavailable, never zero.
+    let people = $derived(peopleCount($peoplePillStore.summary));
+    let headcountBadge = $derived(headcountBadgeText(people));
+    let peopleLabel = $derived(
+        people.kind === "unavailable"
+            ? `${$LL.konclui.people()}, ${$LL.konclui.countUnavailable()}`
+            : `${$LL.konclui.people()}, ${$LL.konclui.pill.online({ count: people.online })}${
+                  people.nearby === undefined ? "" : `, ${$LL.konclui.nearby({ count: people.nearby })}`
+              }`,
+    );
+
+    // The panel's width follows the window, from the 296 px of the stylesheet up to 386 px on a wide screen. The stylesheet
+    // keeps the narrowest as the variable's own value, and this sets it only where the panel is wider: the camera and the
+    // HUD measure the strip the panel covers (`reportCoveredStart`), so they follow it.
+    let windowWidth = $state(0);
+    let panelWidth = $derived(sidePanelWidth(windowWidth, { coWebsite: $coWebsites.length > 0 }));
+
+    // A finger has no hover, so the button it just used says its name for a moment beside it (the long press shows it
+    // too, in the stylesheet). One name at a time: the last one used.
+    let namedOnRelease: string | undefined = $state();
+    let namedTimer: ReturnType<typeof setTimeout> | undefined;
+    function nameOnRelease(event: PointerEvent, button: string) {
+        if (!namesButtonOnRelease(event.pointerType)) return;
+        namedOnRelease = button;
+        clearTimeout(namedTimer);
+        namedTimer = setTimeout(() => (namedOnRelease = undefined), 2000);
+    }
+    $effect(() => () => clearTimeout(namedTimer));
 
     onMount(() => followShell(() => isWideScreen(window.innerWidth)));
 
     // Whether the focus is inside the panel as it closes. This runs before the update that makes the card inert, so
     // it must stay above the template: afterwards the focus is on the page whether it was in the panel or not.
     let focusWasInPanel = false;
+    let previousView: SidePanelView = "closed";
     $effect.pre(() => {
         focusWasInPanel = view === "closed" && (panel?.contains(document.activeElement) ?? false);
+        if (
+            previousView !== "closed" &&
+            view !== "closed" &&
+            view !== previousView &&
+            panel?.contains(document.activeElement)
+        ) {
+            elementOf(panelButtonFor(view, isWideScreen(window.innerWidth)))?.focus();
+        }
+        previousView = view;
     });
 
     // Closing the panel takes the focus from the element that had it; hand it to the button that reopens that view. The
@@ -195,7 +268,14 @@
     // text). It is taken in the capture phase, before anything below can use the key, and the browser does not get it.
     // Behind the preferences dialog, which is modal, it leaves the key alone.
     function onkeydowncapture(event: KeyboardEvent) {
-        if (!$shellActiveStore || !isSearchShortcut(event) || $preferencesStore.open) return;
+        if (!$shellActiveStore || $preferencesStore.open) return;
+        if (isCommandPaletteShortcut(event, isMac())) {
+            event.preventDefault();
+            const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+            toggleCommandPalette(opener);
+            return;
+        }
+        if (!isSearchShortcut(event)) return;
         event.preventDefault();
         searchPeople();
     }
@@ -210,7 +290,7 @@
     }
 </script>
 
-<svelte:window {onkeydown} {onkeydowncapture} />
+<svelte:window {onkeydown} {onkeydowncapture} bind:innerWidth={windowWidth} />
 
 <!-- The Konclui logo opens the office menu (status, profile, settings, tools); the gear opens the preferences. It is in
      the rail, and on a phone, where the rail is hidden, at the start of the top row. -->
@@ -223,6 +303,7 @@
         aria-haspopup="menu"
         aria-expanded={$officeMenuOpenStore}
         onclick={(event) => toggleOfficeMenu(event.currentTarget)}
+        onpointerup={(event) => nameOnRelease(event, "logo")}
     >
         <svg viewBox="0 0 162 162" fill="currentColor" aria-hidden="true">
             <path
@@ -235,7 +316,24 @@
                 d="M0 127.637C5.86924 135.38 15.253 139.906 24.7757 139.906C30.8917 139.906 37.0985 138.066 42.528 134.103V155.025C42.2945 158.782 39.1716 161.748 35.3662 161.748H7.1766C3.20745 161.748 7.61852e-06 158.529 0 154.573V127.637Z"
             />
         </svg>
+        {#if !chrome}{@render railName($LL.konclui.officeMenu(), undefined, "logo")}{/if}
     </button>
+{/snippet}
+
+<!-- The name of a rail button, beside it. It shows while the pointer rests on the button, while the keyboard focus is on
+     it, while a finger holds it (half a second, the same wait as the hover) and for a moment after a finger or pen used
+     it: a touch screen has no hover, and the name is not left to it. The button's accessible name is its `aria-label`,
+     so this copy is hidden from assistive technology. `button` says which button the name belongs to, for the one that
+     was just used. -->
+{#snippet railName(name: string, keys?: string, button?: string)}
+    <span
+        class="rail-name k-chrome"
+        class:named={button !== undefined && namedOnRelease === button}
+        aria-hidden="true"
+        data-rail-name
+    >
+        {name}{#if keys !== undefined}<kbd>{keys}</kbd>{/if}
+    </span>
 {/snippet}
 
 <div
@@ -244,6 +342,7 @@
     class:settling={$shellSettlingStore}
     class:panel-open={panelOpen}
     class:shares-map={$coWebsites.length > 0}
+    style:--panel-width={panelWidth === PANEL_WIDTH_MIN ? undefined : `${panelWidth}px`}
     data-testid={$shellActiveStore ? "konclui-shell" : undefined}
 >
     {#if $shellActiveStore}
@@ -251,44 +350,63 @@
              button keeps its own fill. -->
         <nav class="rail k-glide" aria-label={$LL.konclui.office()} {@attach glide({ item: "button" })}>
             {@render logoButton(false)}
+            <!-- Search and People open the same panel, and are two buttons on purpose, each with a job of its own. People is the
+                 panel's switch: it opens it and closes it, says so with `aria-pressed`, and carries the headcount. Search is
+                 a command: it opens the panel (from the chat, too) and puts the caret in the search field, also when the panel
+                 is open already, and it never closes it. A command is not pressed, so it has no `aria-pressed`. -->
             <button
                 class="k-press"
                 type="button"
                 aria-label={$LL.konclui.peopleList.searchLabel()}
-                title={$LL.konclui.peopleList.searchShortcut({ keys: searchShortcutLabel })}
+                aria-keyshortcuts={searchAriaShortcut}
+                aria-controls={panelOpen ? PANEL_ID : undefined}
                 onclick={searchPeople}
+                onpointerup={(event) => nameOnRelease(event, "search")}
             >
                 <IconSearch font-size="20" />
+                {@render railName($LL.konclui.peopleList.searchLabel(), searchShortcutLabel, "search")}
             </button>
             <button
                 class="k-press"
                 type="button"
-                aria-label={$LL.konclui.people()}
+                aria-label={peopleLabel}
                 aria-pressed={peopleShown}
                 aria-controls={panelOpen ? PANEL_ID : undefined}
                 onclick={togglePeople}
+                onpointerup={(event) => nameOnRelease(event, "people")}
                 bind:this={peopleButton}
             >
                 <IconUsersGroup font-size="20" />
+                {#if headcountBadge !== undefined}
+                    <span class="headcount" aria-hidden="true" data-testid="rail-headcount">{headcountBadge}</span>
+                {/if}
+                {@render railName(peopleLabel, undefined, "people")}
             </button>
             <button
                 class="k-press"
                 type="button"
-                aria-label={$LL.konclui.chat()}
+                aria-label={chatLabel}
                 aria-pressed={conversationShown}
                 aria-controls={panelOpen ? PANEL_ID : undefined}
                 onclick={toggleChat}
+                onpointerup={(event) => nameOnRelease(event, "chat")}
                 bind:this={chatButton}
             >
                 <IconMessageCircle2 font-size="20" />
+                {#if unread > 0}
+                    <span class="unread" aria-hidden="true" data-testid="rail-unread">{unreadBadgeText(unread)}</span>
+                {/if}
+                {@render railName(chatLabel, undefined, "chat")}
             </button>
             <button
                 class="settings k-press"
                 type="button"
                 aria-label={$LL.konclui.settings()}
                 onclick={(event) => openPreferences(undefined, event.currentTarget)}
+                onpointerup={(event) => nameOnRelease(event, "settings")}
             >
                 <IconSettings font-size="20" />
+                {@render railName($LL.konclui.settings(), undefined, "settings")}
             </button>
         </nav>
         <!-- The top of the map: the place you are in at every width, and on a phone the pill that opens the panel. -->
@@ -303,6 +421,20 @@
                 />
             </div>
             <PlaceChip />
+            <button
+                class="command-trigger k-chrome k-press k-focus-ring"
+                type="button"
+                data-testid="command-palette-trigger"
+                aria-label={$LL.konclui.commandPalette.openLabel()}
+                aria-keyshortcuts={commandAriaShortcut}
+                aria-haspopup="dialog"
+                aria-expanded={$commandPaletteOpenStore}
+                onclick={(event) => toggleCommandPalette(event.currentTarget)}
+            >
+                <IconSearch font-size="16" aria-hidden="true" />
+                <span class="command-trigger-label">{$LL.konclui.commandPalette.trigger()}</span>
+                <span class="command-trigger-kbd" aria-hidden="true"><Kbd>{commandShortcutLabel}</Kbd></span>
+            </button>
         </div>
         <!-- The card exists while the panel is open and for the length of its exit. The transition is on the element
              directly under the `{#if}`: only there does Svelte keep the card, and what is in it, in the page until the
@@ -318,29 +450,49 @@
                 data-konclui-panel
                 aria-label={conversationShown ? $LL.konclui.chat() : $LL.konclui.peoplePanel()}
                 transition:surface
+                {@attach swipeDismiss({
+                    ondismiss: () => closeSidePanel(),
+                    enabled: () => !isWideScreen(window.innerWidth),
+                    handleSelector: ".sheet-handle",
+                })}
             >
-                {#key contentKey}
-                    <div class="content" in:swap>
-                        {#if $chatVisibilityStore}
-                            {#key $forceRefreshChatStore}
-                                <ChatSidebar embedded />
-                            {/key}
-                        {:else if peopleListShown}
-                            <PeoplePanel onCollapse={togglePeople} onWalk={leaveSheetForWalk} />
-                        {:else if rosterNoticeOpen}
-                            <header>
-                                <strong>{$LL.konclui.people()}</strong><button
-                                    type="button"
-                                    aria-label={$LL.konclui.collapsePanel()}
-                                    onclick={closeRosterNotice}
-                                >
-                                    <IconChevronLeft font-size="18" />
-                                </button>
-                            </header>
-                            <p class="notice" role="status">{$LL.konclui.rosterUnavailable()}</p>
-                        {/if}
+                <div class="panel-surface">
+                    <div class="sheet-handle" aria-hidden="true" data-testid="side-panel-handle">
+                        <span></span>
                     </div>
-                {/key}
+                    {#key contentKey}
+                        <div class="content" in:swap>
+                            {#if $chatVisibilityStore}
+                                {#key $forceRefreshChatStore}
+                                    <ChatSidebar embedded />
+                                {/key}
+                            {:else if peopleListShown}
+                                <PeoplePanel onCollapse={togglePeople} onWalk={leaveSheetForWalk} />
+                            {:else if rosterNoticeOpen}
+                                <header>
+                                    <strong>{$LL.konclui.people()}</strong><button
+                                        type="button"
+                                        class="hit-area-lg"
+                                        aria-label={$LL.konclui.collapsePanel()}
+                                        onclick={closeRosterNotice}
+                                    >
+                                        <IconChevronLeft font-size="18" />
+                                    </button>
+                                </header>
+                                <EmptyState
+                                    size="sm"
+                                    class="notice"
+                                    description={$LL.konclui.rosterUnavailable()}
+                                    dataTestId="roster-unavailable-state"
+                                >
+                                    {#snippet icon()}
+                                        <IconUsersGroup font-size="22" />
+                                    {/snippet}
+                                </EmptyState>
+                            {/if}
+                        </div>
+                    {/key}
+                </div>
             </aside>
         {/if}
         <!-- The strip of the map under the card, as a box of its own. It is the camera's blocker and the width the HUD
@@ -361,6 +513,7 @@
         {/if}
         <WalkNotice live />
         <OfficeMenu />
+        <CommandPalette />
     {/if}
     <!-- The office's area, named while the shell is drawn. It is the page's main landmark, and a region while upstream
          draws a <main> of its own inside it (the warning banner): a page has one main landmark. -->
@@ -390,7 +543,7 @@
         --rail-width: 60px;
         --panel-width: 296px;
         --frame-gap: 6px;
-        --panel-shadow: 0 8px 32px #0008;
+        --panel-shadow: var(--k-shadow);
         display: grid;
         grid-template-columns: var(--rail-width) minmax(0, 1fr);
         gap: 0;
@@ -475,10 +628,138 @@
         outline-offset: 2px;
     }
     .rail button {
+        position: relative;
         width: 40px;
         height: 40px;
-        border-radius: 10px;
+        border-radius: var(--k-radius-control);
         background: transparent;
+    }
+    /* The name of a rail button, beside it on the end side, over the map or the side panel. It shows half a second after
+       the pointer rests on the button or a finger holds it, at once with the keyboard focus, and for a moment after a
+       finger or pen used the button (`named`). It takes no pointer, so it never stands between the pointer and what is
+       under it. */
+    .rail-name {
+        position: absolute;
+        top: 50%;
+        inset-inline-start: calc(100% + 12px);
+        translate: 0 -50%;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: var(--k-radius-inner);
+        color: var(--k-fg);
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.4;
+        white-space: nowrap;
+        pointer-events: none;
+        user-select: none;
+        visibility: hidden;
+        opacity: 0;
+        transition:
+            opacity var(--k-dur-fast) var(--k-ease-out-expo),
+            visibility 0s linear var(--k-dur-fast);
+    }
+    .rail-name kbd {
+        padding: 0 5px;
+        border: 1px solid var(--k-border);
+        border-radius: var(--k-radius-row);
+        color: var(--k-fg-2);
+        font: inherit;
+    }
+    .rail button:focus-visible .rail-name,
+    .rail-name.named {
+        visibility: visible;
+        opacity: 1;
+        transition-delay: 0s;
+    }
+    @media (hover: hover) {
+        .rail button:hover .rail-name {
+            visibility: visible;
+            opacity: 1;
+            transition-delay: 500ms;
+        }
+        .rail:has(button:hover) {
+            z-index: 31;
+        }
+    }
+    /* Where there is no hover (a tablet), holding a button for half a second shows its name beside it, the same wait as
+       the hover; a tap, which is shorter, shows nothing while it is held and names the button once it is used. The hold
+       is the stylesheet's own (`:active` and the delay), so no timer under a second runs for it. The button's own text
+       cannot be selected by the hold. */
+    @media (hover: none) {
+        .rail button {
+            -webkit-touch-callout: none;
+            user-select: none;
+        }
+        .rail button:active .rail-name {
+            visibility: visible;
+            opacity: 1;
+            transition-delay: 500ms;
+        }
+        .rail:has(button:active) {
+            z-index: 31;
+        }
+    }
+    /* The open office menu stands where the logo's name would: the menu says what the button is. */
+    .rail button[aria-expanded="true"] .rail-name {
+        visibility: hidden;
+        opacity: 0;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .rail-name {
+            transition: none;
+        }
+    }
+    /* Without the fade the hold still waits its half second: a tap must not flash the name. */
+    @media (hover: none) and (prefers-reduced-motion: reduce) {
+        .rail button:active .rail-name {
+            transition:
+                opacity 0s linear 500ms,
+                visibility 0s linear 500ms;
+        }
+    }
+    /* The rail is a stacking context of its own (the glide pill), drawn under the side panel and the top row. While one
+       of its names shows, it stands over both, so the name is not cut by the card it points away from. */
+    .rail:has(button:focus-visible),
+    .rail:has(.rail-name.named) {
+        z-index: 31;
+    }
+    /* The counts on the corner of a rail button, drawn in one shape: the unread messages on the chat button, in the
+       success colour (they ask to be read), and the people online on the People button, neutral (they inform). Each is a
+       number, so no status is colour alone, and the number is in the button's name, so it is read once. */
+    .unread,
+    .headcount {
+        position: absolute;
+        top: -4px;
+        inset-inline-end: -4px;
+        box-sizing: border-box;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 4px;
+        border-radius: var(--k-radius-pill);
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 18px;
+        text-align: center;
+        pointer-events: none;
+    }
+    .unread {
+        background: var(--k-success);
+        color: var(--k-page);
+    }
+    .headcount {
+        background: var(--k-elevated);
+        color: var(--k-fg);
+        box-shadow: inset 0 0 0 1px var(--k-border);
+    }
+    @media (forced-colors: active) {
+        .unread,
+        .headcount {
+            border: 1px solid CanvasText;
+            line-height: 16px;
+        }
     }
     /* The pill (Utils/glide.ts) is the hover: it follows the pointer, or the keyboard focus, from button to button, so
        a button paints no fill of its own while the pill exists (`k-glide-on` is on the rail then). The pill is drawn
@@ -490,7 +771,7 @@
         }
     }
     .rail :global(.k-glide-pill) {
-        border-radius: 10px;
+        border-radius: var(--k-radius-control);
         background: var(--k-elevated);
     }
     .rail button[aria-pressed="true"] {
@@ -527,6 +808,14 @@
         min-width: 0;
         min-height: 0;
         border-radius: var(--k-radius-surface);
+        isolation: isolate;
+    }
+    .sheet-handle {
+        display: none;
+    }
+    .panel-surface {
+        height: 100%;
+        border-radius: inherit;
         background: var(--k-card);
         overflow: hidden;
     }
@@ -554,6 +843,24 @@
        a grid item that is held for the exit would be placed in the next free cell. It floats where its column was, so
        it does not move. */
     @media (min-width: 768px) {
+        /* The live map starts below these rounded corners. Keep the rail junction the frame's colour. */
+        .side-panel::before,
+        .side-panel::after {
+            content: "";
+            position: absolute;
+            inset-inline-start: 0;
+            width: var(--k-radius-surface);
+            height: var(--k-radius-surface);
+            z-index: -1;
+            background: var(--k-page);
+            pointer-events: none;
+        }
+        .side-panel::before {
+            top: 0;
+        }
+        .side-panel::after {
+            bottom: 0;
+        }
         .konclui:not(.shares-map.panel-open) .side-panel {
             position: absolute;
             top: var(--frame-gap);
@@ -594,12 +901,6 @@
             background: var(--k-hover);
         }
     }
-    .notice {
-        margin: 0 18px 18px;
-        color: var(--k-fg-2);
-        font-size: 13px;
-        line-height: 1.5;
-    }
     /* The row stands 12 px inside the map's corner: past the rail, and past the panel when it is open. It lets a click
        through to the map; its controls take it back. */
     .top-row {
@@ -626,14 +927,45 @@
     .logo-slot .logo {
         width: 44px;
         height: 44px;
-        border-radius: 22px;
+        border-radius: var(--k-radius-pill);
+    }
+    .command-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+        min-height: 36px;
+        margin-inline-start: auto;
+        padding: 0 10px 0 12px;
+        border-radius: var(--k-radius-pill);
+        color: var(--k-fg-2);
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        pointer-events: auto;
+    }
+    .command-trigger-kbd {
+        display: inline-flex;
     }
     @media (hover: hover) {
-        .logo-slot .logo:hover {
+        .logo-slot .logo:hover,
+        .command-trigger:hover {
             background-color: var(--k-hover);
+            color: var(--k-fg);
+        }
+    }
+    @media (pointer: coarse) {
+        header button {
+            width: 44px;
+            height: 44px;
         }
     }
     @media (max-width: 767px) {
+        header button {
+            width: 44px;
+            height: 44px;
+        }
         .konclui,
         .konclui.panel-open {
             display: block;
@@ -655,6 +987,16 @@
         .logo-slot {
             display: block;
         }
+        .command-trigger {
+            min-width: 44px;
+            min-height: 44px;
+            justify-content: center;
+            padding: 0;
+        }
+        .command-trigger-label,
+        .command-trigger-kbd {
+            display: none;
+        }
         /* On a phone it is a card over the map: it rises instead. It stops 6 px above the whole dock stack, whose height
            Dock.svelte publishes: the dock wraps into rows while a conversation is on, and a bottom fixed at one row
            covered the first of them (the 76 px fallback is one row, so the card is where it was while none is measured).
@@ -669,6 +1011,20 @@
             margin-right: 0;
             z-index: 35;
             box-shadow: var(--panel-shadow);
+        }
+        .sheet-handle {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 8px 0 4px;
+            touch-action: none;
+            cursor: grab;
+        }
+        .sheet-handle > span {
+            width: 36px;
+            height: 4px;
+            border-radius: 9999px;
+            background: var(--k-border-strong);
         }
         /* The map reaches the window's edge and the dock wraps under the column: it stands above the dock stack. */
         .konclui :global([data-testid="actions-explorer"]) {

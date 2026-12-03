@@ -4,6 +4,7 @@
     import type { ChatMessageReaction } from "../../Connection/ChatConnection";
     import { LL, locale } from "../../../../i18n/i18n-svelte";
     import { showFloatingUi } from "../../../Utils/svelte-floatingui-show";
+    import { warningMessageStore } from "../../../Stores/ErrorStore";
     import ReactionTooltip from "./ReactionTooltip.svelte";
     import { reactionTooltipText } from "./reactionTooltipText";
 
@@ -75,7 +76,11 @@
             longPressed = false;
             return;
         }
-        reaction.react();
+        // The chip changes only once the server took the press: when it did not, say so where the member pressed.
+        Promise.resolve(reaction.react()).catch((error) => {
+            console.error(error);
+            warningMessageStore.addWarningMessage($LL.chat.reactionFailed(), { closable: true });
+        });
     }
 
     // The tooltip is portal-rendered at the app root: it must not outlive the button.
@@ -103,14 +108,17 @@
         aria-disabled={!$canReact}
         aria-label={label}
         aria-pressed={$reacted}
-        class="reaction group hit-area flex flex-row items-center gap-1 py-0.5 px-2 m-0 border border-solid text-white rounded-full select-none {$reacted
+        class="reaction group hit-area-lg k-focus-ring flex flex-row items-center gap-1 py-0.5 px-2 m-0 border border-solid text-white rounded-full select-none {$reacted
             ? 'border-white/75 bg-linear-to-b from-white/20 to-white/20 hover:from-white/30 hover:to-white/30 focus-visible:from-white/30 focus-visible:to-white/30'
             : 'border-white/10 hover:bg-white/20 focus-visible:bg-white/20'}"
         class:opacity-50={!$canReact}
         class:cursor-pointer={$canReact}
         data-testid={`${key}_reactionButton`}
     >
-        <span aria-hidden="true" class="group-hover:scale-[2] group-hover:rotate-3 transition-all text-xs p-0 m-0">
+        <span
+            aria-hidden="true"
+            class="group-hover:scale-[2] group-hover:rotate-3 transition-transform text-xs p-0 m-0"
+        >
             <ReactionComponent {...component.props} />
         </span>
         <span aria-hidden="true" class="text-xs p-0 m-0 text-white" class:font-extrabold={$reacted}>

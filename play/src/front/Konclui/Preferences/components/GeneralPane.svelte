@@ -15,16 +15,18 @@
         setLanguage,
         visibleUpstreamMenus,
     } from "../stores/generalSettings";
-    import { closePreferences } from "../stores/preferencesStore";
+    import { closePreferences, showPane } from "../stores/preferencesStore";
     import { openPwaInstall } from "../stores/gameCommands";
     import DesktopAppSection from "./DesktopAppSection.svelte";
     import InviteSection from "./InviteSection.svelte";
+    import LeaveRow from "./LeaveRow.svelte";
     import PrefRow from "./PrefRow.svelte";
     import PrefSection from "./PrefSection.svelte";
     import PrefSelect from "./PrefSelect.svelte";
     import PrefToggle from "./PrefToggle.svelte";
 
     let t = $derived($LL.konclui.preferences.general);
+    let leave = $derived($LL.konclui.preferences.leave);
     // Only where the page can go full screen, and as the page is: Esc or F11 leave it without the switch.
     const fullscreenShown = fullscreenAvailable();
     let fullscreen = $state(isFullscreen());
@@ -107,23 +109,30 @@
     <PrefRow
         title={t.tour()}
         hint={t.tourHint()}
+        kind="action"
         onclick={() => {
             closePreferences();
             restartTour();
         }}
     />
-    <PrefRow title={t.credits()} hint={t.creditsHint()} onclick={openView(SubMenusInterface.aboutRoom)} />
+    <PrefRow title={t.credits()} hint={t.creditsHint()} kind="action" onclick={() => showPane("credits")} />
     {#if shown(SubMenusInterface.contact)}
-        <PrefRow title={t.contact()} hint={t.contactHint()} onclick={openView(SubMenusInterface.contact)} />
+        <PrefRow
+            title={t.contact()}
+            hint={t.contactHint()}
+            kind="outside"
+            onclick={openView(SubMenusInterface.contact)}
+        />
     {/if}
     {#if shown(SubMenusInterface.report)}
-        <PrefRow title={t.report()} hint={t.reportHint()} onclick={openView(SubMenusInterface.report)} />
+        <PrefRow title={t.report()} hint={t.reportHint()} kind="outside" onclick={openView(SubMenusInterface.report)} />
     {/if}
     {#if $pwaInstallProfileMenuEligibleStore === true}
-        <PrefRow
+        <LeaveRow
             title={t.installApp()}
             hint={t.installAppHint()}
-            onclick={() => {
+            reason={leave.reasonInstall()}
+            onconfirm={() => {
                 closePreferences();
                 openPwaInstall();
             }}
@@ -133,7 +142,7 @@
 {#if mapMenus.length > 0}
     <PrefSection title={t.mapMenus()}>
         {#each mapMenus as menu (menu.key)}
-            <PrefRow title={menu.label} hint={t.mapMenuHint()} onclick={openView(menu.key)} />
+            <PrefRow title={menu.label} hint={t.mapMenuHint()} kind="outside" onclick={openView(menu.key)} />
         {/each}
     </PrefSection>
 {/if}

@@ -167,8 +167,11 @@
         white-space: nowrap;
         cursor: pointer;
     }
-    .action:hover {
-        background: var(--k-hover);
+    /* A hover fill only where there is a pointer to hover: a tap would leave it behind. */
+    @media (hover: hover) {
+        .action:hover {
+            background: var(--k-hover);
+        }
     }
     .action:focus-visible {
         outline: 2px solid var(--k-accent);

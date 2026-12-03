@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MatrixEvent, RoomMember, RoomState } from "matrix-js-sdk";
+import { EventStatus, EventType, type MatrixEvent, type RoomMember, type RoomState } from "matrix-js-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { get, readable, writable } from "svelte/store";
 import { MatrixChatRoom } from "../MatrixChatRoom";
@@ -38,6 +38,7 @@ vi.mock(
 vi.mock("../../../Stores/ChatStore.ts", () => {
     return {
         selectedRoomStore: writable(undefined),
+        selectedChatMessageToReply: writable(null),
     };
 });
 
@@ -178,6 +179,60 @@ describe("MatrixChatRoom", () => {
             expect(createRoomStub("@alice:matrix.org", "@alice:matrix.org").inviterName).toBeUndefined();
             expect(createRoomStub("@alice:matrix.org", undefined).inviterName).toBeUndefined();
             expect(createRoomStub("@me:matrix.org", undefined).inviterName).toBeUndefined();
+        });
+    });
+    describe("sendMessage", () => {
+        const echo = (body: string, status: EventStatus) => ({
+            status,
+            getType: () => EventType.RoomMessage,
+            getContent: () => ({ msgtype: "m.text", body }),
+        });
+
+        // A bare instance with the SDK client the send goes through and the local echoes the room holds.
+        const createRoomStub = (sendMessage: () => Promise<unknown>, pending: ReturnType<typeof echo>[]) => {
+            const cancelPendingEvent = vi.fn();
+            const room = Object.create(MatrixChatRoom.prototype) as MatrixChatRoom;
+            Object.assign(room, {
+                matrixRoom: {
+                    roomId: "!room:matrix.org",
+                    client: { sendMessage, cancelPendingEvent },
+                    getPendingEvents: () => pending,
+                },
+            });
+            room["getMessageContent"] = (message: string) =>
+                ({ msgtype: "m.text", body: message }) as unknown as ReturnType<MatrixChatRoom["getMessageContent"]>;
+            return { room, cancelPendingEvent };
+        };
+
+        it("resolves, and leaves the local echoes alone, when the server takes the message", async () => {
+            const failedEarlier = echo("Hello", EventStatus.NOT_SENT);
+            const { room, cancelPendingEvent } = createRoomStub(() => Promise.resolve({}), [failedEarlier]);
+
+            await expect(room.sendMessage("Hello")).resolves.toBeUndefined();
+
+            expect(cancelPendingEvent).not.toHaveBeenCalled();
+        });
+
+        it("rejects with the server's refusal, so the composer can give the text back", async () => {
+            const refusal = new Error("M_FORBIDDEN");
+            const { room } = createRoomStub(() => Promise.reject(refusal), []);
+
+            await expect(room.sendMessage("Hello")).rejects.toBe(refusal);
+        });
+
+        it("drops the failed local echo, so it is neither sent again later nor blocks the next messages", async () => {
+            const failed = echo("Hello", EventStatus.NOT_SENT);
+            const otherText = echo("Something else", EventStatus.NOT_SENT);
+            const stillSending = echo("Hello", EventStatus.SENDING);
+            const { room, cancelPendingEvent } = createRoomStub(
+                () => Promise.reject(new Error("offline")),
+                [failed, otherText, stillSending],
+            );
+
+            await expect(room.sendMessage("Hello")).rejects.toThrow("offline");
+
+            expect(cancelPendingEvent).toHaveBeenCalledTimes(1);
+            expect(cancelPendingEvent).toHaveBeenCalledWith(failed);
         });
     });
 });

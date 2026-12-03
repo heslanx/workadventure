@@ -3,6 +3,7 @@
     import { onDestroy } from "svelte";
     import { inputFormFocusStore } from "../../../Stores/UserInputStore";
     import ButtonClose from "../../Input/ButtonClose.svelte";
+    import EmptyState from "../../UI/EmptyState.svelte";
     import { LL } from "../../../../i18n/i18n-svelte";
     import { IconInfoCircle } from "@wa-icons";
 
@@ -40,16 +41,17 @@
                 size="sm"
             />
         </div>
-        <span class="w-full bg-white/10 h-[1px] my-3"></span>
+        <span class="w-full bg-(--k-border-subtle) h-[1px] my-3"></span>
     </div>
     <div class="content">
         {#if content}
             {@render content()}
         {:else}
-            <p class="help-text">
-                <IconInfoCircle font-size="18" aria-hidden="true" />
-                {$LL.mapEditor.properties.noProperties()}
-            </p>
+            <EmptyState size="sm" description={$LL.mapEditor.properties.noProperties()}>
+                {#snippet icon()}
+                    <IconInfoCircle class="size-6" aria-hidden="true" />
+                {/snippet}
+            </EmptyState>
         {/if}
     </div>
 </div>

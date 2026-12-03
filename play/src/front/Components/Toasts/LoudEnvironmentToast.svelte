@@ -20,26 +20,20 @@
     }
 </script>
 
-<ToastContainer extraClasses="w-full min-w-72 max-w-sm sm:min-w-80 sm:max-w-md" theme="error" {toastUuid}>
-    <p class="m-0 text-sm leading-normal text-white text-center">
+<!-- One action. Ignoring is the close button: it removes the toast the same way, and it has a name. -->
+<ToastContainer
+    extraClasses="w-full min-w-72 max-w-sm sm:min-w-80 sm:max-w-md"
+    theme="error"
+    closeTestId="loud-environment-ignore"
+    {toastUuid}
+>
+    <p class="m-0 text-sm leading-normal text-white">
         {$LL.actionbar.microphone.loudEnvironmentWarning()}
     </p>
     {#snippet buttons()}
         <button
             type="button"
-            class="btn btn-ghost btn-sm flex-1"
-            data-testid="loud-environment-ignore"
-            onclick={(event) => {
-                event.stopPropagation();
-                event.preventDefault();
-                closeToast();
-            }}
-        >
-            {$LL.actionbar.microphone.ignore()}
-        </button>
-        <button
-            type="button"
-            class="btn btn-danger btn-sm flex-1"
+            class="btn btn-danger btn-sm cursor-pointer"
             data-testid="loud-environment-enable-noise-suppression"
             onclick={(event) => {
                 event.stopPropagation();

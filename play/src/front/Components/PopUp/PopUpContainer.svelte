@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { Snippet } from "svelte";
+    import { surface } from "../../Utils/surfaceTransition";
 
     interface Props {
         extraClasses?: string;
@@ -30,18 +31,20 @@
     }
 </script>
 
+<!-- The shell's material (`.k-chrome`: flat, opaque, rimmed, one shadow, no blur) and the shell's surface motion. -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div
-    class="popup-container bg-contrast/95 flex flex-col backdrop-blur-md text-white min-w-60 min-h-20 rounded-lg overflow-hidden transition-all animation responsive z-20 {extraClasses}"
+    class="popup-container k-chrome flex flex-col text-white min-w-60 min-h-20 max-w-full rounded-lg overflow-hidden z-20 {extraClasses}"
     class:responsive={reduceOnSmallScreen}
+    transition:surface
     role={onclick ? "button" : undefined}
     tabindex={onclick ? 0 : undefined}
     {onclick}
     onkeydown={onclick ? handleKeyDown : undefined}
 >
-    <div class="flex items-center p-4 px-10 pointer-events-auto justify-center grow">
+    <div class="flex items-center p-4 sm:px-10 pointer-events-auto justify-center grow">
         <div class="text-center leading-6 responsive-message {fullContent ? 'w-full' : ''}">
             {@render children?.()}
         </div>
@@ -55,20 +58,3 @@
         </div>
     {/if}
 </div>
-
-<style>
-    .animation {
-        animation-duration: 0.5s;
-        animation-name: slidein;
-    }
-
-    @keyframes slidein {
-        from {
-            opacity: 0;
-        }
-
-        to {
-            opacity: 1;
-        }
-    }
-</style>

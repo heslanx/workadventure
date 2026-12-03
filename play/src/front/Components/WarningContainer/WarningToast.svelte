@@ -1,26 +1,43 @@
 <script lang="ts">
-    import { fly } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
     import { warningMessageStore } from "../../Stores/ErrorStore";
     import LL from "../../../i18n/i18n-svelte";
-    import { IconX } from "@wa-icons";
+    import { IconAlertTriangle, IconX } from "@wa-icons";
 </script>
 
-<div class="warning-toast" transition:fly={{ y: -200, duration: 500 }} data-testid="warning-toast">
+<!-- The shell's material and motion, like every toast. The kind is the icon's shape and the 3 px edge, not two emoji
+     in the text: the icon is hidden from assistive technology, so the message is read once and without decoration. -->
+<div
+    class="warning-toast k-chrome rounded-lg text-(--k-fg)"
+    style="--k-enter-y: -16px;"
+    transition:surface
+    data-testid="warning-toast"
+>
+    <span class="pointer-events-none absolute inset-y-0 start-0 w-[3px] rounded-s-lg bg-(--k-danger)" aria-hidden="true"
+    ></span>
     {#each $warningMessageStore as warningMessage, key (warningMessage.id ?? key)}
-        <div class="flex items-start justify-center gap-2">
+        <div class="flex items-start gap-3">
+            <IconAlertTriangle
+                class="mt-0.5 shrink-0 text-(--k-danger-text)"
+                font-size="1.25rem"
+                aria-hidden="true"
+                data-testid="warning-toast-icon"
+            />
             <div
-                class="text-center flex justify-center text-danger whitespace-pre-line break-words max-h-24 overflow-y-auto"
+                class="k-scroll-y min-w-0 grow text-start text-sm leading-5 whitespace-pre-line break-words max-h-[40vh] overflow-y-auto overscroll-contain"
                 role="alert"
+                data-testid="warning-toast-message"
             >
-                ⚠️ {warningMessage.message} ⚠️
+                {warningMessage.message}
             </div>
             {#if warningMessage.closable && warningMessage.id}
                 {@const id = warningMessage.id}
                 <button
                     type="button"
-                    class="shrink-0 flex items-center justify-center w-8 h-8 p-0 m-0 rounded cursor-pointer text-danger bg-transparent border-0 hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                    class="hit-area-lg k-focus-ring shrink-0 flex items-center justify-center w-8 h-8 p-0 -me-1 rounded cursor-pointer text-(--k-fg-2) bg-transparent border-0 hover:bg-(--k-hover) hover:text-(--k-fg)"
                     aria-label={$LL.notification.closeToast()}
                     title={$LL.notification.closeToast()}
+                    data-testid="warning-toast-close"
                     onclick={() => warningMessageStore.removeWarningMessage(id)}
                 >
                     <IconX font-size="1.125rem" aria-hidden="true" />

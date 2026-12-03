@@ -5,9 +5,12 @@
     import LL, { locale } from "../../../../i18n/i18n-svelte";
     import { selectedChatMessageToEdit, selectedChatMessageToReply } from "../../Stores/ChatStore";
     import { decodeHtmlEntities } from "../../decodeHtmlEntities";
+    import { copyToClipboard } from "../../../Utils/copyToClipboard";
     import { focusTrap } from "../../../Utils/focusTrap";
+    import { swipeDismiss } from "../../../Utils/swipeDismiss";
+    import { warningMessageStore } from "../../../Stores/ErrorStore";
     import { confirmDelete } from "./confirmDeleteMessage";
-    import { IconArrowBackUp, IconCopy, IconMessageCircle2, IconPencil, IconTrash } from "@wa-icons";
+    import { IconArrowBackUp, IconCheck, IconCopy, IconMessageCircle2, IconPencil, IconTrash } from "@wa-icons";
 
     interface Props {
         message: ChatMessage;
@@ -45,18 +48,15 @@
 
     let closeTimeout: ReturnType<typeof setTimeout> | undefined;
 
-    function copyText() {
-        navigator.clipboard
-            .writeText(decodeHtmlEntities($content.body))
-            .then(() => {
-                copyState = "copied";
-                closeTimeout = setTimeout(onClose, 600);
-            })
-            .catch((error: unknown) => {
-                // Say the copy failed and stay open, rather than nothing at all.
-                console.error("Could not copy the message", error);
-                copyState = "failed";
-            });
+    async function copyText() {
+        const result = await copyToClipboard(decodeHtmlEntities($content.body));
+        if (result.ok) {
+            copyState = "copied";
+            closeTimeout = setTimeout(onClose, 600);
+        } else {
+            // Say the copy failed and stay open, rather than nothing at all.
+            copyState = "failed";
+        }
     }
 </script>
 
@@ -69,7 +69,7 @@
 <div use:portal class="fixed inset-0 z-[3500] flex flex-col justify-end">
     <button
         type="button"
-        class="absolute inset-0 m-0 p-0 rounded-none bg-black/40 border-0 cursor-default"
+        class="k-scrim-dim m-0 p-0 rounded-none border-0 cursor-default"
         aria-label={$LL.chat.messageActions.close()}
         tabindex="-1"
         onclick={onClose}
@@ -81,28 +81,34 @@
         aria-label={$LL.chat.messageActions.label()}
         tabindex="-1"
         use:focusTrap
+        {@attach swipeDismiss({ ondismiss: onClose })}
         data-testid="messageActionSheet"
-        class="relative bg-contrast text-white rounded-t-xl pt-2 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col shadow-lg"
+        class="k-chrome relative text-(--k-fg) rounded-t-(--k-radius-surface) pt-2 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col"
     >
-        <div class="w-9 h-1 rounded-full bg-white/30 mx-auto mb-2" aria-hidden="true"></div>
+        <div class="k-sheet-grabber mb-2 touch-none" aria-hidden="true"></div>
         {#if message.date}
             <!-- Touch has no hover: this is where the full date of a message is readable. -->
-            <p class="m-0 pb-2 text-xs text-center text-white/70">
-                <time datetime={message.date.toISOString()}
-                    >{message.date.toLocaleString($locale, { dateStyle: "full", timeStyle: "short" })}</time
-                >
+            <p class="m-0 pb-2 text-xs text-center text-(--k-fg-muted)">
+                <time datetime={message.date.toISOString()}>
+                    {message.date.toLocaleString($locale, { dateStyle: "full", timeStyle: "short" })}
+                </time>
             </p>
         {/if}
         {#if $canReact}
-            <div class="flex gap-1 pb-2 mb-1 border-0 border-b border-solid border-white/10">
+            <div class="flex gap-1 pb-2 mb-1 border-0 border-b border-solid border-(--k-border-subtle)">
                 {#each QUICK_REACTIONS as emoji (emoji)}
                     <button
                         type="button"
-                        class="m-0 p-2 text-2xl leading-none rounded [@media(hover:hover)]:hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"
+                        class="k-focus-ring k-press min-h-11 min-w-11 m-0 p-2 text-2xl leading-none rounded-(--k-radius-inner) [@media(hover:hover)]:hover:bg-(--k-hover)"
                         aria-label={$LL.chat.messageActions.reactWith({ emoji })}
                         onclick={() =>
                             run(() => {
-                                message.addReaction(emoji).catch((error) => console.error(error));
+                                message.addReaction(emoji).catch((error) => {
+                                    console.error(error);
+                                    warningMessageStore.addWarningMessage($LL.chat.reactionFailed(), {
+                                        closable: true,
+                                    });
+                                });
                             })}
                     >
                         {emoji}
@@ -134,7 +140,12 @@
         {/if}
         {#if canCopy}
             <button type="button" class="action" onclick={copyText}>
-                <IconCopy aria-hidden="true" font-size={20} />{copyState === "copied"
+                {#if copyState === "copied"}
+                    <IconCheck aria-hidden="true" class="k-icon-pop" font-size={20} />
+                {:else}
+                    <IconCopy aria-hidden="true" font-size={20} />
+                {/if}
+                {copyState === "copied"
                     ? $LL.chat.copied()
                     : copyState === "failed"
                       ? $LL.chat.copyFailed()
@@ -149,7 +160,7 @@
         {#if $canDelete}
             <button
                 type="button"
-                class="action text-danger-400"
+                class="action text-(--k-danger-text)"
                 onclick={() => run(() => confirmDelete("message", () => message.remove(), $content.body))}
             >
                 <IconTrash aria-hidden="true" font-size={20} />{$LL.chat.delete()}
@@ -164,20 +175,21 @@
         align-items: center;
         gap: 0.75rem;
         width: 100%;
+        min-height: var(--k-size-row-menu);
         margin: 0;
         padding: 0.75rem 0.5rem;
-        border-radius: 0.5rem;
+        border-radius: var(--k-radius-inner);
         text-align: start;
         font-size: 1rem;
     }
     /* Not on touch: the hover would stick under the finger that just opened the sheet. */
     @media (hover: hover) {
         .action:hover {
-            background: rgb(255 255 255 / 0.1);
+            background: var(--k-hover);
         }
     }
     .action:focus-visible {
-        outline: 2px solid white;
-        outline-offset: -2px;
+        outline: var(--k-focus);
+        outline-offset: calc(var(--k-focus-offset) * -1);
     }
 </style>

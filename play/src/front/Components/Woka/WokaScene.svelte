@@ -6,8 +6,15 @@
     import { gameManager } from "../../Phaser/Game/GameManager";
     import { connectionManager } from "../../Connection/ConnectionManager";
     import { selectCharacterSceneVisibleStore } from "../../Stores/SelectCharacterStore";
+    import type { EntrySceneManager } from "../EntryFlow/entryFlowSession";
     import WokaSelectScene from "./WokaSelectScene.svelte";
     import WokaCustomizeScene from "./WokaCustomizeScene.svelte";
+
+    interface Props {
+        game?: { scene: EntrySceneManager };
+    }
+
+    let { game }: Props = $props();
 
     let buildOwnWoka = $state(false);
     let error: string | null = $state(null);
@@ -64,9 +71,9 @@
 
 {#if mounted}
     {#if buildOwnWoka}
-        <WokaCustomizeScene back={() => (buildOwnWoka = false)} {saveAndContinue} />
+        <WokaCustomizeScene back={() => (buildOwnWoka = false)} {saveAndContinue} {game} />
     {:else}
-        <WokaSelectScene customize={() => (buildOwnWoka = true)} {saveAndContinue} />
+        <WokaSelectScene customize={() => (buildOwnWoka = true)} {saveAndContinue} {game} />
     {/if}
 {/if}
 

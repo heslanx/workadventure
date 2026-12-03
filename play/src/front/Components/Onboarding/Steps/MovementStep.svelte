@@ -3,13 +3,15 @@
     import { fly } from "../../../Utils/reducedMotion";
     import LL from "../../../../i18n/i18n-svelte";
     import { isMobileOnboarding, pressedKeysStore } from "../../../Stores/OnboardingStore";
+    import { tourPosition } from "../tourSteps";
     import { touchScreenManager } from "../../../Touch/TouchScreenManager";
 
     interface Props {
         onnext?: () => void;
+        onskip?: () => void;
     }
 
-    const { onnext }: Props = $props();
+    const { onnext, onskip }: Props = $props();
 
     let keyboardLayout: "QWERTY" | "AZERTY" = "QWERTY";
 
@@ -96,106 +98,130 @@
     function handleNext() {
         onnext?.();
     }
+
+    let position = $derived(tourPosition("movement", $isMobileOnboarding));
 </script>
 
 <!-- Mobile onboarding: panel at top so user sees the map and character. Desktop: panel on the right. -->
-<div
-    class="z-[3001] pointer-events-auto {$isMobileOnboarding
-        ? 'fixed left-4 right-4 top-4'
-        : 'fixed top-1/2 -right-10 transform -translate-x-14 -translate-y-1/2'}"
+<section
+    class="k-chrome z-[3001] pointer-events-auto fixed rounded-lg p-4 text-(--k-fg) {$isMobileOnboarding
+        ? 'left-4 right-4 top-4 mx-auto max-w-lg max-h-[35vh] overflow-y-auto overscroll-contain'
+        : 'top-1/2 right-6 w-[min(24rem,calc(100vw-3rem))] -translate-y-1/2'}"
+    aria-labelledby="tour-title"
+    aria-live="polite"
+    data-testid="tour-step-movement"
+    in:fly={{ y: $isMobileOnboarding ? -10 : 10, duration: 300 }}
 >
-    <div
-        class="bg-contrast/95 backdrop-blur-lg rounded-lg p-4 sm:p-6 w-full max-w-lg shadow-lg border border-white/20 {$isMobileOnboarding
-            ? 'mx-auto max-h-[35vh] overflow-y-auto'
-            : ''}"
-        in:fly={{ y: $isMobileOnboarding ? -10 : 10, duration: 400 }}
-    >
-        <div class="space-y-4">
-            <h3 class="text-lg sm:text-xl font-bold text-white">
-                {$LL.onboarding.movement.title()}
-            </h3>
-            <p class="text-sm text-white/90">
-                {$isMobileOnboarding || touchScreenManager.supportTouchScreen
-                    ? $LL.onboarding.movement.descriptionTouch()
-                    : $LL.onboarding.movement.descriptionDesktop()}
+    <div class="space-y-3">
+        {#if position !== undefined}
+            <p class="m-0 text-xs text-(--k-fg-muted)" data-testid="tour-position">
+                {$LL.onboarding.position({ current: position.current, total: position.total })}
             </p>
-            {#if !$isMobileOnboarding && !touchScreenManager.supportTouchScreen}
-                <div class="flex items-center gap-2 text-xs text-white/70 flex-wrap">
+        {/if}
+        <h2 id="tour-title" class="m-0 text-lg font-bold leading-tight text-(--k-fg)">
+            {$LL.onboarding.movement.title()}
+        </h2>
+        <p class="m-0 text-sm leading-snug text-(--k-fg-2)">
+            {$isMobileOnboarding || touchScreenManager.supportTouchScreen
+                ? $LL.onboarding.movement.descriptionTouch()
+                : $LL.onboarding.movement.descriptionDesktop()}
+        </p>
+        {#if !$isMobileOnboarding && !touchScreenManager.supportTouchScreen}
+            <div class="flex items-center gap-2 text-xs text-(--k-fg-muted) flex-wrap">
+                <kbd
+                    class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                        'KeyW',
+                    )
+                        ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
+                        : ''}"
+                >
+                    {getKeyLabel("KeyW")}
+                </kbd>
+                <kbd
+                    class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                        'KeyA',
+                    )
+                        ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
+                        : ''}"
+                >
+                    {getKeyLabel("KeyA")}
+                </kbd>
+                <kbd
+                    class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                        'KeyS',
+                    )
+                        ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
+                        : ''}"
+                >
+                    {getKeyLabel("KeyS")}
+                </kbd>
+                <kbd
+                    class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                        'KeyD',
+                    )
+                        ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
+                        : ''}"
+                >
+                    {getKeyLabel("KeyD")}
+                </kbd>
+                <span>{$LL.onboarding.or()}</span>
+                <div class="flex gap-1">
                     <kbd
-                        class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has('KeyW')
-                            ? 'bg-yellow-400/80 text-black scale-110'
+                        class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                            'ArrowUp',
+                        )
+                            ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
                             : ''}"
                     >
-                        {getKeyLabel("KeyW")}
+                        ↑
                     </kbd>
                     <kbd
-                        class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has('KeyA')
-                            ? 'bg-yellow-400/80 text-black scale-110'
+                        class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                            'ArrowLeft',
+                        )
+                            ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
                             : ''}"
                     >
-                        {getKeyLabel("KeyA")}
+                        ←
                     </kbd>
                     <kbd
-                        class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has('KeyS')
-                            ? 'bg-yellow-400/80 text-black scale-110'
+                        class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                            'ArrowDown',
+                        )
+                            ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
                             : ''}"
                     >
-                        {getKeyLabel("KeyS")}
+                        ↓
                     </kbd>
                     <kbd
-                        class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has('KeyD')
-                            ? 'bg-yellow-400/80 text-black scale-110'
+                        class="px-2 py-1 bg-(--k-hover) rounded transition-[background-color,color,scale] duration-150 ease-out motion-reduce:transition-none {$pressedKeysStore.has(
+                            'ArrowRight',
+                        )
+                            ? 'bg-(--k-accent) text-(--k-on-accent) scale-110'
                             : ''}"
                     >
-                        {getKeyLabel("KeyD")}
+                        →
                     </kbd>
-                    <span>or</span>
-                    <div class="flex gap-1">
-                        <kbd
-                            class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has(
-                                'ArrowUp',
-                            )
-                                ? 'bg-yellow-400/80 text-black scale-110'
-                                : ''}"
-                        >
-                            ↑
-                        </kbd>
-                        <kbd
-                            class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has(
-                                'ArrowLeft',
-                            )
-                                ? 'bg-yellow-400/80 text-black scale-110'
-                                : ''}"
-                        >
-                            ←
-                        </kbd>
-                        <kbd
-                            class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has(
-                                'ArrowDown',
-                            )
-                                ? 'bg-yellow-400/80 text-black scale-110'
-                                : ''}"
-                        >
-                            ↓
-                        </kbd>
-                        <kbd
-                            class="px-2 py-1 bg-white/10 rounded transition-all duration-150 {$pressedKeysStore.has(
-                                'ArrowRight',
-                            )
-                                ? 'bg-yellow-400/80 text-black scale-110'
-                                : ''}"
-                        >
-                            →
-                        </kbd>
-                    </div>
                 </div>
-            {/if}
+            </div>
+        {/if}
+        <div class="mt-4 flex flex-wrap items-center gap-2">
             <button
-                class="mt-4 px-4 py-2 bg-secondary hover:bg-secondary-800 text-white rounded font-semibold transition-all"
+                type="button"
+                class="h-11 min-w-11 cursor-pointer rounded-full border-0 bg-(--k-accent) px-5 text-base font-semibold text-(--k-on-accent) hover:bg-(--k-accent-hover) active:bg-(--k-accent-active) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                data-testid="tour-next"
                 onclick={handleNext}
             >
                 {$LL.onboarding.movement.next()}
             </button>
+            <button
+                type="button"
+                class="h-11 min-w-11 cursor-pointer rounded-full border-0 bg-transparent px-4 text-base font-semibold text-(--k-fg) hover:bg-(--k-hover) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--k-accent)"
+                data-testid="tour-skip"
+                onclick={onskip}
+            >
+                {$LL.onboarding.skipTour()}
+            </button>
         </div>
     </div>
-</div>
+</section>

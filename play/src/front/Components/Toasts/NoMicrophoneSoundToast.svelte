@@ -28,36 +28,22 @@
     }
 </script>
 
+<!-- One action. Ignoring is the close button: it marks this microphone as checked, like the old Ignore button. -->
 <ToastContainer
     extraClasses="w-full min-w-72 max-w-sm sm:min-w-80 sm:max-w-md"
     theme="error"
     {toastUuid}
     onClose={closeToast}
+    closeTestId="no-microphone-sound-ignore"
 >
-    <div class="flex flex-col gap-2">
-        <p class="m-0 text-sm leading-normal text-white text-center">
-            {$LL.actionbar.microphone.noSoundWarning()}
-        </p>
-    </div>
+    <p class="m-0 text-sm leading-normal text-white">
+        {$LL.actionbar.microphone.noSoundWarning()}
+    </p>
     {#snippet buttons()}
-        <Button
-            appearance="ghost"
-            size="sm"
-            class="flex-1"
-            dataTestId="no-microphone-sound-ignore"
-            onclick={(event) => {
-                event.stopPropagation();
-                event.preventDefault();
-                closeToast();
-            }}
-        >
-            {$LL.actionbar.microphone.ignore()}
-        </Button>
         <Button
             type="button"
             variant="danger"
             size="sm"
-            class="flex-1"
             dataTestId="no-microphone-sound-open-settings"
             onclick={(event) => {
                 event.stopPropagation();

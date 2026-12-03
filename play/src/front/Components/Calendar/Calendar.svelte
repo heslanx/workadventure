@@ -1,6 +1,8 @@
 <script lang="ts">
     import { get } from "svelte/store";
-    import { fly, isReducedMotion } from "../../Utils/reducedMotion";
+    import { isReducedMotion } from "../../Utils/reducedMotion";
+    import { surface } from "../../Utils/surfaceTransition";
+    import { focusTrap } from "../../Utils/focusTrap";
     import { calendarEventsStore, isCalendarVisibleStore } from "../../Stores/CalendarStore";
     import LL from "../../../i18n/i18n-svelte";
 
@@ -9,6 +11,7 @@
     import ButtonClose from "../Input/ButtonClose.svelte";
     import Button from "../UI/Button.svelte";
     import Badge from "../UI/Badge.svelte";
+    import EmptyState from "../UI/EmptyState.svelte";
     import { userIsConnected } from "../../Stores/MenuStore";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
     import { blocker } from "../../Utils/screenBlocker";
@@ -19,6 +22,7 @@
     import CalendarMeetingsInProgress from "./CalendarMeetingsInProgress.svelte";
     import CalendarEventRow from "./CalendarEventRow.svelte";
     import CalendarOverlapGroup from "./CalendarOverlapGroup.svelte";
+    import { IconCalendar } from "@wa-icons";
 
     // "in 5 minutes", the now line and the next meeting all go stale: refresh them twice a minute.
     let now = $state(new Date());
@@ -33,8 +37,19 @@
 
     let sections: HTMLElement[] = $state([]);
 
+    const uid = $props.id();
+    const titleId = `calendar-title-${uid}`;
+
     function closeCalendar() {
         isCalendarVisibleStore.set(false);
+    }
+
+    function onKeyDown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeCalendar();
+        }
     }
 
     function goToLoginPage() {
@@ -45,9 +60,15 @@
 
 <div class="calendar select-text flex">
     <div
-        class="sidebar p-3 h-full bg-contrast/95 backdrop-blur w-96 max-md:w-screen"
-        in:fly={{ x: 100, duration: 250, delay: 200 }}
-        out:fly={{ x: 100, duration: 200 }}
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby={titleId}
+        tabindex="-1"
+        use:focusTrap={{ cycle: false }}
+        onkeydown={onKeyDown}
+        class="sidebar p-3 h-full k-chrome border-s border-solid border-(--k-border) w-96 max-md:w-screen text-(--k-fg)"
+        style="--k-enter-x: 24px; --k-enter-y: 0px; --k-enter-scale: 1;"
+        transition:surface
         {@attach blocker}
     >
         <header class="flex items-start justify-between gap-2">
@@ -60,10 +81,12 @@
                         <span>/</span>
                         <img draggable="false" src={calendarPng} class="w-8" alt="" />
                     {/if}
-                    <h3 class="m-0 text-lg normal-case leading-none">{$LL.externalModule.calendar.title()}</h3>
-                    <span class="rounded-sm bg-white px-1 py-0.5 text-xxs font-bold text-secondary">Beta</span>
+                    <h3 id={titleId} class="m-0 text-lg normal-case leading-none text-(--k-fg)">
+                        {$LL.externalModule.calendar.title()}
+                    </h3>
+                    <span class="rounded-sm bg-white px-1 py-0.5 text-xxs font-bold text-(--k-accent-ink)">Beta</span>
                 </div>
-                <span class="text-sm text-contrast-200">
+                <span class="text-sm text-(--k-fg-muted)">
                     {now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}
                 </span>
             </div>
@@ -87,7 +110,7 @@
         {/if}
 
         {#if days.length > 0}
-            <nav aria-label={$LL.externalModule.calendar.days()} class="days flex shrink-0 gap-1.5 overflow-x-auto">
+            <nav aria-label={$LL.externalModule.calendar.days()} class="days k-scroll-x flex shrink-0 gap-1.5">
                 {#each days as day, index (day.date.getTime())}
                     <Button
                         variant="light"
@@ -108,24 +131,26 @@
                 {/each}
             </nav>
 
-            <div class="-mx-1 min-h-0 overflow-y-auto px-1">
+            <div class="-mx-1 min-h-0 k-scroll-y overscroll-contain px-1">
                 {#each days as day, dayIndex (day.date.getTime())}
                     <section bind:this={sections[dayIndex]} class="flex flex-col gap-2 pb-3">
-                        <div class="flex flex-col gap-1.5 border-0 border-b border-solid border-white/10 py-2">
+                        <div
+                            class="flex flex-col gap-1.5 border-0 border-b border-solid border-(--k-border-subtle) py-2"
+                        >
                             <div class="flex items-baseline justify-between gap-2">
                                 <h4 class="m-0 font-title text-lg font-medium normal-case">
                                     {formatDayName(day.date, now)}
-                                    <span class="font-main text-sm font-normal text-contrast-200">
+                                    <span class="font-main text-sm font-normal text-(--k-fg-muted)">
                                         {day.date.toLocaleDateString(undefined, { day: "numeric", month: "long" })}
                                     </span>
                                 </h4>
-                                <span class="whitespace-nowrap text-sm text-contrast-200">
+                                <span class="whitespace-nowrap text-sm text-(--k-fg-muted)">
                                     {$LL.externalModule.calendar.meetingCount({ count: day.count })}
                                 </span>
                             </div>
                             {#each day.allDay as event (event.id)}
                                 <div class="flex items-center gap-2 rounded-sm bg-secondary-300/15 px-2 py-1 text-sm">
-                                    <span class="text-contrast-200">{$LL.externalModule.calendar.allDay()}</span>
+                                    <span class="text-(--k-fg-muted)">{$LL.externalModule.calendar.allDay()}</span>
                                     <span class="truncate font-bold" title={event.title}>{event.title}</span>
                                 </div>
                             {/each}
@@ -143,7 +168,11 @@
                 {/each}
             </div>
         {:else if $userIsConnected}
-            <p class="m-0 text-sm text-contrast-200">{$LL.externalModule.calendar.noMeetings()}</p>
+            <EmptyState size="sm" description={$LL.externalModule.calendar.noMeetings()}>
+                {#snippet icon()}
+                    <IconCalendar class="size-8" aria-hidden="true" />
+                {/snippet}
+            </EmptyState>
         {/if}
     </div>
 </div>

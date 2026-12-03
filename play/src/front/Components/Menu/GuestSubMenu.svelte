@@ -11,6 +11,7 @@
         invitePreferencesStore,
         setInviteEntryPoint,
     } from "../../Stores/InvitePreferencesStore";
+    import { copyToClipboard } from "../../Utils/copyToClipboard";
     import InputSwitch from "../Input/InputSwitch.svelte";
     import Select from "../Input/Select.svelte";
     import Button from "../UI/Button.svelte";
@@ -76,17 +77,16 @@
         if (!(input instanceof HTMLInputElement)) return;
         input.focus();
         input.select();
-        try {
-            await navigator.clipboard.writeText(input.value);
-            if (disposed) return;
+        const result = await copyToClipboard(input.value, { fallbackElement: input });
+        if (disposed) return;
+        if (result.ok) {
             copyFailed = false;
             analyticsClient.trackAdminEvent("invite.sent", { inviteType: "copy_link" });
             changeCopyLinkButtonStatus();
-        } catch (error: unknown) {
+        } else {
             linkCopied = false;
             // The link stays selected in the field, so the message can point to the keyboard copy.
-            if (!disposed) copyFailed = true;
-            console.error("Navigator clipboard write text error: ", error);
+            copyFailed = true;
         }
     }
 
@@ -173,12 +173,12 @@
                 <Button
                     variant={linkCopied ? "success" : "secondary"}
                     size="sm"
-                    class="flex items-center absolute right-2 transition-all text-center"
+                    class="flex items-center absolute right-2 transition-colors text-center"
                     onclick={copyLink}
                 >
                     {#snippet icon()}
                         <span class="flex items-center justify-center {linkCopied ? '' : 'hidden'}">
-                            <IconCheck class="text-contrast-900" aria-hidden="true" />
+                            <IconCheck class="text-contrast-900 k-icon-pop" aria-hidden="true" />
                         </span>
                     {/snippet}
                     <div hidden={!linkCopied}>{$LL.menu.invite.copied()}</div>

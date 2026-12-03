@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { get, writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -161,14 +164,13 @@ describe("MapTools", () => {
             sitAtDesk();
             show();
             const label = tool("map-tool-go-to-desk-label");
-            expect(label?.classList.contains("opacity-0")).toBe(true);
+            expect(label?.dataset.shown).toBe("false");
 
             tool("map-tool-go-to-desk")?.click();
             flushSync();
 
             expect(commands.goToDesk).not.toHaveBeenCalled();
-            expect(label?.classList.contains("opacity-100")).toBe(true);
-            expect(label?.classList.contains("opacity-0")).toBe(false);
+            expect(label?.dataset.shown).toBe("true");
             expect(status()).toBe("konclui.mapTools.alreadyAtDesk");
         });
 
@@ -182,13 +184,13 @@ describe("MapTools", () => {
             flushSync();
             desk?.dispatchEvent(new MouseEvent("mouseleave"));
             flushSync();
-            expect(label?.classList.contains("opacity-0")).toBe(true);
+            expect(label?.dataset.shown).toBe("false");
 
             desk?.click();
             flushSync();
             desk?.dispatchEvent(new FocusEvent("blur"));
             flushSync();
-            expect(label?.classList.contains("opacity-0")).toBe(true);
+            expect(label?.dataset.shown).toBe("false");
         });
 
         it("keeps the focus where it is when it is pressed, since the tool stays", async () => {
@@ -232,7 +234,7 @@ describe("MapTools", () => {
             publishAtDesk(true);
             flushSync();
 
-            expect(tool("map-tool-go-to-desk-label")?.classList.contains("opacity-0")).toBe(true);
+            expect(tool("map-tool-go-to-desk-label")?.dataset.shown).toBe("false");
             expect(status()).toBe("");
         });
 
@@ -474,5 +476,59 @@ describe("MapTools", () => {
 
             expect(tool("map-tool-go-to-desk")?.classList.contains("k-press")).toBe(true);
         });
+    });
+});
+
+// jsdom runs no media query and does no layout, so how the label moves, and when it shows, is pinned on the rules as written.
+describe("the tools' label", () => {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "MapToolButton.svelte"), "utf8");
+    const markup = source.slice(0, source.indexOf("<style>"));
+    const style = source.slice(source.indexOf("<style>")).replace(/\/\*[\s\S]*?\*\//g, "");
+    /** The declarations of the rule with this selector, inside the media query given (or outside every one). */
+    const rule = (selector: string, media?: string): string | undefined => {
+        const scope =
+            media === undefined
+                ? style.slice(0, style.indexOf("@media"))
+                : style.slice(style.indexOf(`@media ${media} {`));
+        const at = scope.indexOf(`${selector} {`);
+        return at === -1 ? undefined : scope.slice(at, scope.indexOf("}", at));
+    };
+
+    it("is a span of the button, not a block inside it, on the shell's chrome and the small radius", () => {
+        expect(markup).toMatch(/<span class="label k-chrome"/);
+        expect(markup).not.toMatch(/<div/);
+        expect(rule(".label")).toMatch(/border-radius:\s*var\(--k-radius-row\)/);
+    });
+
+    it("moves by translate and opacity on the shell's timing, and animates no layout property", () => {
+        const label = rule(".label") ?? "";
+
+        expect(label).toMatch(
+            /transition:\s*opacity var\(--k-dur-fast\) var\(--k-ease-out-expo\),\s*translate var\(--k-dur-fast\) var\(--k-ease-out-expo\)/,
+        );
+        expect(label).toMatch(/right:\s*44px/);
+        expect(markup).not.toContain("transition-all");
+        expect(source).not.toMatch(/-right-60|right-11/);
+    });
+
+    it("shows the label on hover only where there is a hover, and on the keyboard focus whatever the pointer", () => {
+        expect(rule(".k-control:hover .label", "(hover: hover)")).toMatch(/opacity:\s*1/);
+        expect(rule(".k-control:focus-visible .label")).toMatch(/opacity:\s*1/);
+        // No `:hover` rule outside the media query: a tap would leave the label behind.
+        expect(style.slice(0, style.indexOf("@media"))).not.toMatch(/:hover/);
+    });
+
+    it("names the tool for a finger that holds it, where there is no hover, after the same half second", () => {
+        const held = rule(".k-control:active .label", "(hover: none)") ?? "";
+
+        expect(held).toMatch(/opacity:\s*1/);
+        expect(held).toMatch(/transition-delay:\s*500ms/);
+    });
+
+    it("does not move under reduced motion, and a tap still does not flash the label", () => {
+        expect(rule(".label", "(prefers-reduced-motion: reduce)")).toMatch(/transition:\s*none/);
+        expect(rule(".k-control:active .label", "(hover: none) and (prefers-reduced-motion: reduce)")).toMatch(
+            /transition:\s*opacity 0s linear 500ms/,
+        );
     });
 });

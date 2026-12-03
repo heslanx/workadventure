@@ -7,8 +7,10 @@
     import { selectedThreadStore } from "../../Stores/SelectedThreadStore";
     import { toastStore } from "../../../Stores/ToastStoreSingleton";
     import TextToast from "../../../Components/Toasts/TextToast.svelte";
+    import EmptyState from "../../../Components/UI/EmptyState.svelte";
+    import Skeleton from "../../../Components/UI/Skeleton.svelte";
     import RoomTimeline from "./RoomTimeline.svelte";
-    import { IconLoader, IconMessageCircle2 } from "@wa-icons";
+    import { IconMessageCircle2 } from "@wa-icons";
 
     interface Props {
         room: ChatRoom;
@@ -76,30 +78,25 @@
             </div>
         </div>
 
-        <div class="flex-1 overflow-y-auto px-3 py-3" data-testid="threadPanelList">
+        <div class="flex-1 overflow-y-auto k-scroll-y overscroll-contain px-3 py-3" data-testid="threadPanelList">
             {#if $threadHydrationState.status === "loading" || $threadHydrationState.status === "idle"}
                 <div
-                    class="rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-sm opacity-60"
+                    class="rounded-(--k-radius-inner) border border-(--k-border-subtle) p-3"
                     data-testid="threadPanelLoading"
                     role="status"
+                    aria-busy="true"
                     aria-label={$LL.chat.loader()}
                 >
-                    <div class="flex items-center justify-center text-white/80">
-                        <IconLoader
-                            aria-hidden="true"
-                            class="animate-[spin_2s_linear_infinite] motion-essential"
-                            font-size={24}
-                        />
-                    </div>
+                    <Skeleton lines={4} label={$LL.chat.loader()} />
                 </div>
             {:else if $threadHydrationState.status === "error"}
                 <div
-                    class="rounded-lg border border-solid border-danger-900/50 bg-danger-900/20 px-4 py-4 text-sm text-white/85"
+                    class="rounded-lg border border-solid border-danger-900/50 bg-danger-900/20 px-4 py-4 text-sm text-(--k-fg)"
                 >
                     <div data-testid="threadPanelError">{$LL.chat.roomPanel.threadsLoadError()}</div>
                     <button
                         type="button"
-                        class="m-0 mt-3 rounded-lg border border-solid border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                        class="k-focus-ring k-press min-h-11 m-0 mt-3 rounded-lg border border-solid border-(--k-border) bg-(--k-elevated) px-3 py-2 text-xs font-semibold text-(--k-fg) transition-colors hover:bg-(--k-hover)"
                         data-testid="threadPanelRetry"
                         onclick={retryThreadsHydration}
                     >
@@ -109,7 +106,7 @@
             {:else}
                 {#if hasUnsupportedThreadHistory}
                     <div
-                        class="mb-3 rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3 text-xs text-white/70"
+                        class="mb-3 rounded-lg border border-solid border-(--k-border-subtle) bg-(--k-elevated) px-3 py-3 text-xs text-(--k-fg-2)"
                         data-testid="threadPanelPartialHistory"
                     >
                         {$LL.chat.thread.partialHistory()}
@@ -118,7 +115,7 @@
 
                 {#if degradedThreadWarning?.count}
                     <div
-                        class="mb-3 rounded-lg border border-solid border-white/10 bg-white/[0.04] px-3 py-3 text-xs text-white/70"
+                        class="mb-3 rounded-lg border border-solid border-(--k-border-subtle) bg-(--k-elevated) px-3 py-3 text-xs text-(--k-fg-2)"
                         data-testid="threadPanelDegradedWarning"
                     >
                         {$LL.chat.thread.degradedListWarning({ count: degradedThreadWarning.count })}
@@ -126,18 +123,13 @@
                 {/if}
 
                 {#if $threadSummaries.length === 0}
-                    <div
-                        class="rounded-lg border border-dashed border-white/10 px-4 py-6 text-center text-sm opacity-60"
-                        data-testid="threadPanelEmpty"
-                    >
-                        {$LL.chat.thread.empty()}
-                    </div>
+                    <EmptyState size="sm" dataTestId="threadPanelEmpty" description={$LL.chat.thread.empty()} />
                 {:else}
                     <div class="flex flex-col gap-2">
                         {#each $threadSummaries as summary (summary.rootMessageId)}
                             <button
                                 type="button"
-                                class="m-0 rounded-lg border border-solid border-white/10 bg-white/5 px-3 py-3 text-left transition-colors hover:bg-white/10 {summary.hasUnreadMessages
+                                class="k-focus-ring k-press min-h-11 m-0 rounded-lg border border-solid border-(--k-border) bg-(--k-elevated) px-3 py-3 text-left transition-colors hover:bg-(--k-hover) {summary.hasUnreadMessages
                                     ? 'font-bold ring-1 ring-success/40'
                                     : ''}"
                                 data-testid={`threadPanelItem-${summary.rootMessageId}`}
@@ -169,11 +161,11 @@
                                     data-testid={`threadPanelItemCount-${summary.rootMessageId}`}
                                 >
                                     <IconMessageCircle2 aria-hidden="true" font-size={14} />
-                                    <span
-                                        >{summary.replyCount === 1
+                                    <span>
+                                        {summary.replyCount === 1
                                             ? $LL.chat.thread.replySingular()
-                                            : $LL.chat.thread.replyPlural({ count: summary.replyCount })}</span
-                                    >
+                                            : $LL.chat.thread.replyPlural({ count: summary.replyCount })}
+                                    </span>
                                 </div>
                                 {#if summary.isDegraded}
                                     <div class="mt-2 text-xs text-white/60">

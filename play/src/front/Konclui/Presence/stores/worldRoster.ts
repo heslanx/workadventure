@@ -53,6 +53,8 @@ export interface WorldRoster {
     readonly users: Readable<RosterUsers>;
     /** The user asks for everyone in a world above the limit. It lasts until the panel closes. */
     chooseEveryone(): void;
+    /** The list did not come and the user asks for it again: the watch is stopped and started anew. */
+    retry(): void;
     /** Stops every subscription and timer, and forgets the roster. */
     destroy(): void;
 }
@@ -246,6 +248,11 @@ export function createWorldRoster(space: SpaceInterface, listOpen: Readable<bool
             chosenEveryone = true;
             reconcile();
         },
+        retry() {
+            if (destroyed || !failed) return;
+            stopWatchingRoster();
+            reconcile();
+        },
         destroy() {
             if (destroyed) return;
             destroyed = true;
@@ -306,4 +313,9 @@ export function attachWorldSpace(space: SpaceInterface, signal: AbortSignal): Wo
 /** The user asks for everyone in a world above the limit. */
 export function chooseEveryone(): void {
     get(currentRoster)?.chooseEveryone();
+}
+
+/** The list did not come and the user asks for it again. */
+export function retryRoster(): void {
+    get(currentRoster)?.retry();
 }

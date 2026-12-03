@@ -16,6 +16,9 @@ const MENU_KEYS = [
     "away",
     "doNotDisturb",
     "statusLocked",
+    "statusHintMediaOff",
+    "statusHintMediaAndNotificationsOff",
+    "statusHintNotificationsOff",
     "editName",
     "avatar",
     "companion",
@@ -73,5 +76,26 @@ describe("the office menu texts", () => {
         ]);
         expect(menu.broadcast()).toBe("Message everyone");
         expect(menu.explore()).toBe("Explore the room");
+    });
+
+    it("says what each status turns off in plain words, with no dash", () => {
+        for (const locale of ["pt-BR", "en-US"] as const) {
+            const { menu } = i18nObject(locale).konclui;
+            for (const text of [
+                menu.statusHintMediaOff(),
+                menu.statusHintMediaAndNotificationsOff(),
+                menu.statusHintNotificationsOff(),
+            ]) {
+                expect(text, locale).not.toMatch(/[—–-]/);
+            }
+        }
+        expect(i18nObject("pt-BR").konclui.menu.statusHintMediaOff()).toBe("Câmera e microfone desligados");
+        expect(i18nObject("pt-BR").konclui.menu.statusHintMediaAndNotificationsOff()).toBe(
+            "Câmera, microfone e notificações desligados",
+        );
+        expect(i18nObject("en-US").konclui.menu.statusHintMediaOff()).toBe("Camera and microphone off");
+        expect(i18nObject("en-US").konclui.menu.statusHintMediaAndNotificationsOff()).toBe(
+            "Camera, microphone and notifications off",
+        );
     });
 });

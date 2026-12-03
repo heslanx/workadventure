@@ -5,7 +5,7 @@ import { analyticsClient } from "../../../Administration/AnalyticsClient";
 import { gameManager } from "../../../Phaser/Game/GameManager";
 import type { GameScene } from "../../../Phaser/Game/GameScene";
 import { gameSceneStore } from "../../../Stores/GameSceneStore";
-import { selectCharacterSceneVisibleStore } from "../../../Stores/SelectCharacterStore";
+import { avatarEditorOpen } from "../stores/gameCommands";
 import { selectCompanionSceneVisibleStore } from "../../../Stores/SelectCompanionStore";
 import { loginSceneVisibleStore } from "../../../Stores/LoginSceneStore";
 import { gameActions } from "./gameActions";
@@ -13,6 +13,7 @@ import { gameActions } from "./gameActions";
 // The scene commands the dialog sends: each must leave for the same scene and set the same flags as upstream's
 // profile menu, and read the running map the way upstream's settings and invite read it.
 
+vi.mock("../../../Stores/MenuStore", () => ({ openedMenuStore: { close: vi.fn() } }));
 vi.mock("../../../Administration/AnalyticsClient", () => ({ analyticsClient: { trackAdminEvent: vi.fn() } }));
 vi.mock("../../../Phaser/Game/GameManager", () => ({ gameManager: { leaveGame: vi.fn() } }));
 vi.mock("../../../Phaser/Login/LoginScene", () => ({ LoginSceneName: "LoginScene", LoginScene: class {} }));
@@ -49,7 +50,7 @@ describe("the game commands", () => {
         vi.clearAllMocks();
         gameSceneStore.set(undefined);
         loginSceneVisibleStore.set(false);
-        selectCharacterSceneVisibleStore.set(false);
+        avatarEditorOpen.set(false);
         selectCompanionSceneVisibleStore.set(false);
     });
 
@@ -59,15 +60,15 @@ describe("the game commands", () => {
         expect(vi.mocked(gameManager.leaveGame).mock.calls[0][0]).toBe("LoginScene");
 
         gameActions.openWokaEditor();
-        expect(get(selectCharacterSceneVisibleStore)).toBe(true);
-        expect(vi.mocked(gameManager.leaveGame).mock.calls[1][0]).toBe("SelectCharacterScene");
+        expect(get(avatarEditorOpen)).toBe(true);
+        expect(vi.mocked(gameManager.leaveGame)).toHaveBeenCalledTimes(1);
 
         gameActions.openCompanionEditor();
         expect(get(selectCompanionSceneVisibleStore)).toBe(true);
-        expect(vi.mocked(gameManager.leaveGame).mock.calls[2][0]).toBe("SelectCompanionScene");
+        expect(vi.mocked(gameManager.leaveGame).mock.calls[1][0]).toBe("SelectCompanionScene");
 
         gameActions.openPwaInstall();
-        expect(vi.mocked(gameManager.leaveGame).mock.calls[3][0]).toBe("PwaInstallScene");
+        expect(vi.mocked(gameManager.leaveGame).mock.calls[2][0]).toBe("PwaInstallScene");
 
         expect(vi.mocked(analyticsClient.trackAdminEvent).mock.calls.map(([event]) => event)).toEqual([
             "profile.name_edit_opened",

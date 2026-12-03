@@ -1,11 +1,13 @@
 <script lang="ts">
-    import { onDestroy } from "svelte";
+    import { onDestroy, tick } from "svelte";
     import { asError } from "catch-unknown";
     import { chatInputFocusStore } from "../../Stores/ChatStore";
     let searchActive = $state(false);
+    let searchInput: HTMLInputElement | undefined = $state();
     import { chatSearchBarValue, navChat, joignableRoom } from "../Stores/ChatStore";
     import LoadingSmall from "../images/loading-small.svelte";
     import LL from "../../../i18n/i18n-svelte";
+    import Skeleton from "../../Components/UI/Skeleton.svelte";
     import { gameManager } from "../../Phaser/Game/GameManager";
     import type { UserProviderMerger } from "../UserProviderMerger/UserProviderMerger";
     import { hideActionBarStoreBecauseOfChatBar } from "../ChatSidebarWidthStore";
@@ -13,7 +15,7 @@
     import { hasMatrixChatCapabilities } from "../Connection/ChatConnection";
     import OnlineUsersCount from "./OnlineUsersCount.svelte";
     import ChatActionMenu from "./ChatActionMenu.svelte";
-    import { IconMessageCircle2, IconUsers } from "@wa-icons";
+    import { IconMessageCircle2, IconUsers, IconX } from "@wa-icons";
 
     const gameScene = gameManager.getCurrentGameScene();
     const chat = gameManager.chatConnection;
@@ -32,10 +34,15 @@
     // menu must drop its close there or the two stack up.
     let isInSpecificDiscussion = $derived($selectedRoomStore !== undefined);
 
-    function handleToggleSearch() {
+    async function handleToggleSearch() {
         searchActive = !searchActive;
 
-        if (!searchActive) clearSearch();
+        if (!searchActive) {
+            clearSearch();
+        } else {
+            await tick();
+            searchInput?.focus();
+        }
     }
 
     function clearSearch() {
@@ -50,7 +57,18 @@
             .catch((e) => console.error(e));
     }
 
-    const handleKeyDown = () => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            if ($chatSearchBarValue !== "") {
+                clearSearch();
+            } else {
+                searchActive = false;
+                clearSearch();
+            }
+            return;
+        }
         if ($chatSearchBarValue === "") joignableRoom.set([]);
         clearTimeout(typingTimer);
     };
@@ -106,7 +124,7 @@
         {#if showNavBar}
             {#if $navChat.key === "chat" && showUserListButton}
                 <button
-                    class="userList p-3 hover:bg-white/10 rounded aspect-square w-12 h-12 !text-white"
+                    class="userList k-focus-ring p-3 hover:bg-(--k-hover) rounded-(--k-radius-inner) aspect-square w-12 h-12 !text-(--k-fg) transition-colors"
                     aria-label={$LL.chat.users()}
                     onclick={() => navChat.switchToUserList()}
                 >
@@ -114,7 +132,7 @@
                 </button>
             {:else if showChatButton}
                 <button
-                    class="p-3 hover:bg-white/10 rounded aspect-square w-12 h-12 !text-white"
+                    class="k-focus-ring p-3 hover:bg-(--k-hover) rounded-(--k-radius-inner) aspect-square w-12 h-12 !text-(--k-fg) transition-colors"
                     aria-label={$LL.chat.chat()}
                     onclick={() => navChat.switchToChat()}
                 >
@@ -147,12 +165,20 @@
     <!-- searchbar -->
     {#if searchActive && $chatStatusStore !== "OFFLINE"}
         {#await userProviderMergerPromise}
-            <div></div>
+            <div
+                class="absolute inset-0 z-40 flex items-center bg-(--k-elevated) px-4"
+                role="status"
+                aria-busy="true"
+                aria-label={$LL.chat.loading()}
+            >
+                <Skeleton class="h-8 w-full" />
+            </div>
         {:then userProviderMerger}
-            <div class="absolute w-full h-full z-40 right-0 top-0 bg-contrast/30">
+            <div class="absolute w-full h-full z-40 end-0 top-0 bg-(--k-well)">
                 <input
+                    bind:this={searchInput}
                     autocomplete="new-password"
-                    class="block text-white placeholder:text-white/60 w-full placeholder:text-sm border-none pl-6 pr-20 bg-transparent py-3 text-base h-full"
+                    class="k-focus-ring k-focus-inset block text-(--k-fg) placeholder:text-(--k-fg-muted) w-full placeholder:text-sm border-none ps-6 pe-24 bg-transparent py-3 text-base h-full"
                     placeholder={$navChat.key === "users" ? $LL.chat.searchUser() : $LL.chat.searchChat()}
                     aria-label={$navChat.key === "users" ? $LL.chat.searchUser() : $LL.chat.searchChat()}
                     onkeydown={handleKeyDown}
@@ -161,20 +187,35 @@
                     onfocusin={focusChatInput}
                     onfocusout={unfocusChatInput}
                 />
+                {#if $chatSearchBarValue !== "" && !searchLoader}
+                    <button
+                        type="button"
+                        class="hit-area-lg k-focus-ring absolute end-14 top-1/2 -translate-y-1/2 m-0 flex h-8 w-8 items-center justify-center rounded-(--k-radius-inner) text-(--k-fg-muted) hover:bg-(--k-hover) hover:text-(--k-fg)"
+                        data-testid="chatSearchClear"
+                        aria-label={$LL.chat.searchClear()}
+                        title={$LL.chat.searchClear()}
+                        onclick={() => {
+                            clearSearch();
+                            searchInput?.focus();
+                        }}
+                    >
+                        <IconX aria-hidden="true" font-size="16" />
+                    </button>
+                {/if}
                 {#if searchLoader}
-                    <div class="absolute right-4 top-1/2 transform -translate-y-1/2">
+                    <div class="absolute end-14 top-1/2 -translate-y-1/2">
                         <LoadingSmall />
                     </div>
                 {/if}
                 {#if searchFailed && !searchLoader}
                     <div
-                        class="absolute left-0 top-full w-full flex items-center justify-between gap-2 px-4 py-2 bg-danger-1000 text-white text-sm"
+                        class="absolute start-0 top-full w-full flex items-center justify-between gap-2 px-4 py-2 bg-(--k-danger) text-(--k-on-danger) text-sm"
                         role="alert"
                     >
                         <span>{$LL.chat.searchFailed()}</span>
                         <button
                             type="button"
-                            class="shrink-0 cursor-pointer rounded px-2 py-1 font-bold underline hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                            class="k-focus-ring min-h-11 shrink-0 cursor-pointer rounded px-2 py-1 font-bold underline hover:bg-white/10"
                             onclick={() => runSearch(userProviderMerger)}
                         >
                             {$LL.chat.searchRetry()}

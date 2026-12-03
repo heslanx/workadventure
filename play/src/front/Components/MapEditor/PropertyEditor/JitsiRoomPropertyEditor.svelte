@@ -154,14 +154,14 @@
                                 onchange={onTriggerValueChange}
                             >
                                 <option value={ON_ACTION_TRIGGER_ENTER}>
-                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerShowImmediately()}</option
-                                >
+                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerShowImmediately()}
+                                </option>
                                 <option value={ON_ICON_TRIGGER_BUTTON}>
-                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerOnClick()}</option
-                                >
+                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerOnClick()}
+                                </option>
                                 <option value={ON_ACTION_TRIGGER_BUTTON}>
-                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerOnAction()}</option
-                                >
+                                    {$LL.mapEditor.properties.jitsiRoomProperty.triggerOnAction()}
+                                </option>
                             </Select>
                         </div>
                     {/if}
@@ -177,7 +177,7 @@
                     {/if}
 
                     <Button
-                        class="jitsi-more-options-btn bg-transparent rounded-md hover:!bg-white/10 transition-all border !border-white py-2"
+                        class="jitsi-more-options-btn bg-transparent rounded-md hover:!bg-white/10 transition-colors motion-reduce:transition-none border !border-white py-2"
                         onclick={OpenPopup}
                         dataTestId="livekitRoomMoreOptionsButton"
                     >
