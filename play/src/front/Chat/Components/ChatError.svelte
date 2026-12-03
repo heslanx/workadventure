@@ -89,7 +89,7 @@
                         <p class="m-0 mt-1 flex items-center gap-2 text-white" role="status">
                             <IconLoader
                                 aria-hidden="true"
-                                class="animate-spin motion-reduce:animate-none shrink-0"
+                                class="animate-[spin_2s_linear_infinite] shrink-0"
                                 font-size="14"
                             />
                             {$LL.chat.connectionRetrying()}

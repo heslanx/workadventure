@@ -1,6 +1,4 @@
 <script lang="ts">
-    import { isReducedMotion } from "../../Utils/reducedMotion";
-
     interface Props {
         text?: string;
         height?: string;
@@ -8,76 +6,40 @@
     }
 
     let { text = "", height = "h-dvh", className = "" }: Props = $props();
-
-    // SMIL animations ignore the CSS reduced-motion rule: with it, the two rings are drawn still instead of pulsing.
-    const animated = !isReducedMotion();
 </script>
 
-<div class="grid place-items-center {height} loader {className}">
-    <div class="flex items-center flex-col">
+<div role="status" aria-busy="true" class="grid place-items-center {height} loader {className}">
+    <div class="flex items-center flex-col gap-3">
         <svg
-            xmlns="http://www.w3.org/2000/svg"
-            xmlns:xlink="http://www.w3.org/1999/xlink"
-            width="100"
-            height="100"
-            viewBox="0 0 50 50"
-            preserveAspectRatio="xMidYMid"
+            class="loader-spinner animate-[spin_1s_linear_infinite]"
+            width="44"
+            height="44"
+            viewBox="0 0 24 24"
             aria-hidden="true"
         >
-            <circle cx="25" cy="25" r={animated ? "0" : "13"} fill="none" stroke="#4156f6" stroke-width="1">
-                {#if animated}
-                    <animate
-                        attributeName="r"
-                        repeatCount="indefinite"
-                        dur="1s"
-                        values="0;13"
-                        keyTimes="0;1"
-                        keySplines="0 0.2 0.8 1"
-                        calcMode="spline"
-                        begin="0s"
-                    />
-                    <animate
-                        attributeName="opacity"
-                        repeatCount="indefinite"
-                        dur="1s"
-                        values="1;0"
-                        keyTimes="0;1"
-                        keySplines="0.2 0 0.8 1"
-                        calcMode="spline"
-                        begin="0s"
-                    />
-                {/if}
-            </circle><circle cx="25" cy="25" r={animated ? "0" : "7"} fill="none" stroke="#ffffff" stroke-width="1">
-                {#if animated}
-                    <animate
-                        attributeName="r"
-                        repeatCount="indefinite"
-                        dur="1s"
-                        values="0;13"
-                        keyTimes="0;1"
-                        keySplines="0 0.2 0.8 1"
-                        calcMode="spline"
-                        begin="-0.5s"
-                    />
-                    <animate
-                        attributeName="opacity"
-                        repeatCount="indefinite"
-                        dur="1s"
-                        values="1;0"
-                        keyTimes="0;1"
-                        keySplines="0.2 0 0.8 1"
-                        calcMode="spline"
-                        begin="-0.5s"
-                    />
-                {/if}
-            </circle>
+            <circle cx="12" cy="12" r="9" fill="none" stroke="var(--k-border-strong)" stroke-width="2" />
+            <path
+                fill="none"
+                stroke="var(--k-accent)"
+                stroke-width="2"
+                stroke-linecap="round"
+                d="M12 3a9 9 0 0 1 9 9"
+            />
         </svg>
-        <div class="animate-pulse text-sm">{text}</div>
+        {#if text}
+            <p class="m-0 text-sm font-medium text-(--k-fg-2) animate-pulse motion-reduce:animate-none">{text}</p>
+        {/if}
     </div>
 </div>
 
 <style>
     .loader {
-        font-family: "Roboto", sans-serif;
+        font-family: var(--font-main, Urbanist, system-ui, sans-serif);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .loader-spinner {
+            animation-duration: 2s;
+        }
     }
 </style>

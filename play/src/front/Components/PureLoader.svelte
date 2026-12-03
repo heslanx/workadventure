@@ -8,20 +8,34 @@
         customClass?: string;
     }
 
-    let {
-        size = 6,
-        color = "brand-blue",
-        loadingText = $LL.mapEditor.settings.loading(),
-        customClass = "",
-    }: Props = $props();
+    let { size = 6, color = "", loadingText = $LL.mapEditor.settings.loading(), customClass = "" }: Props = $props();
+
+    const dimension = $derived(`${Math.max(1, size) * 0.25}rem`);
+    const explicitColor = $derived(/^(?:#|rgb\(|hsl\(|oklch\(|var\()/i.test(color.trim()) ? color.trim() : undefined);
+    const formattedText = $derived(loadingText ? `${loadingText.replace(/(?:\.{3}|…)\s*$/, "")}…` : "");
 </script>
 
-<div role="status" class={`pure-loader flex flex-wrap flex-col items-center justify-center ${customClass}`}>
-    <svg class={`h-${size} w-${size} animate-spin mb-3 text-${color}`} viewBox="3 3 18 18" aria-hidden="true">
-        <path
-            fill="currentColor"
-            d="M16.9497 7.05015C14.2161 4.31648 9.78392 4.31648 7.05025 7.05015C6.65973 7.44067 6.02656 7.44067 5.63604 7.05015C5.24551 6.65962 5.24551 6.02646 5.63604 5.63593C9.15076 2.12121 14.8492 2.12121 18.364 5.63593C18.7545 6.02646 18.7545 6.65962 18.364 7.05015C17.9734 7.44067 17.3403 7.44067 16.9497 7.05015Z"
-        />
+<div role="status" aria-busy="true" class="pure-loader flex flex-col items-center justify-center gap-3 {customClass}">
+    <svg
+        class="pure-loader-spinner text-(--k-accent) animate-[spin_0.9s_linear_infinite]"
+        style:width={dimension}
+        style:height={dimension}
+        style:color={explicitColor}
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+    >
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.25" stroke-opacity="0.2" />
+        <path fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" d="M12 3a9 9 0 0 1 9 9" />
     </svg>
-    <p class={`text-${color}`}>{loadingText} ...</p>
+    {#if formattedText}
+        <p class="m-0 text-sm font-medium text-(--k-fg-2)" style:color={explicitColor}>{formattedText}</p>
+    {/if}
 </div>
+
+<style>
+    @media (prefers-reduced-motion: reduce) {
+        .pure-loader-spinner {
+            animation-duration: 2s;
+        }
+    }
+</style>

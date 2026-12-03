@@ -11,7 +11,6 @@
     import { LL } from "../../../i18n/i18n-svelte";
     import { analyticsClient } from "../../Administration/AnalyticsClient";
     import { meetingOf } from "../../Administration/CurrentMeeting";
-    import loaderImg from "../images/loader.svg";
     import { highlightFullScreen } from "../../Stores/ActionsCamStore";
     import { showFloatingUi } from "../../Utils/svelte-floatingui-show";
     import { displayVideoQualityStore } from "../../Stores/DisplayVideoQualityStore";
@@ -392,7 +391,6 @@
                     ? "bg-gray-700/80 backdrop-blur"
                     : "bg-contrast/80 backdrop-blur"
                 : "")}
-        style={videoEnabled && effectiveStatus === "connecting" ? "background-image: url(" + loaderImg + ")" : ""}
         class:h-full={videoEnabled || !miniMode}
         class:h-11={!videoEnabled && miniMode}
         class:flex-col={videoEnabled}
@@ -762,8 +760,8 @@
         height: 100%;
         aspect-ratio: 1 / 1;
         border-radius: 50%;
-        border: 6px solid var(--color-light-blue);
-        border-color: var(--color-light-blue) transparent var(--color-light-blue) transparent;
+        border: 4px solid var(--k-border-strong);
+        border-top-color: var(--k-accent);
         animation: connecting-spinner 1.2s linear infinite;
     }
 
@@ -790,8 +788,17 @@
         width: 8rem;
         height: 8rem;
         border-radius: 50%;
-        border: 6px solid #f00;
+        border: 4px solid var(--k-danger);
         animation: blinker 1s linear infinite;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .connecting-spinner:after {
+            animation-duration: 2s;
+        }
+        .rtc-error:after {
+            animation: none;
+        }
     }
 
     @keyframes blinker {

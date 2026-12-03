@@ -7,8 +7,11 @@
 
     const logo = gameManager.currentStartedRoom.loadingLogo ?? defaultLoader;
     const sceneBg = gameManager.currentStartedRoom.backgroundSceneImage;
+    const hasCustomBg = Boolean(gameManager.currentStartedRoom.backgroundColor);
     // Without a room colour the dim layer takes the root's own colour: it still dims a room image, and adds no tint.
     const bgColor = gameManager.currentStartedRoom.backgroundColor ?? "hsl(var(--contrast-1100))";
+    const clampedProgress = $derived(Math.min(1, Math.max(0, $loaderProgressStore)));
+    const percent = $derived(Math.round(clampedProgress * 100));
 </script>
 
 <!-- bg-contrast-1100: the loader must stay opaque without a background image, or the scene behind shows through. -->
@@ -19,11 +22,6 @@
 >
     <div class="flex items-center min-h-dvh w-dvw relative z-30">
         <div class="flex flex-col items-center justify-center w-full h-full relative">
-            <!--
-            {#if gameManager.currentStartedRoom.loadingLogo && gameManager.currentStartedRoom.showPoweredBy !== false}
-                <h1 class="text-white" >COUCOU { $loaderProgressStore }</h1>
-            {/if}
-            -->
             <div class="mb-4 w-full flex justify-center">
                 <img
                     draggable="false"
@@ -32,19 +30,28 @@
                     alt={$LL.a11y.compRoomLogo()}
                 />
             </div>
-            <div
-                class="w-full h-3 bg-contrast py-[2px]"
-                role="progressbar"
-                aria-label={$LL.a11y.compLoading()}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round($loaderProgressStore * 100)}
-            >
-                <!-- bg-secondary, not the room's primaryColor: the theme pins the accent so that a map cannot move it. -->
+            <div class="relative w-[min(320px,calc(100vw-48px))] py-[2px]">
                 <div
-                    class="h-full transition-all duration-200 bg-secondary"
-                    style="width: {$loaderProgressStore * 100}%;"
-                ></div>
+                    class="w-full h-2 rounded-full bg-(--k-well) border border-solid border-(--k-border-subtle) overflow-hidden"
+                    role="progressbar"
+                    aria-label={$LL.a11y.compLoading()}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                >
+                    <!-- bg-secondary, not the room's primaryColor: the theme pins the accent so that a map cannot move it. -->
+                    <div
+                        class="h-full w-full rounded-full origin-left rtl:origin-right transition-transform duration-200 ease-(--k-ease-out-expo) motion-reduce:transition-none bg-secondary"
+                        style="transform: scaleX({clampedProgress});"
+                    ></div>
+                </div>
+                <div
+                    class="absolute top-full inset-x-0 mt-2.5 flex items-center justify-between gap-2 text-xs font-medium text-(--k-fg-muted)"
+                    aria-hidden="true"
+                >
+                    <span class="truncate">{$LL.a11y.compLoading()}…</span>
+                    <span class="tabular-nums shrink-0">{percent}%</span>
+                </div>
             </div>
         </div>
     </div>
@@ -55,7 +62,14 @@
         ></div>
     {/if}
     <div
-        class="absolute left-0 top-0 w-full h-full z-20 backdrop-blur-md opacity-70"
+        class="absolute left-0 top-0 w-full h-full z-20 opacity-70"
+        class:loader-backdrop={!sceneBg && !hasCustomBg}
         style="background-color: {bgColor};"
     ></div>
 </div>
+
+<style>
+    .loader-backdrop {
+        background-image: var(--k-page-backdrop);
+    }
+</style>
