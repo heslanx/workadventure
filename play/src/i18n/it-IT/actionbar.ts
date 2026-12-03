@@ -194,6 +194,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         help: "Guarda chi ha alzato la mano, in ordine, e dagli la parola.",
         lowerHand: "Abbassa la mano",
         lowerAllHands: "Abbassa tutte",
+        actionError: "Could not update the raised hand or speaker state. Try again.",
     },
     listStatusTitle: {
         enable: "Cambia il tuo stato",

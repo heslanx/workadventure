@@ -71,6 +71,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Taal",
+            changeFailed: "We konden de taal niet wijzigen. Controleer je internetverbinding en probeer het opnieuw.",
         },
         privacySettings: {
             title: "Afwezigheidsmodus",
@@ -83,6 +84,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Andere instellingen",
         fullscreen: "Volledig scherm",
         notifications: "Meldingen",
+        notificationsUnavailable: "Deze browser kan geen meldingen tonen.",
         enablePictureInPicture: "Picture-in-picture inschakelen",
         chatSounds: "Geluiden van chat",
         cowebsiteTrigger: "Altijd vragen voordat websites en Jitsi Meet-ruimtes worden geopend",
@@ -151,6 +153,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Versleuteling resetten",
         },
     },
+    help: {
+        restartTutorial: "Tutorial opnieuw starten",
+    },
     sub: {
         profile: "Profiel",
         settings: "Instellingen",
@@ -194,6 +199,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Ze zijn uitgeschakeld terwijl je in een tekstveld typt.",
         searchLabel: "Sneltoets zoeken",
         searchPlaceholder: "Zoek een actie of een toets…",
+        searchClear: "Clear search",
         noResult: "Geen sneltoets komt overeen met ‘{query}’.",
         or: "of",
         layout: "Toetsenbordindeling",

@@ -13,7 +13,7 @@ const camera: BaseTranslation = {
     enable: {
         title: "Turn on your camera and microphone",
         join: "Enter the office",
-        start: "Welcome to our audio and video device configuration page! Find the tools here to enhance your online experience. Adjust settings to your preferences to address any potential issues. Ensure your hardware is properly connected and up to date. Explore and test different configurations to find what works best for you.",
+        start: "Check your camera and microphone before you enter.",
     },
     help: {
         title: "Camera / Microphone access needed",
@@ -33,6 +33,23 @@ const camera: BaseTranslation = {
         continue: "Continue without camera",
         continueWithoutMicrophone: "Continue without microphone",
         continueCameraMicrophone: "Continue without camera and microphone",
+        blockedCamera: "Your browser blocked the camera on this site. Others cannot see you.",
+        blockedMicrophone: "Your browser blocked the microphone on this site. Others cannot hear you.",
+        systemBlockedCamera: "Your computer does not let the browser use the camera. Others cannot see you.",
+        systemBlockedMicrophone: "Your computer does not let the browser use the microphone. Others cannot hear you.",
+        insecureContext:
+            "This page opened without a secure connection (no HTTPS), so the browser does not allow the camera or microphone on it.",
+        wontAskAgain: "The browser does not ask again after a block. Allow access in the site settings.",
+        steps: {
+            chrome: "Click the icon at the left of the address (lock or site controls). Next to Camera and Microphone, choose Allow. Then reload the page.",
+            edge: "Click the lock at the left of the address and open the site permissions. Next to Camera and Microphone, choose Allow. Then reload the page.",
+            firefox:
+                "Click the camera icon at the left of the address and remove the block on Camera and Microphone (the X next to each). Then reload the page and choose Allow when Firefox asks.",
+            safari: "In the Safari menu, open Settings for This Website (on iPhone, tap aA, then Website Settings). Next to Camera and Microphone, choose Allow. Then reload the page.",
+            other: "Open the site settings in your browser (usually the icon at the left of the address), allow the camera and microphone, and reload the page.",
+            system: "Open the privacy settings of your computer, allow the browser to use the camera and microphone, and reload the page.",
+            https: "Open the office from the address that starts with https.",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/en-US-firefox.png",
@@ -96,6 +113,11 @@ const camera: BaseTranslation = {
             "You are in a silent zone. Nobody can talk to you here, and your microphone and camera are off.",
         nameTag: "You",
         loading: "Loading your camera...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable",
     },
     disable: "Turn off your camera",
     menu: {
@@ -117,6 +139,33 @@ const camera: BaseTranslation = {
         alreadyMuted: "Already muted",
         videoAlreadyOff: "Video already off",
         blockOrReportUser: "Moderation",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 

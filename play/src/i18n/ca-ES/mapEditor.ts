@@ -559,6 +559,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "No s'ha pogut carregar la llista de sales",
         fetchFailedDetail: "Et quedes a la sala actual. Comprova la connexió i torna-ho a provar.",
         retryFetch: "Torna a carregar les sales",
+        active: "Active",
     },
 };
 

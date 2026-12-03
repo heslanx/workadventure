@@ -2,17 +2,17 @@ import type { Translation } from "../i18n-types";
 
 export default {
     welcome: {
-        title: "Welcome to {worldName}! 🚀",
+        title: "Welcome to the {worldName}",
         description:
-            "Get ready to explore a virtual world where you can move around, chat with others, and collaborate in real-time. Let's take a quick tour to help you get started!",
-        start: "Let's go!",
-        skip: "Skip tutorial",
+            "A one minute tour: where people are, how to talk to them, your status, your desk and notifications. You can skip it at any time.",
+        start: "Start the tour",
+        skip: "Not now",
     },
     movement: {
-        title: "Move around",
+        title: "Walk around the office",
         descriptionDesktop:
-            "Use your keyboard arrow keys or WASD to move your character around the map. You can also right-click to move. Try moving now!",
-        descriptionTouch: "Tap on the map to walk there, and drag to look around. Try moving now!",
+            "Use the arrow keys or W, A, S and D to walk. You can also right-click the map. Try it now.",
+        descriptionTouch: "Tap the map to walk there. Try it now.",
         next: "Next",
     },
     communication: {
@@ -47,9 +47,42 @@ export default {
         next: "Next",
     },
     complete: {
-        title: "You're all set! 🎉",
+        title: "All set",
         description:
-            "You've learned the basics of {worldName}! Feel free to explore, meet new people, and have fun. You can always access help from the menu if you need it.",
-        finish: "Start exploring!",
+            "You now know your way around the {worldName}. To see these tips again, open Settings and choose See the tips again.",
+        finish: "Finish the tour",
+    },
+    skipTour: "Skip the tour",
+    position: "Tip {current} of {total}",
+    or: "or",
+    officeName: "office",
+    people: {
+        title: "See who is here",
+        description: "Open People to see who is in the office and where. Search by name to find someone.",
+        next: "Next",
+    },
+    talk: {
+        title: "Get close to talk",
+        description:
+            "Walk up to someone and the conversation starts when you are close. In the People list, the Go to action takes you there faster.",
+        next: "Next",
+    },
+    status: {
+        title: "Say how you are",
+        description:
+            "In the office menu, choose Available, Busy, Away or Do not disturb. Your colleagues see your status next to your name.",
+        next: "Next",
+    },
+    desk: {
+        title: "Pick your desk",
+        description:
+            "Go to a free chair and press Space to claim the desk. Later, use Go to my desk to come back to it.",
+        next: "Next",
+    },
+    notifications: {
+        title: "Get notified",
+        description:
+            "In Settings, open Notifications and turn on browser notifications. You will know when someone talks to you, even when the office is not on screen.",
+        next: "Next",
     },
 } satisfies Translation["onboarding"];

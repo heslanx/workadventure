@@ -19,6 +19,12 @@ const recording: DeepPartial<Translation["recording"]> = {
         openInNewTab: "Openen in nieuw tabblad",
         delete: "Verwijderen",
     },
+    deleteConfirm: {
+        confirmTitle: "Delete this recording?",
+        confirmDescription: "This recording will be permanently deleted and cannot be recovered.",
+        confirmAction: "Delete recording",
+        cancelAction: "Cancel",
+    },
     notification: {
         deleteNotification: "Opname succesvol verwijderd",
         deleteFailedNotification: "Verwijderen van opname mislukt",

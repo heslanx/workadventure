@@ -33,7 +33,7 @@ const externalModule: BaseTranslation = {
     discord: {
         integration: "INTEGRATION",
         explainText:
-            "By connecting your discord account here, you will be able to receive your messages directly in the workadventure chat. After synchronizing a server, we will create the rooms it contains, you will only have to join them in the Workadventure chat.",
+            "By connecting your Discord account here, you will be able to receive your messages directly in the Koncluí chat. After synchronizing a server, we will create the rooms it contains, you will only have to join them in the Koncluí chat.",
         login: "Connect to Discord",
         fetchingServer: "Get your Discord servers... 👀",
         qrCodeTitle: "Scan the QR code with your Discord app to login.",
@@ -53,13 +53,13 @@ const externalModule: BaseTranslation = {
         tokenPlaceholder: "Your Discord Token",
         loginWithQrCode: "Login with QR Code",
         guilds: "Discord servers",
-        guildExplain: "Select channels you want to add to Workadventure chat interface.\n",
+        guildExplain: "Select channels you want to add to Koncluí chat interface.\n",
     },
     outlook: {
         signIn: "Sign in with Outlook",
         popupScopeToSync: "Connect my Outlook Account",
         popupScopeToSyncExplainText:
-            "We need to connect to your Outlook account to synchronize your calendar and/or tasks. This will allow you to view your meetings and tasks in WorkAdventure and join them directly from the map.",
+            "We need to connect to your Outlook account to synchronize your calendar and/or tasks. This will allow you to view your meetings and tasks in Koncluí and join them directly from the map.",
         popupScopeToSyncCalendar: "Synchronize my calendar",
         popupScopeToSyncTask: "Synchronize my tasks",
         popupCancel: "Cancel",
@@ -80,7 +80,7 @@ const externalModule: BaseTranslation = {
         signIn: "Sign in with Google",
         popupScopeToSync: "Connect my Google Account",
         popupScopeToSyncExplainText:
-            "We need to connect to your Google account to synchronize your calendar and/or tasks. This will allow you to view your meetings and tasks in WorkAdventure and join them directly from the map.",
+            "We need to connect to your Google account to synchronize your calendar and/or tasks. This will allow you to view your meetings and tasks in Koncluí and join them directly from the map.",
         popupScopeToSyncCalendar: "Synchronize my calendar",
         popupScopeToSyncTask: "Synchronize my tasks",
         popupCancel: "Cancel",
@@ -108,7 +108,7 @@ const externalModule: BaseTranslation = {
         timeRange: "{start} to {end}",
         title: "Your upcoming meetings",
         joinMeeting: "Click here to join the meeting",
-        joinMeetingInWorkAdventure: "Click here to join the meeting in WorkAdventure",
+        joinMeetingInWorkAdventure: "Click here to join the meeting in Koncluí",
         allDay: "All day",
         nextMeeting: "Next meeting",
         inProgress: "In progress",
@@ -143,6 +143,8 @@ const externalModule: BaseTranslation = {
         allLists: "All",
         lists: "Lists",
         noTasks: "No tasks yet. Tasks you create in Outlook or Google Tasks appear here.",
+        emptyTitle: "No tasks yet",
+        emptyDescription: "Connect Outlook or Google Tasks, or create tasks there to see them here.",
         hasNote: "Has a note",
         recurrence: {
             daily: "Every day",

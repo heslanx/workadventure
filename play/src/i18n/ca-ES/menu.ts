@@ -72,6 +72,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Idioma",
+            changeFailed: "No hem pogut canviar l'idioma. Comprova la connexió a internet i torna-ho a provar.",
         },
         privacySettings: {
             title: "Mode no present",
@@ -84,6 +85,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Altres configuracions",
         fullscreen: "Pantalla completa",
         notifications: "Notificacions",
+        notificationsUnavailable: "Aquest navegador no pot mostrar notificacions.",
         enablePictureInPicture: "Activar picture-in-picture",
         chatSounds: "Sons del xat",
         cowebsiteTrigger: "Preguntar sempre abans d'obrir llocs web i habitacions Jitsi Meet",
@@ -152,6 +154,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Restableix el xifratge",
         },
     },
+    help: {
+        restartTutorial: "Reinicia el tutorial",
+    },
     sub: {
         profile: "Perfil",
         settings: "Configuració",
@@ -195,6 +200,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Es desactiven mentre escrius en un camp de text.",
         searchLabel: "Cerca una drecera",
         searchPlaceholder: "Cerca una acció o una tecla…",
+        searchClear: "Clear search",
         noResult: "Cap drecera coincideix amb «{query}».",
         or: "o",
         layout: "Distribució del teclat",

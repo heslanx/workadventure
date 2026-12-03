@@ -26,6 +26,23 @@ const camera: DeepPartial<Translation["camera"]> = {
         continue: "المتابعة بدون كاميرا", // Continue without camera
         continueWithoutMicrophone: "المتابعة بدون ميكروفون",
         continueCameraMicrophone: "المتابعة بدون كاميرا وميكروفون",
+        blockedCamera: "حظر المتصفح الكاميرا في هذا الموقع. لا يمكن للآخرين رؤيتك.",
+        blockedMicrophone: "حظر المتصفح الميكروفون في هذا الموقع. لا يمكن للآخرين سماعك.",
+        systemBlockedCamera: "لا يسمح جهازك للمتصفح باستخدام الكاميرا. لا يمكن للآخرين رؤيتك.",
+        systemBlockedMicrophone: "لا يسمح جهازك للمتصفح باستخدام الميكروفون. لا يمكن للآخرين سماعك.",
+        insecureContext:
+            "فُتحت هذه الصفحة دون اتصال آمن (بدون HTTPS)، لذلك لا يسمح المتصفح بالكاميرا أو الميكروفون فيها.",
+        wontAskAgain: "لا يسأل المتصفح مرة أخرى بعد الحظر. اسمح بالوصول من إعدادات الموقع.",
+        steps: {
+            chrome: "انقر على الأيقونة الموجودة يسار العنوان (القفل أو عناصر التحكم في الموقع). بجانب الكاميرا والميكروفون، اختر السماح. ثم أعد تحميل الصفحة.",
+            edge: "انقر على القفل الموجود يسار العنوان وافتح أذونات الموقع. بجانب الكاميرا والميكروفون، اختر السماح. ثم أعد تحميل الصفحة.",
+            firefox:
+                "انقر على أيقونة الكاميرا الموجودة يسار العنوان وأزل الحظر عن الكاميرا والميكروفون (علامة X بجانب كل منهما). ثم أعد تحميل الصفحة واختر السماح عندما يسأل Firefox.",
+            safari: "في قائمة Safari، افتح الإعدادات لهذا الموقع (على iPhone، اضغط aA ثم إعدادات الموقع). بجانب الكاميرا والميكروفون، اختر السماح. ثم أعد تحميل الصفحة.",
+            other: "افتح إعدادات الموقع في المتصفح (غالبًا الأيقونة يسار العنوان)، واسمح بالكاميرا والميكروفون، ثم أعد تحميل الصفحة.",
+            system: "افتح إعدادات الخصوصية في جهازك، واسمح للمتصفح باستخدام الكاميرا والميكروفون، ثم أعد تحميل الصفحة.",
+            https: "افتح المكتب من العنوان الذي يبدأ بـ https.",
+        },
         allow: "السماح بالكاميرا", // Allow camera
         allowMicrophone: "السماح بالميكروفون",
         allowCameraMicrophone: "السماح بالكاميرا والميكروفون",
@@ -88,7 +105,12 @@ const camera: DeepPartial<Translation["camera"]> = {
         nameTag: "أنت", // You
         silentZoneDesc:
             "أنت في منطقة صامتة. لا يمكنك سوى رؤية وسماع الأشخاص الذين معك. لا يمكنك رؤية أو سماع الأشخاص الآخرين في الغرفة.",
-        loading: "جارٍ تحميل الكاميرا...", // Loading your camera...
+        loading: "جارٍ تحميل الكاميرا...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable", // Loading your camera...
     },
     disable: "إيقاف الكاميرا", // Disable camera
     menu: {
@@ -114,6 +136,33 @@ const camera: DeepPartial<Translation["camera"]> = {
     startError: {
         camera: "لم تبدأ الكاميرا. لا يمكن للآخرين رؤيتك. أغلق التطبيقات الأخرى التي تستخدمها وحاول مرة أخرى.",
         microphone: "لم يبدأ الميكروفون. لا يمكن للآخرين سماعك. أغلق التطبيقات الأخرى التي تستخدمه وحاول مرة أخرى.",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 

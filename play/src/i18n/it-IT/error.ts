@@ -5,14 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "Link di accesso errato",
         subTitle: "Mappa non trovata. Si prega di controllare il link di accesso.",
-        details:
-            "Se desideri maggiori informazioni, puoi contattare l'amministratore o contattarci a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "Connessione rifiutata",
         subTitle: "Non puoi entrare nel Mondo. Riprova più tardi {error}.",
-        details:
-            "Se desideri maggiori informazioni, puoi contattare l'amministratore o contattarci a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "Connessione al server persa. Non potrai parlare con gli altri.",
@@ -26,6 +24,10 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "Puoi anche controllare il nostro:",
         reload: "Ricarica",
         close: "Chiudi",
+        summaryClosable:
+            "Qualcosa è andato storto e quello che hai chiesto non è stato completato. Chiudi questo avviso e riprova. Se continua, ricarica la pagina.",
+        summaryBlocking:
+            "Qualcosa è andato storto e questa pagina non può continuare. Ricarica la pagina per proseguire.",
     },
     errorScreen: {
         genericTitle: "Non siamo riusciti ad aprire questo mondo.",
@@ -35,6 +37,12 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "Ricarica la pagina",
         showDetails: "Mostra dettagli",
         code: "Codice errore {code}",
+        updateTitle: "È disponibile una nuova versione.",
+        updateNextStep:
+            "Una parte di questa pagina non si è caricata perché è stata aggiornata. Ricarica la pagina per continuare.",
+        copyDetails: "Copia i dettagli",
+        detailsCopied: "Dettagli copiati",
+        copyFailed: "Impossibile copiare. Seleziona il testo e copialo tu stesso.",
     },
 };
 

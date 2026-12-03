@@ -193,6 +193,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         help: "誰が挙手したかを順番に確認し、発言権を与えましょう。",
         lowerHand: "手を下げる",
         lowerAllHands: "すべて下げる",
+        actionError: "Could not update the raised hand or speaker state. Try again.",
     },
     listStatusTitle: {
         enable: "ステータスを変更",

@@ -9,6 +9,10 @@ const login: DeepPartial<Translation["login"]> = {
             empty: "Žedno mě njejo zapódane",
             tooLongError: "Mě jo pśeliš dłujke",
             notValidError: "Mě njejo płaśece",
+            title: "What should we call you?",
+            label: "Your name",
+            hint: "Your colleagues see this name.",
+            tooLong: "Use {max} characters or fewer. Now it is {count}.",
         },
     },
     terms: "Jolic až kliknjoš na 'dalej', akceptěrujoš {links}.",
@@ -16,6 +20,16 @@ const login: DeepPartial<Translation["login"]> = {
     privacyPolicy: "Deklaracija dla woplěwanja datow",
     cookiePolicy: "Regule za placki (cookije)",
     continue: "Dalej",
+    back: "Back",
+    steps: {
+        label: "Entry steps",
+        position: "Step {current} of {total}",
+        name: "Your name",
+        avatar: "Your avatar",
+        companion: "Your companion",
+        camera: "Camera and microphone",
+    },
+    backToOffice: "Back to the office",
 };
 
 export default login;

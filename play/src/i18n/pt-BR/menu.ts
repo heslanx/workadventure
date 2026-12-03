@@ -56,9 +56,8 @@ const menu: BaseTranslation = {
             echoCancellation: "Cancelamento de eco",
             enableAdvancedNoiseReduction: "Ativar redução de ruído avançada",
             noiseSuppressionMode: "Modo de supressão de ruído:",
-            workAdventureNoiseSuppression: "Supressão de ruído do WorkAdventure",
-            workAdventureNoiseSuppressionDescription:
-                "Processa seu microfone com a supressão de ruído do WorkAdventure.",
+            workAdventureNoiseSuppression: "Supressão de ruído do Koncluí",
+            workAdventureNoiseSuppressionDescription: "Processa seu microfone com a supressão de ruído do Koncluí.",
             recommended: "Recomendado",
             browserNoiseSuppression: "Supressão de ruído do navegador",
             browserNoiseSuppressionDescription: "Usa a supressão de ruído integrada ao navegador.",
@@ -71,11 +70,12 @@ const menu: BaseTranslation = {
         },
         language: {
             title: "Linguagem",
+            changeFailed: "Não foi possível trocar o idioma. Verifique sua internet e tente de novo.",
         },
         privacySettings: {
             title: "Modo ausente",
             explanation:
-                'Ao mudar para outra janela ou aba, o WorkAdventure muda para o "modo ausente", exceto durante uma conversa ou uma transmissão.',
+                'Ao mudar para outra janela ou aba, o Koncluí muda para o "modo ausente", exceto durante uma conversa ou uma transmissão.',
             cameraToggle: 'Mantenha a câmera ativa no "modo ausente"',
             microphoneToggle: 'Mantenha o microfone ativo no "modo ausente"',
         },
@@ -84,6 +84,7 @@ const menu: BaseTranslation = {
         otherSettings: "Outras configurações",
         fullscreen: "Tela cheia",
         notifications: "Notificações",
+        notificationsUnavailable: "Este navegador não mostra notificações.",
         enablePictureInPicture: "Habilitar picture-in-picture",
         chatSounds: "Sons do chat",
         cowebsiteTrigger: "Sempre pergunte antes de abrir sites e salas do Jitsi Meet",
@@ -114,7 +115,7 @@ const menu: BaseTranslation = {
         gettingStarted: {
             title: "Começando",
             description:
-                "WorkAdventure permite que você crie um espaço online para se comunicar espontaneamente com outras pessoas. E tudo começa com a criação do seu próprio espaço. Escolha entre uma grande seleção de mapas pré-fabricados por nossa equipe.",
+                "O Koncluí permite que você crie um espaço online para se comunicar espontaneamente com outras pessoas. E tudo começa com a criação do seu próprio espaço. Escolha entre uma grande seleção de mapas pré-fabricados por nossa equipe.",
         },
         createMap: {
             title: "Crie seu mapa",
@@ -150,6 +151,9 @@ const menu: BaseTranslation = {
             cancel: "Manter minha criptografia",
             continue: "Redefinir a criptografia",
         },
+    },
+    help: {
+        restartTutorial: "Rever o tutorial",
     },
     sub: {
         profile: "Perfil",
@@ -194,6 +198,7 @@ const menu: BaseTranslation = {
         subtitle: "Eles ficam desativados enquanto você digita em um campo de texto.",
         searchLabel: "Buscar um atalho",
         searchPlaceholder: "Buscar uma ação ou uma tecla…",
+        searchClear: "Limpar busca",
         noResult: "Nenhum atalho corresponde a “{query}”.",
         or: "ou",
         layout: "Layout do teclado",

@@ -71,6 +71,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Rěc",
+            changeFailed: "Njejsmy mógli rěc změniś. Pśeglěduj swój internetny zwisk a wopytaj hyšći raz.",
         },
         privacySettings: {
             title: "Modus njepśibytnosći",
@@ -83,6 +84,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Druge nastajenja",
         fullscreen: "Połny wobraz",
         notifications: "Powěźeńki",
+        notificationsUnavailable: "Toś ten wobglědowak njamóžo zdźělenki pokazaś.",
         enablePictureInPicture: "Wobraz-we-wobrazu aktiwěrowaś",
         chatSounds: "Zwuki chata",
         cowebsiteTrigger: "Kuždy raz se pšašaś, pjerwjej nježli webboki abo Jitsi-Meet-śpy se wótcyniju",
@@ -151,6 +153,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Koděrowanje slědk stajiś",
         },
     },
+    help: {
+        restartTutorial: "Tutorial znowego startowaś",
+    },
     sub: {
         profile: "Profil",
         settings: "Nastajenja",
@@ -194,6 +199,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Su znjemóžnjone, mjaztym až pišoš do tekstowego póla.",
         searchLabel: "Tastowu skrotconku pytaś",
         searchPlaceholder: "Akciju abo tastu pytaś…",
+        searchClear: "Clear search",
         noResult: "Žedna tastowa skrotconka njewótpowědujo „{query}“.",
         or: "abo",
         layout: "Wuměrjenje tastatury",

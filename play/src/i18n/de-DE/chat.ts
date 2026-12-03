@@ -74,6 +74,7 @@ const chat: DeepPartial<Translation["chat"]> = {
     join: "Beitreten",
     search: "Suchen",
     closeSearch: "Suche schließen",
+    searchClear: "Clear search",
     closeChat: "Chat schließen",
     connecting: "Verbindung zum Präsenzserver...",
     waitingInit: "Warte auf Serverinitialisierung...",
@@ -845,6 +846,20 @@ const chat: DeepPartial<Translation["chat"]> = {
     refreshChatError: "Chat konnte nicht aktualisiert werden",
     unsentMessages: "Einige Nachrichten konnten nicht gesendet werden.",
     retrySending: "Erneut versuchen",
+    reactionFailed:
+        "Deine Reaktion wurde nicht gesendet. Es hat sich nichts geändert. Wähle das Emoji noch einmal, um es erneut zu versuchen.",
+    sendFailed: "Die Nachricht konnte nicht gesendet werden. Dein Text ist wieder im Feld, nichts ging verloren.",
+    muteFailed:
+        "Dieser Raum konnte nicht stummgeschaltet werden. Die Benachrichtigungen bleiben an. Versuche es erneut.",
+    unmuteFailed:
+        "Die Stummschaltung dieses Raums konnte nicht aufgehoben werden. Er bleibt stumm. Versuche es erneut.",
+    sendWaitUploading: "Deine Dateien werden hochgeladen. Danach kannst du senden.",
+    sendWaitLinkCheck: "Der Link wird geprüft. Gleich kannst du senden.",
+    questionCreateFailed: "Deine Frage konnte nicht gesendet werden. Der Text steht noch im Feld. Versuche es erneut.",
+    questionActionFailed: "Das hat nicht geklappt. Die Frage ist unverändert. Versuche es erneut.",
+    participantsLoadFailed: "Die Teilnehmenden konnten nicht geladen werden. Versuche es erneut.",
+    olderMessagesLoadFailed:
+        "Ältere Nachrichten konnten nicht geladen werden. Die Nachrichten, die du siehst, bleiben erhalten.",
     failedToSendNamedAttachments:
         "Konnte nicht gesendet werden: {names}. Die Dateien bleiben im Eingabefeld, versuche es erneut.",
     reconnecting: "Verbindung wird wiederhergestellt… Deine Nachrichten werden gesendet, sobald das Netz zurück ist.",

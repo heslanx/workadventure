@@ -23,8 +23,7 @@ const externalModule: DeepPartial<Translation["externalModule"]> = {
             guestExplain: "กรุณาเชื่อมต่อกับแพลตฟอร์มเพื่อสร้างการประชุมออนไลน์ Teams หรือขอให้เจ้าของสร้างให้คุณ 🚀",
             guestError: "คุณยังไม่ได้เชื่อมต่อ จึงไม่สามารถสร้างการประชุมออนไลน์ Teams ได้ 😭",
             missingScope: "ไม่มีการสร้างการประชุม: บัญชี Microsoft ของคุณไม่ได้รับอนุญาตให้สร้างการประชุม",
-            missingScopeExplain:
-                "รอผู้เข้าร่วมที่สามารถสร้างได้ หรือเชื่อมต่อใหม่ — หากผู้ดูแลระบบเพิ่งเปิดสิทธิ์ให้ การเชื่อมต่อใหม่ก็เพียงพอ",
+            missingScopeExplain: "รอผู้เข้าร่วมที่สามารถสร้างได้ หรือเชื่อมต่อใหม่ — หากผู้ดูแลระบบเพิ่งเปิดสิทธิ์ให้ การเชื่อมต่อใหม่ก็เพียงพอ",
             error: "ไม่สามารถสร้างการประชุม Teams ได้",
             errorExplain: "ไม่ต้องกังวล คุณยังสามารถเข้าร่วมการประชุมที่คนอื่นสร้างได้ 🙏",
             reconnect: "เชื่อมต่อ Teams ใหม่",
@@ -37,8 +36,7 @@ const externalModule: DeepPartial<Translation["externalModule"]> = {
         login: "เชื่อมต่อกับ Discord",
         fetchingServer: "กำลังดึงข้อมูลเซิร์ฟเวอร์ Discord ของคุณ... 👀",
         qrCodeTitle: "สแกนคิวอาร์โค้ดด้วยแอป Discord ของคุณเพื่อเข้าสู่ระบบ",
-        qrCodeExplainText:
-            "สแกนคิวอาร์โค้ดด้วยแอป Discord ของคุณเพื่อเข้าสู่ระบบ คิวอาร์โค้ดมีเวลาจำกัด บางครั้งคุณอาจต้องสร้างใหม่",
+        qrCodeExplainText: "สแกนคิวอาร์โค้ดด้วยแอป Discord ของคุณเพื่อเข้าสู่ระบบ คิวอาร์โค้ดมีเวลาจำกัด บางครั้งคุณอาจต้องสร้างใหม่",
         qrCodeRegenerate: "ขอคิวอาร์โค้ดใหม่",
         tokenInputLabel: "โทเคน Discord",
         loginToken: "เข้าสู่ระบบด้วยโทเคน",
@@ -70,8 +68,7 @@ const externalModule: DeepPartial<Translation["externalModule"]> = {
         popupErrorDescription: "การเริ่มต้นซิงก์โมดูล Outlook หรือ Teams ล้มเหลว กรุณาลองเชื่อมต่อใหม่อีกครั้ง",
         popupErrorContactAdmin: "หากปัญหายังคงอยู่ กรุณาติดต่อผู้ดูแลระบบของคุณ",
         popupErrorShowMore: "แสดงข้อมูลเพิ่มเติม",
-        popupErrorMoreInfo1:
-            "อาจมีปัญหากับขั้นตอนการลงชื่อเข้าใช้ กรุณาตรวจสอบว่าผู้ให้บริการ SSO Azure ได้รับการตั้งค่าอย่างถูกต้อง",
+        popupErrorMoreInfo1: "อาจมีปัญหากับขั้นตอนการลงชื่อเข้าใช้ กรุณาตรวจสอบว่าผู้ให้บริการ SSO Azure ได้รับการตั้งค่าอย่างถูกต้อง",
         popupErrorMoreInfo2:
             'กรุณาตรวจสอบว่าสโคป "offline_access" เปิดใช้งานอยู่สำหรับผู้ให้บริการ SSO Azure สโคปนี้จำเป็นต่อการรับ refresh token และรักษาการเชื่อมต่อของโมดูล Teams หรือ Outlook',
     },
@@ -141,6 +138,8 @@ const externalModule: DeepPartial<Translation["externalModule"]> = {
         allLists: "ทั้งหมด",
         lists: "รายการ",
         noTasks: "ไม่มีอะไรต้องทำ",
+        emptyTitle: "No tasks yet",
+        emptyDescription: "Connect Outlook or Google Tasks, or create tasks there to see them here.",
         hasNote: "มีบันทึก",
         recurrence: {
             daily: "ทุกวัน",

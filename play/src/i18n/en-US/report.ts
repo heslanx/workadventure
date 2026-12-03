@@ -79,8 +79,8 @@ const report: BaseTranslation = {
     },
     banned: {
         title: "BANNED",
-        subtitle: "You were banned from WorkAdventure",
-        details: "If you want more information, you may contact us at: hello@workadventu.re",
+        subtitle: "You were banned from this workspace",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "Reason: {reason}",
 };

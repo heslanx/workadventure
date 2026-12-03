@@ -19,6 +19,12 @@ const recording: DeepPartial<Translation["recording"]> = {
         openInNewTab: "W nowem rejtariku wócyniś",
         delete: "Lašowaś",
     },
+    deleteConfirm: {
+        confirmTitle: "Delete this recording?",
+        confirmDescription: "This recording will be permanently deleted and cannot be recovered.",
+        confirmAction: "Delete recording",
+        cancelAction: "Cancel",
+    },
     notification: {
         deleteNotification: "Nagraśe wuspěšnje wulašowane",
         deleteFailedNotification: "Wulašowanje nagraśa njejo se raźiło",

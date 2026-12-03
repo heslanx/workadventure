@@ -5,14 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "Enllaç d'accés incorrecte",
         subTitle: "No s'ha trobat el mapa. Si us plau, reviseu el vostre enllaç d'accés.",
-        details:
-            "Si voleu més informació, podeu contactar amb l'administrador o contacteu amb nosaltres a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "Conexió rebutjada",
         subTitle: "No podeu unir-vos al Món. Intenteu-lo de nou més tard {error}.",
-        details:
-            "Si voleu més informació, podeu contactar amb l'administrador o contacteu amb nosaltres a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "S'ha perdut la connexió amb el servidor. No podràs parlar amb els altres.",
@@ -25,6 +23,10 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "També podeu consultar la nostra:",
         reload: "Recarregar",
         close: "Tancar",
+        summaryClosable:
+            "Alguna cosa ha anat malament i el que has demanat no s'ha completat. Tanca aquest avís i torna-ho a provar. Si continua passant, recarrega la pàgina.",
+        summaryBlocking:
+            "Alguna cosa ha anat malament i aquesta pàgina no pot continuar. Recarrega la pàgina per seguir.",
     },
     errorScreen: {
         genericTitle: "No hem pogut obrir aquest món.",
@@ -35,6 +37,12 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "Recarrega la pàgina",
         showDetails: "Mostra els detalls",
         code: "Codi d'error {code}",
+        updateTitle: "Hi ha una versió nova.",
+        updateNextStep:
+            "Una part d'aquesta pàgina no s'ha pogut carregar perquè s'ha actualitzat. Recarrega la pàgina per continuar.",
+        copyDetails: "Copia els detalls",
+        detailsCopied: "Detalls copiats",
+        copyFailed: "No s'ha pogut copiar. Selecciona el text i copia'l tu mateix.",
     },
 };
 

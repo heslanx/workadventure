@@ -68,6 +68,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "語言",
+            changeFailed: "無法變更語言。請檢查網路連線後重試。",
         },
         privacySettings: {
             title: "離開模式設定",
@@ -79,6 +80,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "其他設定",
         fullscreen: "全螢幕",
         notifications: "通知",
+        notificationsUnavailable: "此瀏覽器無法顯示通知。",
         enablePictureInPicture: "啟用子母畫面",
         chatSounds: "聊天音效",
         cowebsiteTrigger: "在開啟網頁和 Jitsi Meet 會議前總是詢問",
@@ -147,6 +149,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "重設加密",
         },
     },
+    help: {
+        restartTutorial: "重新開始教學",
+    },
     sub: {
         profile: "個人資料",
         settings: "設定",
@@ -190,6 +195,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "在文字欄位中輸入時會停用。",
         searchLabel: "搜尋快捷鍵",
         searchPlaceholder: "搜尋動作或按鍵…",
+        searchClear: "Clear search",
         noResult: "沒有符合「{query}」的快捷鍵。",
         or: "或",
         layout: "鍵盤配置",

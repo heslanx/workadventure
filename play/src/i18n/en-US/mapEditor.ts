@@ -94,7 +94,7 @@ const mapEditor: BaseTranslation = {
         },
         openWebsite: {
             label: "Open Link",
-            description: "Open website within WorkAdventure or as a new tab.",
+            description: "Open website within Koncluí or as a new tab.",
             linkLabel: "Link URL",
             newTabLabel: "Open in new tab",
             trigger: "Interaction",
@@ -163,35 +163,35 @@ const mapEditor: BaseTranslation = {
         },
         youtube: {
             label: "Open YouTube Video",
-            description: "Open YouTube video within WorkAdventure or as a new tab.",
+            description: "Open YouTube video within Koncluí or as a new tab.",
             error: "Please enter a valid YouTube URL",
             disabled: "YouTube is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open youtube video",
         },
         googleDocs: {
             label: "Open Google Docs",
-            description: "Open Google Docs within WorkAdventure or as a new tab.",
+            description: "Open Google Docs within Koncluí or as a new tab.",
             error: "Please enter a valid Google Docs URL",
             disabled: "Google Docs is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open google docs",
         },
         klaxoon: {
             label: "Open Klaxoon",
-            description: "Open Klaxoon within WorkAdventure or as a new tab.",
+            description: "Open Klaxoon within Koncluí or as a new tab.",
             error: "Please enter a valid Klaxoon URL",
             disabled: "Klaxoon is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open klaxoon",
         },
         googleSheets: {
             label: "Open Google Sheets",
-            description: "Open Google Sheets within WorkAdventure or as a new tab.",
+            description: "Open Google Sheets within Koncluí or as a new tab.",
             error: "Please enter a valid Google Sheets URL",
             disabled: "Google Sheets is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open google sheets",
         },
         googleSlides: {
             label: "Open Google Slides",
-            description: "Open Google Slides within WorkAdventure or as a new tab.",
+            description: "Open Google Slides within Koncluí or as a new tab.",
             error: "Please enter a valid Google Slides URL",
             disabled: "Google Slides is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open google slides",
@@ -206,7 +206,7 @@ const mapEditor: BaseTranslation = {
         },
         googleDrive: {
             label: "Open Google Drive",
-            description: "Open Google Drive within WorkAdventure or as a new tab.",
+            description: "Open Google Drive within Koncluí or as a new tab.",
             error: "Please enter a valid Google Drive URL",
             disabled: "Google Drive is turned off in this world. Ask an administrator to turn it on.",
             actionButtonLabel: "Open google drive",
@@ -280,7 +280,7 @@ const mapEditor: BaseTranslation = {
         },
         openFile: {
             label: "Open file",
-            description: "Open file within WorkAdventure.",
+            description: "Open file within Koncluí.",
             error: "Please enter a valid file",
             disabled: "File sharing is turned off in this world. Ask an administrator to turn it on.",
             fileUrlLabel: "File URL",
@@ -554,6 +554,7 @@ const mapEditor: BaseTranslation = {
         fetchFailedTitle: "Could not load the room list",
         fetchFailedDetail: "You stay in your current room. Check your connection, then try again.",
         retryFetch: "Load rooms again",
+        active: "Active",
     },
 };
 

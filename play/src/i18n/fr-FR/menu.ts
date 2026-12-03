@@ -72,6 +72,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Langue",
+            changeFailed: "Nous n'avons pas pu changer la langue. Vérifiez votre connexion Internet, puis réessayez.",
         },
         privacySettings: {
             title: "Mode absent",
@@ -83,6 +84,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         save: "Sauvegarder",
         fullscreen: "Plein écran",
         notifications: "Notifications",
+        notificationsUnavailable: "Ce navigateur ne peut pas afficher de notifications.",
         enablePictureInPicture: "Activer le picture-in-picture",
         chatSounds: "Sons du chat",
         cowebsiteTrigger: "Demander toujours avant d'ouvrir des sites web et des salles de conférence Jitsi",
@@ -153,6 +155,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Réinitialiser le chiffrement",
         },
     },
+    help: {
+        restartTutorial: "Relancer le tutoriel",
+    },
     sub: {
         profile: "Profil",
         settings: "Paramètres",
@@ -186,6 +191,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Ils sont désactivés pendant que vous écrivez dans un champ de texte.",
         searchLabel: "Rechercher un raccourci",
         searchPlaceholder: "Rechercher une action ou une touche…",
+        searchClear: "Clear search",
         noResult: "Aucun raccourci ne correspond à « {query} ».",
         or: "ou",
         layout: "Disposition du clavier",

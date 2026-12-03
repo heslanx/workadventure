@@ -12,6 +12,11 @@ const statusModal: DeepPartial<Translation["statusModal"]> = {
     audioPlaybackInterrupted: "音訊播放已被您的瀏覽器或作業系統中斷。",
     turnSoundOn: "開啟聲音",
     stayInCurrentStatus: "保持現狀",
+    stillInStatus: "您的狀態已是{status}，持續 {hours} 小時。",
+    askAgainIn: "如果保持不變，我們將在 {hours} 小時後再次詢問。",
+    restoredStatus: "您的狀態仍是{status}，和您離開時一樣。",
+    restoredMediaOff: "您的相機和麥克風已關閉。",
+    restoredQuiet: "通知和聲音已暫停。",
 };
 
 export default statusModal;

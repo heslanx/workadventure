@@ -80,7 +80,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "차단됨",
         subtitle: "WorkAdventure에서 차단되었습니다",
-        details: "자세한 내용은 hello@workadventu.re 로 문의하세요.",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "사유: {reason}",
 };

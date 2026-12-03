@@ -2,7 +2,7 @@ import type { DeepPartial } from "../DeepPartial";
 import type { Translation } from "../i18n-types";
 
 const notification: DeepPartial<Translation["notification"]> = {
-    discussion: "{name} vol discutir amb tu",
+    discussion: "{name} vol parlar amb tu",
     message: "{name} t'envia un missatge",
     mention: "{name} t'ha mencionat",
     askToMuteMicrophone: "Puc silenciar el teu micròfon?",

@@ -68,6 +68,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "语言",
+            changeFailed: "无法更改语言。请检查网络连接后重试。",
         },
         privacySettings: {
             title: "离开模式设置",
@@ -79,6 +80,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "其他设置",
         fullscreen: "全屏",
         notifications: "通知",
+        notificationsUnavailable: "此浏览器无法显示通知。",
         enablePictureInPicture: "启用画中画",
         chatSounds: "聊天声音",
         cowebsiteTrigger: "在打开网页和Jitsi Meet会议前总是询问",
@@ -147,6 +149,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "重置加密",
         },
     },
+    help: {
+        restartTutorial: "重新开始教程",
+    },
     sub: {
         profile: "资料",
         settings: "设置",
@@ -190,6 +195,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "在文本框中输入时将被禁用。",
         searchLabel: "搜索快捷键",
         searchPlaceholder: "搜索操作或按键…",
+        searchClear: "Clear search",
         noResult: "没有与“{query}”匹配的快捷键。",
         or: "或",
         layout: "键盘布局",

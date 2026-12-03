@@ -562,6 +562,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Impossible de charger la liste des salles",
         fetchFailedDetail: "Vous restez dans votre salle actuelle. Vérifiez votre connexion, puis réessayez.",
         retryFetch: "Recharger les salles",
+        active: "Active",
     },
 };
 

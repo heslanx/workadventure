@@ -56,8 +56,7 @@ const report: DeepPartial<Translation["report"]> = {
             content: "{userName} จะถูกตัดการเชื่อมต่อ และเข้าโลกนี้ด้วยบัญชีนี้ไม่ได้อีก",
             submit: "แบน",
             confirmTitle: "แบน {userName} หรือไม่",
-            confirmContent:
-                'ผู้ดูแลสามารถยกเลิกการแบนได้ภายหลังจากหน้า "ผู้ใช้ที่ถูกแบน" ในเมนู (หากโลกนี้มี) หรือจากระบบหลังบ้าน',
+            confirmContent: 'ผู้ดูแลสามารถยกเลิกการแบนได้ภายหลังจากหน้า "ผู้ใช้ที่ถูกแบน" ในเมนู (หากโลกนี้มี) หรือจากระบบหลังบ้าน',
             scope: {
                 account: "บัญชีนี้",
                 ip: "บัญชีนี้และที่อยู่ IP ของบัญชี",
@@ -80,7 +79,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "ถูกแบน",
         subtitle: "คุณถูกแบนจาก WorkAdventure",
-        details: "หากต้องการข้อมูลเพิ่มเติม ติดต่อเราได้ที่: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "เหตุผล: {reason}",
 };

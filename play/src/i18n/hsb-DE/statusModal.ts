@@ -12,6 +12,11 @@ const statusModal: DeepPartial<Translation["statusModal"]> = {
     audioPlaybackInterrupted: "Wothrawanje awdija je so přez waš wobhladowak abo dźěłowy system přetorhnyło.",
     turnSoundOn: "Zwuk zmóžnić",
     stayInCurrentStatus: "Tak wostać, kaž sym",
+    stillInStatus: "Waš status je {status} hižo {hours} h.",
+    askAgainIn: "Jeli jón wostajiće, so za {hours} h znowa prašamy.",
+    restoredStatus: "Waš status je hišće {status}, kaž sće jón wostajił.",
+    restoredMediaOff: "Waša kamera a waš mikrofon stej wupinjenej.",
+    restoredQuiet: "Zdźělenki a zwuki su zastajene.",
 };
 
 export default statusModal;

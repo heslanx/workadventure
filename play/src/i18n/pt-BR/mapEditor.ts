@@ -95,7 +95,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         },
         openWebsite: {
             label: "Abrir Link",
-            description: "Abrir site no WorkAdventure ou como nova aba.",
+            description: "Abrir site no Koncluí ou como nova aba.",
             linkLabel: "URL do Link",
             newTabLabel: "Abrir em nova aba",
             trigger: "Interação",
@@ -170,35 +170,35 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         },
         youtube: {
             label: "Abrir Vídeo do YouTube",
-            description: "Abrir vídeo do YouTube no WorkAdventure ou como nova aba.",
+            description: "Abrir vídeo do YouTube no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do YouTube",
             disabled: "O YouTube está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir vídeo do YouTube",
         },
         googleDocs: {
             label: "Abrir Google Docs",
-            description: "Abrir Google Docs no WorkAdventure ou como nova aba.",
+            description: "Abrir Google Docs no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do Google Docs",
             disabled: "O Google Docs está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir Google Docs",
         },
         klaxoon: {
             label: "Abrir Klaxoon",
-            description: "Abrir Klaxoon no WorkAdventure ou como nova aba.",
+            description: "Abrir Klaxoon no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do Klaxoon",
             disabled: "O Klaxoon está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir Klaxoon",
         },
         googleSheets: {
             label: "Abrir Google Sheets",
-            description: "Abrir Google Sheets no WorkAdventure ou como nova aba.",
+            description: "Abrir Google Sheets no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do Google Sheets",
             disabled: "O Google Sheets está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir Google Sheets",
         },
         googleSlides: {
             label: "Abrir Google Slides",
-            description: "Abrir Google Slides no WorkAdventure ou como nova aba.",
+            description: "Abrir Google Slides no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do Google Slides",
             disabled: "O Google Slides está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir Google Slides",
@@ -213,7 +213,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         },
         googleDrive: {
             label: "Abrir Google Drive",
-            description: "Abrir Google Drive no WorkAdventure ou como nova aba.",
+            description: "Abrir Google Drive no Koncluí ou como nova aba.",
             error: "Por favor, digite uma URL válida do Google Drive",
             disabled: "O Google Drive está desligado neste mundo. Peça a um administrador para ligá-lo.",
             actionButtonLabel: "Abrir Google Drive",
@@ -289,7 +289,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         },
         openFile: {
             label: "Abrir arquivo",
-            description: "Abrir arquivo dentro do WorkAdventure.",
+            description: "Abrir arquivo dentro do Koncluí.",
             error: "Por favor, insira um arquivo válido",
             disabled:
                 "O compartilhamento de arquivos está desligado neste mundo. Peça a um administrador para ligá-lo.",
@@ -563,6 +563,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Não foi possível carregar a lista de salas",
         fetchFailedDetail: "Você continua na sala atual. Verifique sua conexão e tente de novo.",
         retryFetch: "Carregar salas de novo",
+        active: "Ativa",
     },
 };
 

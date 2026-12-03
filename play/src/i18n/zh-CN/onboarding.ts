@@ -46,4 +46,37 @@ export default {
             "您已经学习了 {worldName} 的基础知识！随时可以探索、结识新朋友并享受乐趣。如果需要，您随时可以从菜单访问帮助。",
         finish: "开始探索！",
     },
+    skipTour: "Skip the tour",
+    position: "Tip {current} of {total}",
+    or: "or",
+    officeName: "office",
+    people: {
+        title: "See who is here",
+        description: "Open People to see who is in the office and where. Search by name to find someone.",
+        next: "Next",
+    },
+    talk: {
+        title: "Get close to talk",
+        description:
+            "Walk up to someone and the conversation starts when you are close. In the People list, the Go to action takes you there faster.",
+        next: "Next",
+    },
+    status: {
+        title: "Say how you are",
+        description:
+            "In the office menu, choose Available, Busy, Away or Do not disturb. Your colleagues see your status next to your name.",
+        next: "Next",
+    },
+    desk: {
+        title: "Pick your desk",
+        description:
+            "Go to a free chair and press Space to claim the desk. Later, use Go to my desk to come back to it.",
+        next: "Next",
+    },
+    notifications: {
+        title: "Get notified",
+        description:
+            "In Settings, open Notifications and turn on browser notifications. You will know when someone talks to you, even when the office is not on screen.",
+        next: "Next",
+    },
 } satisfies Translation["onboarding"];

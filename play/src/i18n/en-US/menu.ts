@@ -56,8 +56,8 @@ const menu: BaseTranslation = {
             echoCancellation: "Echo cancellation",
             enableAdvancedNoiseReduction: "Enable advanced noise reduction",
             noiseSuppressionMode: "Noise suppression mode:",
-            workAdventureNoiseSuppression: "WorkAdventure noise suppression",
-            workAdventureNoiseSuppressionDescription: "Process your microphone with WorkAdventure's noise suppression.",
+            workAdventureNoiseSuppression: "Koncluí noise suppression",
+            workAdventureNoiseSuppressionDescription: "Process your microphone with Koncluí's noise suppression.",
             recommended: "Recommended",
             browserNoiseSuppression: "Browser noise suppression",
             browserNoiseSuppressionDescription: "Use your browser's built-in noise suppression.",
@@ -69,11 +69,12 @@ const menu: BaseTranslation = {
         },
         language: {
             title: "Language",
+            changeFailed: "We could not change the language. Check your connection and try again.",
         },
         privacySettings: {
             title: "Away mode",
             explanation:
-                'When you switch to another window or tab, WorkAdventure switches to "away mode", except during a conversation or a broadcast.',
+                'When you switch to another window or tab, Koncluí switches to "away mode", except during a conversation or a broadcast.',
             cameraToggle: 'Keep camera active in "away mode"',
             microphoneToggle: 'Keep microphone active in "away mode"',
         },
@@ -82,6 +83,7 @@ const menu: BaseTranslation = {
         otherSettings: "Other settings",
         fullscreen: "Fullscreen",
         notifications: "Notifications",
+        notificationsUnavailable: "This browser cannot show notifications.",
         enablePictureInPicture: "Enable picture-in-picture",
         chatSounds: "Chat sounds",
         cowebsiteTrigger: "Always ask before opening websites and Jitsi Meet rooms",
@@ -112,7 +114,7 @@ const menu: BaseTranslation = {
         gettingStarted: {
             title: "Getting started",
             description:
-                "WorkAdventure allows you to create an online space to communicate spontaneously with others. And it all starts with creating your own space. Choose from a large selection of prefabricated maps by our team.",
+                "Koncluí allows you to create an online space to communicate spontaneously with others. And it all starts with creating your own space. Choose from a large selection of prefabricated maps by our team.",
         },
         createMap: {
             title: "Create your map",
@@ -148,6 +150,9 @@ const menu: BaseTranslation = {
             cancel: "Keep my encryption",
             continue: "Reset encryption",
         },
+    },
+    help: {
+        restartTutorial: "Restart tutorial",
     },
     sub: {
         profile: "Profile",
@@ -192,6 +197,7 @@ const menu: BaseTranslation = {
         subtitle: "They are disabled while you type in a text field.",
         searchLabel: "Search a shortcut",
         searchPlaceholder: "Search an action or a key…",
+        searchClear: "Clear search",
         noResult: "No shortcut matches “{query}”.",
         or: "or",
         layout: "Keyboard layout",

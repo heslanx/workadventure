@@ -70,6 +70,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "言語",
+            changeFailed: "言語を変更できませんでした。インターネット接続を確認して、もう一度お試しください。",
         },
         privacySettings: {
             title: "離席モード",
@@ -82,6 +83,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "その他の設定",
         fullscreen: "全画面表示",
         notifications: "通知",
+        notificationsUnavailable: "このブラウザーでは通知を表示できません。",
         enablePictureInPicture: "ピクチャーインピクチャーを有効にする",
         chatSounds: "チャットサウンド",
         cowebsiteTrigger: "ウェブサイトや Jitsi ルームを開く前に必ず確認する",
@@ -150,6 +152,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "暗号化をリセット",
         },
     },
+    help: {
+        restartTutorial: "チュートリアルをやり直す",
+    },
     sub: {
         profile: "プロファイル",
         settings: "設定",
@@ -193,6 +198,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "テキスト入力中は無効になります。",
         searchLabel: "ショートカットを検索",
         searchPlaceholder: "操作またはキーを検索…",
+        searchClear: "Clear search",
         noResult: "「{query}」に一致するショートカットはありません。",
         or: "または",
         layout: "キーボード配列",

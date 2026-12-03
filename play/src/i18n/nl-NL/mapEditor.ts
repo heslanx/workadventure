@@ -563,6 +563,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Kan de ruimtelijst niet laden",
         fetchFailedDetail: "Je blijft in je huidige ruimte. Controleer je verbinding en probeer het opnieuw.",
         retryFetch: "Ruimtes opnieuw laden",
+        active: "Active",
     },
 };
 

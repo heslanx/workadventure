@@ -23,6 +23,9 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "私たちのサイトもご覧ください。",
         reload: "更新",
         close: "閉じる",
+        summaryClosable:
+            "問題が発生し、依頼した操作は完了しませんでした。この通知を閉じて、もう一度お試しください。問題が続く場合は、ページを再読み込みしてください。",
+        summaryBlocking: "問題が発生し、このページを続けられません。ページを再読み込みして続行してください。",
     },
     errorScreen: {
         genericTitle: "このワールドを開けませんでした。",
@@ -32,6 +35,11 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "ページを再読み込み",
         showDetails: "詳細を表示",
         code: "エラーコード {code}",
+        updateTitle: "新しいバージョンがあります。",
+        updateNextStep: "ページが更新されたため、一部を読み込めませんでした。ページを再読み込みして続行してください。",
+        copyDetails: "詳細をコピー",
+        detailsCopied: "詳細をコピーしました",
+        copyFailed: "コピーできませんでした。テキストを選択して、ご自身でコピーしてください。",
     },
 };
 

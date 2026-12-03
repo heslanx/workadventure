@@ -8,6 +8,10 @@ const login: DeepPartial<Translation["login"]> = {
             empty: "Il nome è vuoto",
             tooLongError: "Il nome è troppo lungo",
             notValidError: "Formato del nome non corretto",
+            title: "What should we call you?",
+            label: "Your name",
+            hint: "Your colleagues see this name.",
+            tooLong: "Use {max} characters or fewer. Now it is {count}.",
         },
     },
     genericError: "Si è verificato un errore",
@@ -16,6 +20,16 @@ const login: DeepPartial<Translation["login"]> = {
     privacyPolicy: "politica sulla privacy",
     cookiePolicy: "politica sui cookie",
     continue: "Continua",
+    back: "Back",
+    steps: {
+        label: "Entry steps",
+        position: "Step {current} of {total}",
+        name: "Your name",
+        avatar: "Your avatar",
+        companion: "Your companion",
+        camera: "Camera and microphone",
+    },
+    backToOffice: "Back to the office",
 };
 
 export default login;

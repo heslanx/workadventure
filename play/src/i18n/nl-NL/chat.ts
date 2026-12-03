@@ -74,6 +74,7 @@ const chat: DeepPartial<Translation["chat"]> = {
     join: "Lid worden",
     search: "Zoeken",
     closeSearch: "Zoeken sluiten",
+    searchClear: "Clear search",
     closeChat: "Chat sluiten",
     connecting: "Verbinding maken met server...",
     waitingInit: "Wachten op serverinitialisatie...",
@@ -838,6 +839,19 @@ const chat: DeepPartial<Translation["chat"]> = {
     refreshChatError: "Kon chat niet vernieuwen",
     unsentMessages: "Sommige berichten konden niet worden verzonden.",
     retrySending: "Opnieuw",
+    reactionFailed:
+        "Je reactie is niet verzonden. Er is niets veranderd. Kies de emoji opnieuw om het nog eens te proberen.",
+    sendFailed:
+        "Het bericht kon niet worden verzonden. Je tekst staat weer in het berichtvak, er is niets verloren gegaan.",
+    muteFailed: "Deze kamer kon niet worden gedempt. De meldingen blijven aan. Probeer het opnieuw.",
+    unmuteFailed: "Het dempen van deze kamer kon niet worden opgeheven. Hij blijft gedempt. Probeer het opnieuw.",
+    sendWaitUploading: "Je bestanden worden geüpload. Daarna kun je verzenden.",
+    sendWaitLinkCheck: "De link wordt gecontroleerd. Over een moment kun je verzenden.",
+    questionCreateFailed:
+        "Je vraag kon niet worden verzonden. De tekst staat nog in het berichtvak. Probeer het opnieuw.",
+    questionActionFailed: "Dat is niet gelukt. De vraag is ongewijzigd. Probeer het opnieuw.",
+    participantsLoadFailed: "De deelnemers konden niet worden geladen. Probeer het opnieuw.",
+    olderMessagesLoadFailed: "Oudere berichten konden niet worden geladen. De berichten die je ziet blijven staan.",
     failedToSendNamedAttachments:
         "Kon niet worden verzonden: {names}. De bestanden blijven in het berichtvak, probeer het opnieuw.",
     reconnecting: "Opnieuw verbinden… Je berichten worden verzonden zodra het netwerk terug is.",

@@ -1,7 +1,7 @@
 import type { BaseTranslation } from "../i18n-types";
 
 const notification: BaseTranslation = {
-    discussion: "{name} quer discutir com você",
+    discussion: "{name} quer falar com você",
     message: "{name} envia uma mensagem",
     mention: "{name} mencionou você",
     askToMuteMicrophone: "Posso silenciar seu microfone?",
@@ -21,7 +21,7 @@ const notification: BaseTranslation = {
         title: "Acesso às notificações negado",
         permissionDenied: "Permissão negada",
         content:
-            "Não perca nenhuma discussão. Habilite as notificações para ser notificado quando alguém quiser falar com você, mesmo quando você não estiver na aba do WorkAdventure.",
+            "O navegador bloqueou as notificações deste site e não vai perguntar de novo. Para saber quando alguém quiser falar com você, permita as notificações nas configurações do site (o ícone ao lado do endereço) e atualize a página.",
         firefoxContent:
             'Por favor, clique na caixa de seleção "Lembrar desta decisão", se você não quiser que o Firefox continue pedindo a autorização.',
         refresh: "Atualizar",

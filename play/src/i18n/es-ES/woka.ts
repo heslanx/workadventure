@@ -9,6 +9,16 @@ const woka: DeepPartial<Translation["woka"]> = {
             backToDefaultWoka: "Volver al WOKA por defecto",
         },
         randomize: "Aleatorio",
+        noPartSelected: "Su WOKA aún no tiene ninguna parte elegida. Elija las opciones y pulse Acabar.",
+        saveError: "No pudimos guardar su WOKA. Vuelva a intentarlo.",
+        parts: {
+            body: "Cuerpo",
+            eyes: "Ojos",
+            hair: "Pelo",
+            clothes: "Ropa",
+            hat: "Sombrero",
+            accessory: "Accesorio",
+        },
     },
     selectWoka: {
         title: "Seleccionar su WOKA",
@@ -19,6 +29,8 @@ const woka: DeepPartial<Translation["woka"]> = {
     menu: {
         businessCard: "Tarjeta de visita",
     },
+    loadError: "No pudimos cargar los WOKA. Compruebe su conexión y vuelva a intentarlo.",
+    retry: "Volver a intentar",
 };
 
 export default woka;

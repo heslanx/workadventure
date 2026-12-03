@@ -31,7 +31,7 @@ const warning: BaseTranslation = {
     },
     limitRoom: {
         title: "Este mapa tem limite de tempo.",
-        content: "Para continuar usando o WorkAdventure aqui, crie sua conta.",
+        content: "Para continuar usando o Koncluí aqui, crie sua conta.",
         createAccount: "Criar minha conta",
     },
     backgroundProcessing: {
@@ -85,7 +85,7 @@ const warning: BaseTranslation = {
     },
     otherMeetingMuted:
         "Agora você está em uma reunião aqui. Seu microfone, câmera e compartilhamento de tela foram desligados em {world}.",
-    desktopAppOutdated: "Uma nova versão do aplicativo WorkAdventure está disponível: {url}",
+    desktopAppOutdated: "Uma nova versão do aplicativo Koncluí está disponível: {url}",
 };
 
 export default warning;

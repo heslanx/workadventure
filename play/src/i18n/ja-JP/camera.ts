@@ -30,6 +30,25 @@ const camera: DeepPartial<Translation["camera"]> = {
         continue: "カメラなしで続ける",
         continueWithoutMicrophone: "マイクなしで続ける",
         continueCameraMicrophone: "ウェブカメラとマイクなしで続ける",
+        blockedCamera: "ブラウザがこのサイトのカメラをブロックしました。他の人からあなたが見えません。",
+        blockedMicrophone: "ブラウザがこのサイトのマイクをブロックしました。他の人にあなたの声が聞こえません。",
+        systemBlockedCamera:
+            "お使いのコンピューターがブラウザによるカメラの使用を許可していません。他の人からあなたが見えません。",
+        systemBlockedMicrophone:
+            "お使いのコンピューターがブラウザによるマイクの使用を許可していません。他の人にあなたの声が聞こえません。",
+        insecureContext:
+            "このページは安全な接続なし（HTTPS なし）で開かれたため、ブラウザはカメラとマイクを許可しません。",
+        wontAskAgain: "ブラウザは一度ブロックされると再度確認しません。サイトの設定でアクセスを許可してください。",
+        steps: {
+            chrome: "アドレスの左にあるアイコン（鍵またはサイトのコントロール）をクリックします。カメラとマイクで「許可」を選びます。その後、ページを再読み込みしてください。",
+            edge: "アドレスの左にある鍵をクリックし、サイトのアクセス許可を開きます。カメラとマイクで「許可」を選びます。その後、ページを再読み込みしてください。",
+            firefox:
+                "アドレスの左にあるカメラのアイコンをクリックし、カメラとマイクのブロックを解除します（それぞれの横の X）。その後、ページを再読み込みし、Firefox が確認したら「許可」を選んでください。",
+            safari: "Safari メニューで「このWebサイトの設定」を開きます（iPhone では aA をタップして「Webサイトの設定」）。カメラとマイクで「許可」を選びます。その後、ページを再読み込みしてください。",
+            other: "ブラウザのサイト設定を開き（通常はアドレスの左のアイコン）、カメラとマイクを許可して、ページを再読み込みしてください。",
+            system: "コンピューターのプライバシー設定を開き、ブラウザにカメラとマイクの使用を許可して、ページを再読み込みしてください。",
+            https: "https で始まるアドレスからオフィスを開いてください。",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/en-US-firefox.png",
@@ -93,6 +112,11 @@ const camera: DeepPartial<Translation["camera"]> = {
             "あなたはサイレントゾーンにいます。ここでは誰もあなたと話すことができず、マイクとカメラはオフになっています。",
         nameTag: "あなた",
         loading: "カメラを読み込んでいます...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable",
     },
     disable: "カメラをオフにする",
     menu: {
@@ -119,6 +143,33 @@ const camera: DeepPartial<Translation["camera"]> = {
         camera: "カメラを起動できませんでした。他の人からあなたが見えません。カメラを使用している他のアプリを閉じて、もう一度お試しください。",
         microphone:
             "マイクを起動できませんでした。他の人にあなたの声が聞こえません。マイクを使用している他のアプリを閉じて、もう一度お試しください。",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 

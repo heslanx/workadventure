@@ -9,6 +9,16 @@ const woka: DeepPartial<Translation["woka"]> = {
             backToDefaultWoka: "Do WOKA za pśepokład",
         },
         randomize: "Losowo",
+        noPartSelected: "Twój WOKA hyšći žeden źěl wuzwólony njama. Wuzwól opcije a tłoc pótom na Wuzwóliś.",
+        saveError: "Njejsmy mógli twój WOKA składowaś. Wopytaj hyšći raz.",
+        parts: {
+            body: "Śěło",
+            eyes: "Wócy",
+            hair: "Włosy",
+            clothes: "Drastwa",
+            hat: "Šapka",
+            accessory: "Pśidank",
+        },
     },
     selectWoka: {
         title: "Swój WOKA wuzwóliś",
@@ -19,6 +29,8 @@ const woka: DeepPartial<Translation["woka"]> = {
     menu: {
         businessCard: "Wizitna kórtka",
     },
+    loadError: "Njejsmy mógli WOKA zacytaś. Pśeglěduj swój internetny zwisk a wopytaj hyšći raz.",
+    retry: "Hyšći raz wopytaś",
 };
 
 export default woka;

@@ -1,7 +1,7 @@
 import type { BaseTranslation } from "../i18n-types";
 
 const notification: BaseTranslation = {
-    discussion: "{name} wants to discuss with you",
+    discussion: "{name} wants to talk to you",
     message: "{name} sends a message",
     mention: "{name} mentioned you",
     askToMuteMicrophone: "Can I mute your microphone?",
@@ -25,7 +25,7 @@ const notification: BaseTranslation = {
         title: "Notifications access denied",
         permissionDenied: "Permission denied",
         content:
-            "Do not miss any discussion. Enable notifications to know when someone wants to talk to you, even when you are not on the WorkAdventure tab.",
+            "Your browser blocked notifications for this site and will not ask again. To know when someone wants to talk to you, allow notifications in the site settings (the icon next to the address), then refresh the page.",
         firefoxContent:
             'Please check the "Remember this decision" box if you don\'t want Firefox to keep asking you for permission.',
         refresh: "Refresh",

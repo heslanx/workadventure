@@ -551,6 +551,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "تعذر تحميل قائمة الغرف",
         fetchFailedDetail: "ستبقى في غرفتك الحالية. تحقق من اتصالك، ثم حاول مرة أخرى.",
         retryFetch: "إعادة تحميل الغرف",
+        active: "Active",
     },
 };
 

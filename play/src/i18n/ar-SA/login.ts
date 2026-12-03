@@ -8,6 +8,10 @@ const login: DeepPartial<Translation["login"]> = {
             empty: "لم يتم إدخال اسم", // No name provided
             tooLongError: "الاسم طويل جدًا", // The name is too long
             notValidError: "الاسم غير صالح", // The name is invalid
+            title: "What should we call you?",
+            label: "Your name",
+            hint: "Your colleagues see this name.",
+            tooLong: "Use {max} characters or fewer. Now it is {count}.",
         },
     },
     genericError: "حدث خطأ", // An error occurred
@@ -16,6 +20,16 @@ const login: DeepPartial<Translation["login"]> = {
     privacyPolicy: "سياسة الخصوصية", // Privacy Policy
     cookiePolicy: "سياسة ملفات تعريف الارتباط", // Cookie Policy
     continue: "استمر", // Continue
+    back: "Back",
+    steps: {
+        label: "Entry steps",
+        position: "Step {current} of {total}",
+        name: "Your name",
+        avatar: "Your avatar",
+        companion: "Your companion",
+        camera: "Camera and microphone",
+    },
+    backToOffice: "Back to the office",
 };
 
 export default login;

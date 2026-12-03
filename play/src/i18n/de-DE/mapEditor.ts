@@ -563,6 +563,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedDetail:
             "Du bleibst in deinem aktuellen Raum. Überprüfe deine Verbindung und versuche es dann erneut.",
         retryFetch: "Räume erneut laden",
+        active: "Active",
     },
 };
 

@@ -199,6 +199,7 @@ const actionbar: BaseTranslation = {
         help: "Veja quem levantou a mão, em ordem, e dê a palavra a essa pessoa.",
         lowerHand: "Baixar a mão",
         lowerAllHands: "Baixar todas",
+        actionError: "Não foi possível atualizar a mão levantada ou a vez de fala. Tente novamente.",
     },
     listStatusTitle: {
         enable: "Alterar seu status",

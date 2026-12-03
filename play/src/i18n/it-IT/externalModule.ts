@@ -145,6 +145,8 @@ const externalModule: DeepPartial<Translation["externalModule"]> = {
         allLists: "Tutte",
         lists: "Elenchi",
         noTasks: "Niente da fare",
+        emptyTitle: "No tasks yet",
+        emptyDescription: "Connect Outlook or Google Tasks, or create tasks there to see them here.",
         hasNote: "Con una nota",
         recurrence: {
             daily: "Ogni giorno",

@@ -559,6 +559,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Impossibile caricare l'elenco delle stanze",
         fetchFailedDetail: "Resti nella tua stanza attuale. Controlla la connessione, poi riprova.",
         retryFetch: "Ricarica le stanze",
+        active: "Active",
     },
 };
 

@@ -543,6 +543,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "无法加载房间列表",
         fetchFailedDetail: "你将留在当前房间。请检查网络连接,然后重试。",
         retryFetch: "重新加载房间",
+        active: "Active",
     },
 };
 

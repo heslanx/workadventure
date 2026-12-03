@@ -70,6 +70,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Ngôn ngữ",
+            changeFailed: "Chúng tôi không thể đổi ngôn ngữ. Hãy kiểm tra kết nối internet rồi thử lại.",
         },
         privacySettings: {
             title: "Chế độ vắng mặt",
@@ -82,6 +83,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Cài đặt khác",
         fullscreen: "Toàn màn hình",
         notifications: "Thông báo",
+        notificationsUnavailable: "Trình duyệt này không thể hiển thị thông báo.",
         enablePictureInPicture: "Bật hình trong hình",
         chatSounds: "Âm thanh trò chuyện",
         cowebsiteTrigger: "Luôn hỏi trước khi mở trang web và phòng Jitsi Meet",
@@ -151,6 +153,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Đặt lại mã hóa",
         },
     },
+    help: {
+        restartTutorial: "Bắt đầu lại hướng dẫn",
+    },
     sub: {
         profile: "Hồ sơ",
         settings: "Cài đặt",
@@ -194,6 +199,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Chúng bị tắt khi bạn đang gõ trong ô văn bản.",
         searchLabel: "Tìm phím tắt",
         searchPlaceholder: "Tìm một thao tác hoặc một phím…",
+        searchClear: "Clear search",
         noResult: "Không có phím tắt nào khớp với “{query}”.",
         or: "hoặc",
         layout: "Bố cục bàn phím",

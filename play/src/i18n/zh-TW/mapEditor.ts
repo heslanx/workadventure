@@ -543,6 +543,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "無法載入房間清單",
         fetchFailedDetail: "你會留在目前的房間。請檢查網路連線,然後再試一次。",
         retryFetch: "重新載入房間",
+        active: "Active",
     },
 };
 

@@ -5,12 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "잘못된 접근 링크",
         subTitle: "지도를 찾을 수 없습니다. 접근 링크를 확인하세요.",
-        details: "자세한 정보가 필요하면 관리자에게 문의하거나 hello@workadventu.re로 연락하세요",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "연결이 거부됨",
         subTitle: "월드에 참여할 수 없습니다. 나중에 다시 시도하세요 {error}.",
-        details: "자세한 정보가 필요하면 관리자에게 문의하거나 hello@workadventu.re로 연락하세요",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "서버 연결이 끊어졌습니다. 다른 사람들과 말할 수 없습니다.",
@@ -23,6 +23,9 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "다음도 확인할 수 있습니다:",
         reload: "새로 고침",
         close: "닫기",
+        summaryClosable:
+            "문제가 발생하여 요청한 작업이 완료되지 않았습니다. 이 알림을 닫고 다시 시도하세요. 계속되면 페이지를 새로고침하세요.",
+        summaryBlocking: "문제가 발생하여 이 페이지를 계속할 수 없습니다. 페이지를 새로고침하여 계속하세요.",
     },
     errorScreen: {
         genericTitle: "이 월드를 열 수 없습니다.",
@@ -32,6 +35,11 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "페이지 새로 고침",
         showDetails: "세부 정보 보기",
         code: "오류 코드 {code}",
+        updateTitle: "새 버전이 있습니다.",
+        updateNextStep: "페이지가 업데이트되어 일부를 불러오지 못했습니다. 페이지를 새로고침하여 계속하세요.",
+        copyDetails: "세부 정보 복사",
+        detailsCopied: "세부 정보를 복사했습니다",
+        copyFailed: "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
     },
 };
 

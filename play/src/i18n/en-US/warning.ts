@@ -31,7 +31,7 @@ const warning: BaseTranslation = {
     },
     limitRoom: {
         title: "This map has a time limit.",
-        content: "To keep using WorkAdventure here, create your account.",
+        content: "To keep using Koncluí here, create your account.",
         createAccount: "Create my account",
     },
     popupBlocked: {
@@ -84,7 +84,7 @@ const warning: BaseTranslation = {
     },
     otherMeetingMuted:
         "You're now in a meeting here. Your microphone, camera and screen sharing were turned off in {world}.",
-    desktopAppOutdated: "A new version of the WorkAdventure app is available: {url}",
+    desktopAppOutdated: "A new version of the Koncluí app is available: {url}",
 };
 
 export default warning;

@@ -2,7 +2,7 @@ import type { DeepPartial } from "../DeepPartial";
 import type { Translation } from "../i18n-types";
 
 const a11y: DeepPartial<Translation["a11y"]> = {
-    chatApplications: "Aplicativos e anexos",
+    chatApplications: "Adicionar à conversa",
     chatCancelReply: "Cancelar resposta",
     chatEmojiPicker: "Emoji",
     chatNotificationsMuted: "Notificações silenciadas",
@@ -14,7 +14,7 @@ const a11y: DeepPartial<Translation["a11y"]> = {
     compHelpCameraPermission: "Como permitir a câmera e o microfone nas configurações do navegador",
     compLoading: "Carregando",
     compNextCollection: "Próxima coleção",
-    compPoweredByWorkAdventure: "Desenvolvido com WorkAdventure",
+    compPoweredByWorkAdventure: "Desenvolvido com Koncluí",
     compPreviousCollection: "Coleção anterior",
     compResizeCameras: "Redimensionar a área das câmeras (use as setas para cima e para baixo)",
     compRoomLogo: "Logotipo deste mundo",

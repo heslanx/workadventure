@@ -80,7 +80,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "محظور",
         subtitle: "تم حظرك من WorkAdventure",
-        details: "لمزيد من المعلومات، يمكنك التواصل معنا على: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "السبب: {reason}",
 };

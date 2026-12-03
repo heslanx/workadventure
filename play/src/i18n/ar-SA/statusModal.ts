@@ -12,6 +12,11 @@ const statusModal: DeepPartial<Translation["statusModal"]> = {
     audioPlaybackInterrupted: "تمت مقاطعة تشغيل الصوت بواسطة المتصفح أو نظام التشغيل.",
     turnSoundOn: "تشغيل الصوت",
     stayInCurrentStatus: "البقاء كما أنا",
+    stillInStatus: "حالتك هي {status} منذ {hours} ساعة.",
+    askAgainIn: "إذا أبقيتها، سنسألك مرة أخرى بعد {hours} ساعة.",
+    restoredStatus: "لا تزال حالتك {status} كما تركتها.",
+    restoredMediaOff: "الكاميرا والميكروفون متوقفان.",
+    restoredQuiet: "الإشعارات والأصوات متوقفة مؤقتًا.",
 };
 
 export default statusModal;

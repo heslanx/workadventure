@@ -557,6 +557,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "ルーム一覧を読み込めませんでした",
         fetchFailedDetail: "現在のルームにとどまります。接続を確認してから、もう一度お試しください。",
         retryFetch: "ルームを再読み込み",
+        active: "Active",
     },
 };
 

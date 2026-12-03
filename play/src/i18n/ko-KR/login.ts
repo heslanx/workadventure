@@ -8,6 +8,10 @@ const login: DeepPartial<Translation["login"]> = {
             empty: "이름이 비어 있습니다",
             tooLongError: "이름이 너무 깁니다",
             notValidError: "잘못된 이름 형식",
+            title: "What should we call you?",
+            label: "Your name",
+            hint: "Your colleagues see this name.",
+            tooLong: "Use {max} characters or fewer. Now it is {count}.",
         },
     },
     genericError: "오류가 발생했습니다",
@@ -16,6 +20,16 @@ const login: DeepPartial<Translation["login"]> = {
     privacyPolicy: "개인정보 보호정책",
     cookiePolicy: "쿠키 정책",
     continue: "계속하기",
+    back: "Back",
+    steps: {
+        label: "Entry steps",
+        position: "Step {current} of {total}",
+        name: "Your name",
+        avatar: "Your avatar",
+        companion: "Your companion",
+        camera: "Camera and microphone",
+    },
+    backToOffice: "Back to the office",
 };
 
 export default login;

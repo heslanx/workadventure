@@ -30,6 +30,23 @@ const camera: DeepPartial<Translation["camera"]> = {
         continue: "Dalej mimo kamery",
         continueWithoutMicrophone: "Dalej mimo mikrofona",
         continueCameraMicrophone: "Dalej mimo webcamy a mikrofona",
+        blockedCamera: "Browser jo kameru za toś ten bok blokěrował. Druge śi njewiźe.",
+        blockedMicrophone: "Browser jo mikrofon za toś ten bok blokěrował. Druge śi njesłyše.",
+        systemBlockedCamera: "Twój kompjuter browseroju njezwólujo, kameru wužywaś. Druge śi njewiźe.",
+        systemBlockedMicrophone: "Twój kompjuter browseroju njezwólujo, mikrofon wužywaś. Druge śi njesłyše.",
+        insecureContext:
+            "Toś ten bok jo se bźez wěsteje zwiska (bźez HTTPS) wócynił, togodla browser kameru ani mikrofon njezwólujo.",
+        wontAskAgain: "Browser se pó blokěrowanju znowego njepšašujo. Zwóliśo pśistup w nastajenjach sedła.",
+        steps: {
+            chrome: "Klikniśo na symbol nalěwo wót adresy (šlosk abo nastajenja sedła). Wubjeŕśo pla kamery a mikrofona Zwóliś. Zacytajśo pón bok znowego.",
+            edge: "Klikniśo na šlosk nalěwo wót adresy a wócyńśo pšawa sedła. Wubjeŕśo pla kamery a mikrofona Zwóliś. Zacytajśo pón bok znowego.",
+            firefox:
+                "Klikniśo na symbol kamery nalěwo wót adresy a změńśo kameru a mikrofon z Blokěrowaś na Zwóliś. Zacytajśo pón bok znowego a wubjeŕśo Zwóliś, gaž se Firefox pšašujo.",
+            safari: "Wócyńśo w meniju Safari nastajenja za toś to websedło (na iPhone pótusniśo aA a pón nastajenja websedła). Wubjeŕśo pla kamery a mikrofona Zwóliś. Zacytajśo pón bok znowego.",
+            other: "Wócyńśo nastajenja sedła w browseru (zwětšego symbol nalěwo wót adresy), zwóliśo kameru a mikrofon a zacytajśo bok znowego.",
+            system: "Wócyńśo nastajenja datowego škita na swójom kompjutrje, zwóliśo browseroju kameru a mikrofon wužywaś a zacytajśo bok znowego.",
+            https: "Wócyńśo běrow z adresy, kótaraž zachopujo z https.",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/de-DE-chrome.png",
@@ -90,6 +107,11 @@ const camera: DeepPartial<Translation["camera"]> = {
             "Sćo w śichym wobcerku. How njamóžo nichten z wami powědaś, a waš mikrofon a waša kamera stej deaktiwěrowanej.",
         nameTag: "Wy",
         loading: "Waša kamera se zacytujo...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable",
     },
     disable: "Kameru deaktiwěrowaś",
     menu: {
@@ -116,6 +138,33 @@ const camera: DeepPartial<Translation["camera"]> = {
         camera: "Twója kamera njejo startowała. Druge śi njewiźe. Zacyń druge nałoženja, kótarež ju wužywaju, a wopytaj hyšći raz.",
         microphone:
             "Twój mikrofon njejo startował. Druge śi njesłyše. Zacyń druge nałoženja, kótarež jen wužywaju, a wopytaj hyšći raz.",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 

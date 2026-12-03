@@ -70,6 +70,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "اللغة", // Language
+            changeFailed: "تعذر تغيير اللغة. تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.", // We could not change the language. Check your connection and try again.
         },
         privacySettings: {
             title: "وضع الغياب", // Absence mode
@@ -82,6 +83,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "إعدادات أخرى", // Other settings
         fullscreen: "ملء الشاشة", // Fullscreen
         notifications: "الإشعارات", // Notifications
+        notificationsUnavailable: "لا يستطيع هذا المتصفح عرض الإشعارات.", // This browser cannot show notifications.
         enablePictureInPicture: "تمكين صورة داخل صورة",
         chatSounds: "أصوات الدردشة", // Chat sounds
         cowebsiteTrigger: "اسأل في كل مرة قبل فتح مواقع الويب أو غرف Jitsi-Meet", // Ask every time before opening websites or Jitsi-Meet rooms
@@ -150,6 +152,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             },
         },
     },
+    help: {
+        restartTutorial: "إعادة بدء الدليل التعليمي", // Restart tutorial
+    },
     sub: {
         profile: "الملف الشخصي", // Profile
         settings: "الإعدادات", // Settings
@@ -193,6 +198,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "تُعطَّل أثناء الكتابة في حقل نصي.",
         searchLabel: "البحث عن اختصار",
         searchPlaceholder: "ابحث عن إجراء أو مفتاح…",
+        searchClear: "Clear search",
         noResult: "لا يوجد اختصار يطابق «{query}».",
         or: "أو",
         layout: "تخطيط لوحة المفاتيح",

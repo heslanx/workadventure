@@ -70,6 +70,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "언어",
+            changeFailed: "언어를 변경하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.",
         },
         privacySettings: {
             title: "자리 비움 모드",
@@ -82,6 +83,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "기타 설정",
         fullscreen: "전체 화면",
         notifications: "알림",
+        notificationsUnavailable: "이 브라우저는 알림을 표시할 수 없습니다.",
         enablePictureInPicture: "PIP(화면 속 화면) 활성화",
         chatSounds: "채팅 소리",
         cowebsiteTrigger: "웹사이트 및 Jitsi Meet 방을 열기 전에 항상 물어보기",
@@ -150,6 +152,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "암호화 재설정",
         },
     },
+    help: {
+        restartTutorial: "튜토리얼 다시 시작",
+    },
     sub: {
         profile: "프로필",
         settings: "설정",
@@ -193,6 +198,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "텍스트 입력 중에는 비활성화됩니다.",
         searchLabel: "단축키 검색",
         searchPlaceholder: "동작 또는 키 검색…",
+        searchClear: "Clear search",
         noResult: "“{query}”와 일치하는 단축키가 없습니다.",
         or: "또는",
         layout: "키보드 배열",

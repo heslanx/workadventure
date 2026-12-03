@@ -83,7 +83,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "BANDITO",
         subtitle: "Sei stato bandito da WorkAdventure",
-        details: "Per maggiori informazioni, puoi contattarci a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "Motivo: {reason}",
 };

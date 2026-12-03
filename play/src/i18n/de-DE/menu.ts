@@ -73,6 +73,8 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Sprache",
+            changeFailed:
+                "Wir konnten die Sprache nicht ändern. Überprüfe deine Internetverbindung und versuche es erneut.",
         },
         privacySettings: {
             title: "Abwesenheitsmodus",
@@ -85,6 +87,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Andere Einstellungen",
         fullscreen: "Vollbild",
         notifications: "Benachrichtigungen",
+        notificationsUnavailable: "Dieser Browser kann keine Benachrichtigungen anzeigen.",
         enablePictureInPicture: "Bild-in-Bild aktivieren",
         chatSounds: "Chat-Sounds",
         cowebsiteTrigger: "Jedes Mal nachfragen, bevor Webseiten oder Jitsi-Meet-Räume geöffnet werden",
@@ -154,6 +157,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Verschlüsselung zurücksetzen",
         },
     },
+    help: {
+        restartTutorial: "Tutorial neu starten",
+    },
     sub: {
         profile: "Profil",
         settings: "Einstellungen",
@@ -197,6 +203,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Sie sind deaktiviert, während du in ein Textfeld schreibst.",
         searchLabel: "Tastenkürzel suchen",
         searchPlaceholder: "Aktion oder Taste suchen…",
+        searchClear: "Clear search",
         noResult: "Kein Tastenkürzel passt zu „{query}“.",
         or: "oder",
         layout: "Tastaturlayout",

@@ -18,6 +18,12 @@ const recording: BaseTranslation = {
         openInNewTab: "Open in new tab",
         delete: "Delete",
     },
+    deleteConfirm: {
+        confirmTitle: "Delete this recording?",
+        confirmDescription: "This recording will be permanently deleted and cannot be recovered.",
+        confirmAction: "Delete recording",
+        cancelAction: "Cancel",
+    },
     notification: {
         deleteNotification: "Recording deleted successfully",
         deleteFailedNotification: "Failed to delete recording",

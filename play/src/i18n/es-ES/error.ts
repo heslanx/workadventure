@@ -5,14 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "Enlace de acceso incorrecto",
         subTitle: "No se encontró el mapa. Por favor, revise su enlace de acceso.",
-        details:
-            "Si quiere más información, puede contactar con el administrador o contacte con nosotros en: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "Conexión rechazada",
         subTitle: "No puede unirse al Mundo. Inténtelo de nuevo más tarde {error}.",
-        details:
-            "Si quiere más información, puede contactar con el administrador o contacte con nosotros en: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "Se perdió la conexión con el servidor. No podrás hablar con los demás.",
@@ -26,6 +24,9 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "También puede consultar nuestra:",
         reload: "Recargar",
         close: "Cerrar",
+        summaryClosable:
+            "Algo salió mal y lo que pediste no se completó. Cierra este aviso e inténtalo de nuevo. Si sigue pasando, recarga la página.",
+        summaryBlocking: "Algo salió mal y esta página no puede continuar. Recarga la página para seguir.",
     },
     errorScreen: {
         genericTitle: "No pudimos abrir este mundo.",
@@ -36,6 +37,12 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "Recargar la página",
         showDetails: "Mostrar detalles",
         code: "Código de error {code}",
+        updateTitle: "Hay una versión nueva.",
+        updateNextStep:
+            "Una parte de esta página no se pudo cargar porque se actualizó. Recarga la página para continuar.",
+        copyDetails: "Copiar detalles",
+        detailsCopied: "Detalles copiados",
+        copyFailed: "No se pudo copiar. Selecciona el texto y cópialo tú mismo.",
     },
 };
 

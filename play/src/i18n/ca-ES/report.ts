@@ -83,7 +83,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "BANDEJAT",
         subtitle: "Has estat bandejat de WorkAdventure",
-        details: "Si vols més informació, pots contactar-nos a: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "Motiu: {reason}",
 };

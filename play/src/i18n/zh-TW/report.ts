@@ -79,7 +79,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "已被封鎖",
         subtitle: "你已被 WorkAdventure 封鎖",
-        details: "如需更多資訊，請聯絡我們：hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "原因：{reason}",
 };

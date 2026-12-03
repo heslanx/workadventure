@@ -81,7 +81,7 @@ const report: DeepPartial<Translation["report"]> = {
     banned: {
         title: "WUZAMKNJONY",
         subtitle: "Sy z WorkAdventure wuzamknjony",
-        details: "Za dalšne informacije móžoš se na nas wobrośiś: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     reasonGiven: "Pśicyna: {reason}",
 };

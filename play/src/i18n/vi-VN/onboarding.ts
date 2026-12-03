@@ -53,6 +53,39 @@ const onboarding: DeepPartial<Translation["onboarding"]> = {
             "Bạn đã nắm được những điều cơ bản của {worldName}! Hãy thoải mái khám phá, gặp gỡ mọi người và vui chơi. Bạn luôn có thể mở phần trợ giúp từ menu khi cần.",
         finish: "Bắt đầu khám phá!",
     },
+    skipTour: "Skip the tour",
+    position: "Tip {current} of {total}",
+    or: "or",
+    officeName: "office",
+    people: {
+        title: "See who is here",
+        description: "Open People to see who is in the office and where. Search by name to find someone.",
+        next: "Next",
+    },
+    talk: {
+        title: "Get close to talk",
+        description:
+            "Walk up to someone and the conversation starts when you are close. In the People list, the Go to action takes you there faster.",
+        next: "Next",
+    },
+    status: {
+        title: "Say how you are",
+        description:
+            "In the office menu, choose Available, Busy, Away or Do not disturb. Your colleagues see your status next to your name.",
+        next: "Next",
+    },
+    desk: {
+        title: "Pick your desk",
+        description:
+            "Go to a free chair and press Space to claim the desk. Later, use Go to my desk to come back to it.",
+        next: "Next",
+    },
+    notifications: {
+        title: "Get notified",
+        description:
+            "In Settings, open Notifications and turn on browser notifications. You will know when someone talks to you, even when the office is not on screen.",
+        next: "Next",
+    },
 };
 
 export default onboarding;

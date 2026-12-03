@@ -19,6 +19,12 @@ const recording: DeepPartial<Translation["recording"]> = {
         openInNewTab: "Abrir em nova aba",
         delete: "Excluir",
     },
+    deleteConfirm: {
+        confirmTitle: "Excluir esta gravação?",
+        confirmDescription: "Esta gravação será excluída permanentemente e não poderá ser recuperada.",
+        confirmAction: "Excluir gravação",
+        cancelAction: "Cancelar",
+    },
     notification: {
         deleteNotification: "Gravação excluída com sucesso",
         deleteFailedNotification: "Falha ao excluir gravação",

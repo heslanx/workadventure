@@ -554,6 +554,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "방 목록을 불러올 수 없습니다",
         fetchFailedDetail: "현재 방에 그대로 있습니다. 연결을 확인한 다음 다시 시도하세요.",
         retryFetch: "방 다시 불러오기",
+        active: "Active",
     },
 };
 

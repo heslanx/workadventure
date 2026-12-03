@@ -19,6 +19,12 @@ const recording: DeepPartial<Translation["recording"]> = {
         openInNewTab: "เปิดในแท็บใหม่",
         delete: "ลบ",
     },
+    deleteConfirm: {
+        confirmTitle: "Delete this recording?",
+        confirmDescription: "This recording will be permanently deleted and cannot be recovered.",
+        confirmAction: "Delete recording",
+        cancelAction: "Cancel",
+    },
     notification: {
         deleteNotification: "ลบการบันทึกเรียบร้อยแล้ว",
         deleteFailedNotification: "ไม่สามารถลบการบันทึกได้",

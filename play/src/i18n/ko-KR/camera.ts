@@ -29,6 +29,24 @@ const camera: DeepPartial<Translation["camera"]> = {
         continue: "웹캠 없이 계속하기",
         continueWithoutMicrophone: "마이크 없이 계속하기",
         continueCameraMicrophone: "웹캠과 마이크 없이 계속하기",
+        blockedCamera: "브라우저가 이 사이트에서 카메라를 차단했습니다. 다른 사람이 나를 볼 수 없습니다.",
+        blockedMicrophone: "브라우저가 이 사이트에서 마이크를 차단했습니다. 다른 사람이 내 목소리를 들을 수 없습니다.",
+        systemBlockedCamera: "컴퓨터가 브라우저의 카메라 사용을 허용하지 않습니다. 다른 사람이 나를 볼 수 없습니다.",
+        systemBlockedMicrophone:
+            "컴퓨터가 브라우저의 마이크 사용을 허용하지 않습니다. 다른 사람이 내 목소리를 들을 수 없습니다.",
+        insecureContext:
+            "이 페이지는 보안 연결 없이(HTTPS 없이) 열렸기 때문에 브라우저가 카메라와 마이크를 허용하지 않습니다.",
+        wontAskAgain: "브라우저는 차단한 뒤에는 다시 묻지 않습니다. 사이트 설정에서 접근을 허용하세요.",
+        steps: {
+            chrome: "주소 왼쪽의 아이콘(자물쇠 또는 사이트 컨트롤)을 클릭하세요. 카메라와 마이크에서 허용을 선택하세요. 그다음 페이지를 새로고침하세요.",
+            edge: "주소 왼쪽의 자물쇠를 클릭하고 사이트 권한을 여세요. 카메라와 마이크에서 허용을 선택하세요. 그다음 페이지를 새로고침하세요.",
+            firefox:
+                "주소 왼쪽의 카메라 아이콘을 클릭하고 카메라와 마이크의 차단을 해제하세요(각 항목 옆의 X). 그다음 페이지를 새로고침하고 Firefox가 물으면 허용을 선택하세요.",
+            safari: "Safari 메뉴에서 이 웹사이트에 대한 설정을 여세요(iPhone에서는 aA를 누른 다음 웹사이트 설정). 카메라와 마이크에서 허용을 선택하세요. 그다음 페이지를 새로고침하세요.",
+            other: "브라우저의 사이트 설정을 열고(보통 주소 왼쪽의 아이콘) 카메라와 마이크를 허용한 다음 페이지를 새로고침하세요.",
+            system: "컴퓨터의 개인정보 보호 설정을 열고 브라우저가 카메라와 마이크를 사용하도록 허용한 다음 페이지를 새로고침하세요.",
+            https: "https로 시작하는 주소에서 오피스를 여세요.",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/en-US-firefox.png",
@@ -91,6 +109,11 @@ const camera: DeepPartial<Translation["camera"]> = {
             "현재 조용한 구역에 있습니다. 여기서는 아무도 당신과 대화할 수 없으며, 마이크와 카메라가 꺼져 있습니다.",
         nameTag: "나",
         loading: "카메라를 불러오는 중입니다...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable",
     },
     disable: "카메라 끄기",
     menu: {
@@ -117,6 +140,33 @@ const camera: DeepPartial<Translation["camera"]> = {
         camera: "카메라가 시작되지 않았습니다. 다른 사람이 나를 볼 수 없습니다. 카메라를 사용 중인 다른 앱을 닫고 다시 시도하세요.",
         microphone:
             "마이크가 시작되지 않았습니다. 다른 사람이 내 목소리를 들을 수 없습니다. 마이크를 사용 중인 다른 앱을 닫고 다시 시도하세요.",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 

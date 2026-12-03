@@ -555,6 +555,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Không thể tải danh sách phòng",
         fetchFailedDetail: "Bạn vẫn ở phòng hiện tại. Kiểm tra kết nối, sau đó thử lại.",
         retryFetch: "Tải lại danh sách phòng",
+        active: "Active",
     },
 };
 

@@ -2,17 +2,17 @@ import type { Translation } from "../i18n-types";
 
 export default {
     welcome: {
-        title: "Bem-vindo ao {worldName}! 🚀",
+        title: "Bem-vindo ao {worldName}",
         description:
-            "Prepare-se para explorar um mundo virtual onde você pode se mover, conversar com outros e colaborar em tempo real. Vamos fazer um tour rápido para ajudá-lo a começar!",
-        start: "Vamos lá!",
-        skip: "Pular tutorial",
+            "Um tour de um minuto: onde estão as pessoas, como falar com elas, seu status, sua mesa e os avisos. Você pode pular quando quiser.",
+        start: "Começar o tour",
+        skip: "Agora não",
     },
     movement: {
-        title: "Mover-se",
+        title: "Ande pelo escritório",
         descriptionDesktop:
-            "Use as setas do teclado ou WASD para mover seu personagem. Você também pode clicar com o botão direito para se mover. Tente se mover agora!",
-        descriptionTouch: "Toque no mapa para ir até lá e arraste para olhar ao redor. Tente se mover agora!",
+            "Use as setas ou as teclas W, A, S e D para andar. Você também pode clicar com o botão direito no mapa. Tente agora.",
+        descriptionTouch: "Toque no mapa para andar até lá. Tente agora.",
         next: "Próximo",
     },
     communication: {
@@ -47,9 +47,42 @@ export default {
         next: "Próximo",
     },
     complete: {
-        title: "Você está pronto! 🎉",
+        title: "Pronto",
         description:
-            "Você aprendeu o básico de {worldName}! Sinta-se à vontade para explorar, conhecer novas pessoas e se divertir. Você sempre pode acessar a ajuda no menu se precisar.",
-        finish: "Começar a explorar!",
+            "Você já conhece o {worldName}. Para ver as dicas de novo, abra Configurações e escolha Rever as dicas.",
+        finish: "Terminar o tour",
+    },
+    skipTour: "Pular o tour",
+    position: "Dica {current} de {total}",
+    or: "ou",
+    officeName: "escritório",
+    people: {
+        title: "Veja quem está aqui",
+        description: "Abra Pessoas para ver quem está no escritório e onde. Pesquise pelo nome para achar alguém.",
+        next: "Próximo",
+    },
+    talk: {
+        title: "Chegue perto para falar",
+        description:
+            "Ande até alguém e a conversa começa quando vocês ficam perto. Na lista de Pessoas, use Ir até para chegar mais rápido.",
+        next: "Próximo",
+    },
+    status: {
+        title: "Diga como você está",
+        description:
+            "No menu do escritório, escolha Disponível, Ocupado, Ausente ou Não perturbe. Seus colegas veem seu status ao lado do seu nome.",
+        next: "Próximo",
+    },
+    desk: {
+        title: "Escolha sua mesa",
+        description:
+            "Vá até uma cadeira livre e aperte Espaço para reivindicar a mesa. Depois, use Ir para minha mesa para voltar a ela.",
+        next: "Próximo",
+    },
+    notifications: {
+        title: "Receba avisos",
+        description:
+            "Em Configurações, abra Notificações e ligue as notificações do navegador. Assim você sabe quando falam com você, mesmo com o escritório fora da tela.",
+        next: "Próximo",
     },
 } satisfies Translation["onboarding"];

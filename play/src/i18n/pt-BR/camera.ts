@@ -14,7 +14,7 @@ const camera: BaseTranslation = {
     enable: {
         title: "Ligue sua câmera e microfone",
         join: "Entrar no escritório",
-        start: "Bem-vindo à nossa página de configuração de dispositivos de áudio e vídeo! Encontre aqui as ferramentas para melhorar sua experiência online. Ajuste as configurações às suas preferências para resolver possíveis problemas. Certifique-se de que seu hardware esteja conectado corretamente e atualizado. Explore e teste diferentes configurações para encontrar o que funciona melhor para você.",
+        start: "Confira sua câmera e seu microfone antes de entrar.",
     },
     help: {
         title: "Necessário acesso à câmera/microfone",
@@ -34,6 +34,25 @@ const camera: BaseTranslation = {
         continue: "Continuar sem câmera",
         continueWithoutMicrophone: "Continuar sem microfone",
         continueCameraMicrophone: "Continuar sem câmera e microfone",
+        blockedCamera: "O navegador bloqueou a câmera neste site. Os outros não conseguem ver você.",
+        blockedMicrophone: "O navegador bloqueou o microfone neste site. Os outros não conseguem ouvir você.",
+        systemBlockedCamera: "O computador não deixa o navegador usar a câmera. Os outros não conseguem ver você.",
+        systemBlockedMicrophone:
+            "O computador não deixa o navegador usar o microfone. Os outros não conseguem ouvir você.",
+        insecureContext:
+            "Esta página abriu sem conexão segura (sem HTTPS), e o navegador não libera câmera nem microfone nela.",
+        wontAskAgain:
+            "O navegador não pergunta de novo depois de um bloqueio. Libere o acesso nas configurações do site.",
+        steps: {
+            chrome: "Clique no ícone à esquerda do endereço (cadeado ou controles do site). Em Câmera e Microfone, escolha Permitir. Depois, recarregue a página.",
+            edge: "Clique no cadeado à esquerda do endereço e abra as permissões do site. Em Câmera e Microfone, escolha Permitir. Depois, recarregue a página.",
+            firefox:
+                "Clique no ícone de câmera à esquerda do endereço e remova o bloqueio de Câmera e Microfone (o X ao lado de cada um). Depois, recarregue a página e escolha Permitir quando o Firefox perguntar.",
+            safari: "No menu Safari, abra Configurações para Este Site (no iPhone, toque em aA e depois em Configurações do Site). Em Câmera e Microfone, escolha Permitir. Depois, recarregue a página.",
+            other: "Abra as configurações do site no navegador (em geral, o ícone à esquerda do endereço), permita a câmera e o microfone e recarregue a página.",
+            system: "Abra as configurações de privacidade do computador, permita que o navegador use a câmera e o microfone e recarregue a página.",
+            https: "Abra o escritório pelo endereço que começa com https.",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/en-US-firefox.png",
@@ -95,6 +114,11 @@ const camera: BaseTranslation = {
             "Você está em uma zona silenciosa. Ninguém pode falar com você aqui, e seu microfone e sua câmera estão desativados.",
         nameTag: "Você",
         loading: "Carregando sua câmera...",
+        cameraOff: "Câmera desligada",
+        cameraWaiting: "Aguardando permissão da câmera…",
+        cameraBlocked: "Acesso à câmera bloqueado",
+        cameraMissing: "Nenhuma câmera disponível",
+        cameraFailed: "Câmera indisponível",
     },
     disable: "Desligue sua câmera",
     menu: {
@@ -116,6 +140,33 @@ const camera: BaseTranslation = {
         alreadyMuted: "Já está sem áudio",
         videoAlreadyOff: "Vídeo já desligado",
         blockOrReportUser: "Moderação",
+    },
+    state: {
+        retry: "Tentar de novo",
+        camera: {
+            chosenOff: "Você desligou a câmera. Escolha uma câmera para ligar.",
+            waiting: "O navegador pede permissão para usar a câmera. Escolha Permitir na janela dele.",
+            blockedByBrowser:
+                "O navegador bloqueou a câmera neste site. Libere nas configurações do site e tente de novo.",
+            blockedBySystem:
+                "O sistema bloqueou a câmera para o navegador. Libere nas configurações de privacidade do sistema e tente de novo.",
+            missing: "Nenhuma câmera encontrada. Conecte uma e tente de novo.",
+            busy: "Outro aplicativo está usando a câmera. Feche o aplicativo e tente de novo.",
+            insecure: "O navegador só libera a câmera em páginas seguras. Abra o endereço com https.",
+            failed: "A câmera não ligou. Os outros não veem você. Tente de novo.",
+        },
+        microphone: {
+            chosenOff: "Você desligou o microfone. Escolha um microfone para ligar.",
+            waiting: "O navegador pede permissão para usar o microfone. Escolha Permitir na janela dele.",
+            blockedByBrowser:
+                "O navegador bloqueou o microfone neste site. Libere nas configurações do site e tente de novo.",
+            blockedBySystem:
+                "O sistema bloqueou o microfone para o navegador. Libere nas configurações de privacidade do sistema e tente de novo.",
+            missing: "Nenhum microfone encontrado. Conecte um e tente de novo.",
+            busy: "Outro aplicativo está usando o microfone. Feche o aplicativo e tente de novo.",
+            insecure: "O navegador só libera o microfone em páginas seguras. Abra o endereço com https.",
+            failed: "O microfone não ligou. Os outros não ouvem você. Tente de novo.",
+        },
     },
 };
 

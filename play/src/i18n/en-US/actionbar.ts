@@ -194,6 +194,7 @@ const actionbar: BaseTranslation = {
         help: "See who raised their hand, in order, and give them the floor.",
         lowerHand: "Lower hand",
         lowerAllHands: "Lower all",
+        actionError: "Could not update the raised hand or speaker state. Try again.",
     },
     listStatusTitle: {
         enable: "Change your status",

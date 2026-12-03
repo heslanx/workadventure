@@ -70,6 +70,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "ภาษา",
+            changeFailed: "เปลี่ยนภาษาไม่ได้ ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต แล้วลองอีกครั้ง",
         },
         privacySettings: {
             title: "โหมดไม่อยู่",
@@ -82,6 +83,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "การตั้งค่าอื่นๆ",
         fullscreen: "เต็มหน้าจอ",
         notifications: "การแจ้งเตือน",
+        notificationsUnavailable: "เบราว์เซอร์นี้แสดงการแจ้งเตือนไม่ได้",
         enablePictureInPicture: "เปิดใช้ภาพซ้อนภาพ",
         chatSounds: "เสียงแชท",
         cowebsiteTrigger: "ถามทุกครั้งก่อนเปิดเว็บไซต์และห้อง Jitsi Meet",
@@ -150,6 +152,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "รีเซ็ตการเข้ารหัส",
         },
     },
+    help: {
+        restartTutorial: "เริ่มบทแนะนำใหม่",
+    },
     sub: {
         profile: "โปรไฟล์",
         settings: "การตั้งค่า",
@@ -193,6 +198,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "จะถูกปิดใช้งานขณะที่คุณพิมพ์ในช่องข้อความ",
         searchLabel: "ค้นหาทางลัด",
         searchPlaceholder: "ค้นหาการกระทำหรือปุ่ม…",
+        searchClear: "Clear search",
         noResult: "ไม่มีทางลัดที่ตรงกับ “{query}”",
         or: "หรือ",
         layout: "รูปแบบแป้นพิมพ์",

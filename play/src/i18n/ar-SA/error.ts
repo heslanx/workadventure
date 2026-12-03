@@ -5,12 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "رابط الوصول غير صالح", // Invalid access link
         subTitle: "لم يتم العثور على الخريطة. يرجى التحقق من رابط الوصول الخاص بك.", // Map could not be found. Please check your access link.
-        details: "لمزيد من المعلومات، يرجى الاتصال بالمسؤولين أو الاتصال بنا على: hello@workadventu.re", // For more information, please contact the administrators or reach out to us at: hello@workadventu.re
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "تم رفض الاتصال", // Connection rejected
         subTitle: "لا يمكنك دخول هذا العالم. حاول مرة أخرى لاحقًا {error}.", // You cannot enter this world. Please try again later {error}.
-        details: "لمزيد من المعلومات، يرجى الاتصال بالمسؤولين أو الاتصال بنا على: hello@workadventu.re", // For more information, please contact the administrators or reach out to us at: hello@workadventu.re
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "فُقد الاتصال بالخادم. لن تتمكن من التحدث مع الآخرين.", // Connection to server lost. You won't be able to speak to others.
@@ -23,6 +23,9 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "يمكنك أيضًا قراءة الأسئلة الشائعة لدينا:", // You can also read our FAQ:
         reload: "إعادة تحميل", // Reload
         close: "إغلاق", // Close
+        summaryClosable:
+            "حدث خطأ ولم يكتمل ما طلبته. أغلق هذا الإشعار وحاول مرة أخرى. إذا تكرر ذلك، فأعد تحميل الصفحة.", // Something went wrong and what you asked did not finish. Close this notice and try again. If it keeps happening, reload the page.
+        summaryBlocking: "حدث خطأ ولا يمكن لهذه الصفحة المتابعة. أعد تحميل الصفحة للمتابعة.", // Something went wrong and this page cannot go on. Reload the page to continue.
     },
     errorScreen: {
         genericTitle: "تعذر علينا فتح هذا العالم.",
@@ -32,6 +35,11 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "إعادة تحميل الصفحة",
         showDetails: "عرض التفاصيل",
         code: "رمز الخطأ {code}",
+        updateTitle: "يتوفر إصدار جديد.",
+        updateNextStep: "تعذر تحميل جزء من هذه الصفحة لأنها حُدّثت. أعد تحميل الصفحة للمتابعة.",
+        copyDetails: "نسخ التفاصيل",
+        detailsCopied: "تم نسخ التفاصيل",
+        copyFailed: "تعذر النسخ. حدّد النص وانسخه بنفسك.",
     },
 };
 

@@ -12,6 +12,11 @@ const statusModal: DeepPartial<Translation["statusModal"]> = {
     audioPlaybackInterrupted: "La reproducción de audio fue interrumpida por tu navegador o sistema operativo.",
     turnSoundOn: "Activar sonido",
     stayInCurrentStatus: "Quedarme como estoy",
+    stillInStatus: "Tu estado es {status} desde hace {hours} h.",
+    askAgainIn: "Si lo mantienes, te volveremos a preguntar en {hours} h.",
+    restoredStatus: "Tu estado sigue siendo {status}, como lo dejaste.",
+    restoredMediaOff: "Tu cámara y tu micrófono están apagados.",
+    restoredQuiet: "Las notificaciones y los sonidos están en pausa.",
 };
 
 export default statusModal;

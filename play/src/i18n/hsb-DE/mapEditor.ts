@@ -556,6 +556,7 @@ const mapEditor: DeepPartial<Translation["mapEditor"]> = {
         fetchFailedTitle: "Lisćina rumow njeda so začitać",
         fetchFailedDetail: "Wostanješ w swojim aktualnym rumje. Přepruwuj swój zwisk a spytaj potom hišće raz.",
         retryFetch: "Rumy znowa začitać",
+        active: "Active",
     },
 };
 

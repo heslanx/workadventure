@@ -1,7 +1,7 @@
 import type { BaseTranslation } from "../i18n-types";
 
 const a11y: BaseTranslation = {
-    chatApplications: "Applications and attachments",
+    chatApplications: "Add to conversation",
     chatCancelReply: "Cancel reply",
     chatEmojiPicker: "Emoji",
     chatNotificationsMuted: "Notifications muted",
@@ -13,7 +13,7 @@ const a11y: BaseTranslation = {
     compHelpCameraPermission: "How to allow the camera and microphone from the browser settings",
     compLoading: "Loading",
     compNextCollection: "Next collection",
-    compPoweredByWorkAdventure: "Powered by WorkAdventure",
+    compPoweredByWorkAdventure: "Powered by Koncluí",
     compPreviousCollection: "Previous collection",
     compResizeCameras: "Resize the camera area (up and down arrow keys to resize)",
     compRoomLogo: "Logo of this world",

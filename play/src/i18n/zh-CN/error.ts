@@ -5,12 +5,12 @@ const error: DeepPartial<Translation["error"]> = {
     accessLink: {
         title: "访问链接错误",
         subTitle: "找不到地图。请检查你的访问链接。",
-        details: "如果你想了解更多信息，你可以联系管理员或联系我们: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRejected: {
         title: "连接被拒绝",
         subTitle: "你无法加入该世界。请稍后重试 {error}.",
-        details: "如果你想了解更多信息，你可以联系管理员或联系我们: hello@workadventu.re",
+        details: "If you need more information, please contact your workspace administrator.",
     },
     connectionRetry: {
         unableConnect: "与服务器的连接已中断。你将无法与其他人交谈。",
@@ -23,6 +23,8 @@ const error: DeepPartial<Translation["error"]> = {
         messageFAQ: "你也可以查看我们的:",
         reload: "重新加载",
         close: "关闭",
+        summaryClosable: "出了点问题，你的操作没有完成。请关闭此提示后重试。如果问题持续，请重新加载页面。",
+        summaryBlocking: "出了点问题，此页面无法继续。请重新加载页面后继续。",
     },
     errorScreen: {
         genericTitle: "我们无法打开此世界。",
@@ -32,6 +34,11 @@ const error: DeepPartial<Translation["error"]> = {
         reload: "重新加载页面",
         showDetails: "显示详情",
         code: "错误代码 {code}",
+        updateTitle: "有新版本可用。",
+        updateNextStep: "页面已更新，其中一部分无法加载。请重新加载页面后继续。",
+        copyDetails: "复制详情",
+        detailsCopied: "详情已复制",
+        copyFailed: "无法复制。请选中文本后自行复制。",
     },
 };
 

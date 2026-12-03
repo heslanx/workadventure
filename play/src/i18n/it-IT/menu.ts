@@ -72,6 +72,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         },
         language: {
             title: "Lingua",
+            changeFailed: "Non siamo riusciti a cambiare la lingua. Controlla la connessione a internet e riprova.",
         },
         privacySettings: {
             title: "Modalità assente",
@@ -84,6 +85,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         otherSettings: "Altre impostazioni",
         fullscreen: "Schermo intero",
         notifications: "Notifiche",
+        notificationsUnavailable: "Questo browser non può mostrare notifiche.",
         enablePictureInPicture: "Abilita picture-in-picture",
         chatSounds: "Suoni chat",
         cowebsiteTrigger: "Chiedi sempre prima di aprire siti web e stanze Jitsi Meet",
@@ -152,6 +154,9 @@ const menu: DeepPartial<Translation["menu"]> = {
             continue: "Reimposta la crittografia",
         },
     },
+    help: {
+        restartTutorial: "Riavvia il tutorial",
+    },
     sub: {
         profile: "Profilo",
         settings: "Impostazioni",
@@ -195,6 +200,7 @@ const menu: DeepPartial<Translation["menu"]> = {
         subtitle: "Sono disattivate mentre scrivi in un campo di testo.",
         searchLabel: "Cerca una scorciatoia",
         searchPlaceholder: "Cerca un'azione o un tasto…",
+        searchClear: "Clear search",
         noResult: "Nessuna scorciatoia corrisponde a «{query}».",
         or: "o",
         layout: "Layout della tastiera",

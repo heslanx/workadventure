@@ -30,6 +30,26 @@ const camera: DeepPartial<Translation["camera"]> = {
         continue: "Continuar sense càmera",
         continueWithoutMicrophone: "Continuar sense micròfon",
         continueCameraMicrophone: "Continuar sense webcam ni micròfon",
+        blockedCamera: "El navegador ha bloquejat la càmera en aquest lloc. Els altres no et poden veure.",
+        blockedMicrophone: "El navegador ha bloquejat el micròfon en aquest lloc. Els altres no et poden sentir.",
+        systemBlockedCamera:
+            "El teu ordinador no deixa que el navegador faci servir la càmera. Els altres no et poden veure.",
+        systemBlockedMicrophone:
+            "El teu ordinador no deixa que el navegador faci servir el micròfon. Els altres no et poden sentir.",
+        insecureContext:
+            "Aquesta pàgina s'ha obert sense connexió segura (sense HTTPS), i el navegador no permet la càmera ni el micròfon.",
+        wontAskAgain:
+            "El navegador no torna a preguntar després d'un bloqueig. Permet l'accés a la configuració del lloc.",
+        steps: {
+            chrome: "Fes clic a la icona de l'esquerra de l'adreça (cadenat o controls del lloc). A Càmera i Micròfon, tria Permet. Després, torna a carregar la pàgina.",
+            edge: "Fes clic al cadenat de l'esquerra de l'adreça i obre els permisos del lloc. A Càmera i Micròfon, tria Permet. Després, torna a carregar la pàgina.",
+            firefox:
+                "Fes clic a la icona de càmera de l'esquerra de l'adreça i treu el bloqueig de Càmera i Micròfon (la X al costat de cadascun). Després, torna a carregar la pàgina i tria Permet quan Firefox ho pregunti.",
+            safari: "Al menú Safari, obre Configuració d'aquest lloc web (a l'iPhone, toca aA i després Configuració del lloc web). A Càmera i Micròfon, tria Permet. Després, torna a carregar la pàgina.",
+            other: "Obre la configuració del lloc al navegador (normalment la icona de l'esquerra de l'adreça), permet la càmera i el micròfon i torna a carregar la pàgina.",
+            system: "Obre la configuració de privadesa de l'ordinador, permet que el navegador faci servir la càmera i el micròfon i torna a carregar la pàgina.",
+            https: "Obre l'oficina des de l'adreça que comença per https.",
+        },
         screen: {
             firefox: "/resources/help-setting-camera-permission/en-US-firefox.png",
             chrome: "/resources/help-setting-camera-permission/en-US-firefox.png",
@@ -94,6 +114,11 @@ const camera: DeepPartial<Translation["camera"]> = {
             "Esteu en una zona silenciosa. Ningú no us pot parlar aquí, i el vostre micròfon i la vostra càmera estan desactivats.",
         nameTag: "Vós",
         loading: "Carregant la vostra càmera...",
+        cameraOff: "Camera is off",
+        cameraWaiting: "Waiting for camera permission…",
+        cameraBlocked: "Camera access blocked",
+        cameraMissing: "No camera available",
+        cameraFailed: "Camera unavailable",
     },
     disable: "Apagueu la càmera",
     menu: {
@@ -120,6 +145,33 @@ const camera: DeepPartial<Translation["camera"]> = {
         camera: "La teva càmera no s'ha iniciat. Els altres no et poden veure. Tanca altres aplicacions que la facin servir i torna-ho a provar.",
         microphone:
             "El teu micròfon no s'ha iniciat. Els altres no et poden sentir. Tanca altres aplicacions que el facin servir i torna-ho a provar.",
+    },
+    state: {
+        retry: "Try again",
+        camera: {
+            chosenOff: "You turned your camera off. Pick a camera to turn it on.",
+            waiting: "Your browser is asking to use the camera. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the camera for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the camera for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No camera found. Connect one and try again.",
+            busy: "Another app is using the camera. Close that app and try again.",
+            insecure: "Your browser only allows the camera on secure pages. Open the address with https.",
+            failed: "The camera did not start. Others cannot see you. Try again.",
+        },
+        microphone: {
+            chosenOff: "You turned your microphone off. Pick a microphone to turn it on.",
+            waiting: "Your browser is asking to use the microphone. Choose Allow in its window.",
+            blockedByBrowser:
+                "Your browser blocked the microphone for this site. Allow it in the site settings and try again.",
+            blockedBySystem:
+                "Your system blocked the microphone for the browser. Allow it in the system privacy settings and try again.",
+            missing: "No microphone found. Connect one and try again.",
+            busy: "Another app is using the microphone. Close that app and try again.",
+            insecure: "Your browser only allows the microphone on secure pages. Open the address with https.",
+            failed: "The microphone did not start. Others cannot hear you. Try again.",
+        },
     },
 };
 
