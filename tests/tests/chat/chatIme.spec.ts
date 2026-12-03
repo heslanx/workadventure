@@ -30,12 +30,48 @@ test.describe("Chat IME (Japanese) @nomobile @nowebkit", () => {
 
         await page.getByTestId("chat-btn").click();
         const messageInput = page.getByTestId("messageInput");
+        // Exercise the narrow office panel even when this test runs with a standalone chat sidebar.
+        await page.getByTestId("chat").evaluate((chat) => {
+            chat.style.setProperty("width", "290px", "important");
+            chat.style.setProperty("max-width", "290px", "important");
+            chat.style.setProperty("min-width", "0", "important");
+        });
         await messageInput.click();
+        const inputSurface = await messageInput.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return {
+                background: style.backgroundColor,
+                border: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+                shadow: style.boxShadow,
+            };
+        });
+        expect(inputSurface).toEqual({
+            background: "rgba(0, 0, 0, 0)",
+            border: ["0px", "0px", "0px", "0px"],
+            shadow: "none",
+        });
 
         // During composition: user has typed むずかしい (pre-conversion).
         const duringComposition = "むずかしい";
         const afterComposition = "難しい";
         await messageInput.fill(duringComposition);
+        await expect(page.getByTestId("sendMessageButton")).toBeVisible();
+        const composerFits = await messageInput.evaluate((input) => {
+            const composer = input.parentElement;
+            if (!composer) return false;
+            const bounds = composer.getBoundingClientRect();
+            const controls = [input, ...composer.querySelectorAll(":scope > button")].map((element) =>
+                element.getBoundingClientRect(),
+            );
+            return controls.every(
+                (control, index) =>
+                    control.width > 0 &&
+                    control.left >= bounds.left &&
+                    control.right <= bounds.right &&
+                    (index === 0 || controls[index - 1].right <= control.left),
+            );
+        });
+        expect(composerFits).toBe(true);
 
         // Simulate IME: compositionstart then Enter with isComposing true (confirm conversion).
         // Our fix must not send; input must still contain the composing text.

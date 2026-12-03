@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import Map from "./utils/map";
+import Menu from "./utils/menu";
+import { expectInboundMediaToFlow, observePeerConnections } from "./utils/peerMedia";
 import { publicTestMapUrl } from "./utils/urls";
 import { getPage } from "./utils/auth";
 import { isMobile } from "./utils/isMobile";
@@ -70,11 +72,13 @@ test.describe("WebRTC/LiveKit Reconnection @nomobile @nowebkit", () => {
             browser,
             "Alice",
             publicTestMapUrl("tests/E2E/empty.json", "webrtc-unilateral-destroy-retry"),
+            { pageCreatedHook: observePeerConnections },
         );
         await using userBob = await getPage(
             browser,
             "Bob",
             publicTestMapUrl("tests/E2E/empty.json", "webrtc-unilateral-destroy-retry"),
+            { pageCreatedHook: observePeerConnections },
         );
 
         // Move both users to the same position to trigger WebRTC meeting
@@ -89,6 +93,12 @@ test.describe("WebRTC/LiveKit Reconnection @nomobile @nowebkit", () => {
         await expectWebRtcConnectionsCountToBe(page, 1);
         await expectWebRtcConnectionsCountToBe(userBob, 1);
 
+        for (const participant of [page, userBob]) {
+            await Menu.turnOnMicrophone(participant);
+            await Menu.turnOnCamera(participant);
+        }
+        await Promise.all([expectInboundMediaToFlow(page), expectInboundMediaToFlow(userBob)]);
+
         // When: Destroy Alice's local peer without going through an intentional close path
         const { disconnectionObserved, result } = await triggerWebRtcUnilateralDestroyRetryAndVerifyReconnection(page);
 
@@ -102,6 +112,7 @@ test.describe("WebRTC/LiveKit Reconnection @nomobile @nowebkit", () => {
         await expectWebRtcConnectionsCountToBe(userBob, 1, 60_000);
         await expect(page.locator("#cameras-container").getByText("Bob")).toBeVisible({ timeout: 30_000 });
         await expect(userBob.locator("#cameras-container").getByText("Alice")).toBeVisible({ timeout: 30_000 });
+        await Promise.all([expectInboundMediaToFlow(page), expectInboundMediaToFlow(userBob)]);
     });
 
     test("should reconnect LiveKit after WebSocket close", async ({ browser }) => {
