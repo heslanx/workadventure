@@ -81,6 +81,45 @@ describe("chooseFullDetail", () => {
 
         expect(sorted(full)).toEqual([...range(1, AVATAR_DETAIL_BUDGET - 1), 120]);
     });
+
+    it("matches a full stable sort across ties, inView splits, pinned entries, and hysteresis", () => {
+        // Deterministic LCG for reproducible randomized parity check with duplicate distances
+        let seed = 1337;
+        const nextRand = () => {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 0x100000000;
+        };
+        const candidates: DetailCandidate<number>[] = Array.from({ length: 1000 }, (_, i) => ({
+            key: i + 1,
+            // Coarse quantization forces many exact rank ties
+            distanceSq: Math.floor(nextRand() * 25) * 100,
+            inView: nextRand() < 0.4,
+            pinned: i % 97 === 0,
+        }));
+        const prev = new Set<number>(candidates.filter((_, i) => i % 11 === 0).map((c) => c.key));
+
+        const referenceFull = new Set<number>();
+        const nonPinned = candidates
+            .filter((c) => {
+                if (c.pinned) {
+                    referenceFull.add(c.key);
+                    return false;
+                }
+                return true;
+            })
+            .map((c) => ({
+                key: c.key,
+                inView: c.inView,
+                rank: prev.has(c.key) ? c.distanceSq / (1.25 * 1.25) : c.distanceSq,
+            }))
+            .sort((a, b) => (a.inView === b.inView ? a.rank - b.rank : a.inView ? -1 : 1));
+        for (let i = 0; i < nonPinned.length && referenceFull.size < AVATAR_DETAIL_BUDGET; i++) {
+            referenceFull.add(nonPinned[i].key);
+        }
+
+        const actual = chooseFullDetail(candidates, prev, AVATAR_DETAIL_BUDGET);
+        expect(sorted(actual)).toEqual(sorted(referenceFull));
+    });
 });
 
 describe("isAvatarDetailBudgetEnabled", () => {

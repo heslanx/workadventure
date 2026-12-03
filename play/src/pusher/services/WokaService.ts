@@ -5,6 +5,10 @@ import type { WokaServiceInterface } from "./WokaServiceInterface";
 
 export class WokaService {
     private static instance: WokaServiceInterface | undefined;
+    static current(): WokaServiceInterface | undefined {
+        return WokaService.instance;
+    }
+
     static get(capabilities: Capabilities): WokaServiceInterface {
         if (!WokaService.instance)
             WokaService.instance = capabilities["api/woka/list"] === "v1" ? adminWokaService : localWokaService;

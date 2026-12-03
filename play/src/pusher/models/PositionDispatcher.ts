@@ -172,30 +172,71 @@ export class PositionDispatcher {
         // be compared to a rectangle the socket is only partly listening to.
         this.lastZoneRectangles.delete(socket);
 
-        this.reconcileZones(socket, topLeft, bottomRight);
+        this.reconcileZones(socket, topLeft, bottomRight, reconciled);
         this.lastZoneRectangles.set(socket, { topLeft, bottomRight });
     }
 
-    private reconcileZones(socket: PusherWebSocket, topLeft: ZoneDescriptor, bottomRight: ZoneDescriptor): void {
-        const oldZones = socket.getUserData().listenedZones;
-        const newZones = new Set<string>();
+    private reconcileZones(
+        socket: PusherWebSocket,
+        topLeft: ZoneDescriptor,
+        bottomRight: ZoneDescriptor,
+        prev: ZoneRectangle | undefined,
+    ): void {
+        const minI = topLeft.i;
+        const maxI = bottomRight.i;
+        const minJ = topLeft.j;
+        const maxJ = bottomRight.j;
 
-        for (let j = topLeft.j; j <= bottomRight.j; j++) {
-            for (let i = topLeft.i; i <= bottomRight.i; i++) {
-                newZones.add(this.getZoneKey(i, j));
+        if (prev !== undefined) {
+            const pMinI = prev.topLeft.i;
+            const pMaxI = prev.bottomRight.i;
+            const pMinJ = prev.topLeft.j;
+            const pMaxJ = prev.bottomRight.j;
+
+            for (let j = minJ; j <= maxJ; j++) {
+                for (let i = minI; i <= maxI; i++) {
+                    if (i < pMinI || i > pMaxI || j < pMinJ || j > pMaxJ) {
+                        this.subscribeZone(socket, i, j);
+                    }
+                }
+            }
+            for (let j = pMinJ; j <= pMaxJ; j++) {
+                for (let i = pMinI; i <= pMaxI; i++) {
+                    if (i < minI || i > maxI || j < minJ || j > maxJ) {
+                        this.unsubscribeZone(socket, i, j);
+                    }
+                }
+            }
+            return;
+        }
+
+        const oldZones = socket.getUserData().listenedZones;
+        let removedI: number[] | undefined;
+        let removedJ: number[] | undefined;
+        if (oldZones.size > 0) {
+            for (const zoneKey of oldZones) {
+                const comma = zoneKey.indexOf(",");
+                const i = Number(zoneKey.slice(0, comma));
+                const j = Number(zoneKey.slice(comma + 1));
+                if (i < minI || i > maxI || j < minJ || j > maxJ) {
+                    (removedI ??= []).push(i);
+                    (removedJ ??= []).push(j);
+                }
             }
         }
 
-        const addedZones = [...newZones].filter((zoneKey) => !oldZones.has(zoneKey));
-        const removedZones = [...oldZones].filter((zoneKey) => !newZones.has(zoneKey));
-
-        for (const zoneKey of addedZones) {
-            const [i, j] = zoneKey.split(",").map(Number);
-            this.subscribeZone(socket, i, j);
+        for (let j = minJ; j <= maxJ; j++) {
+            for (let i = minI; i <= maxI; i++) {
+                if (oldZones.size === 0 || !oldZones.has(this.getZoneKey(i, j))) {
+                    this.subscribeZone(socket, i, j);
+                }
+            }
         }
-        for (const zoneKey of removedZones) {
-            const [i, j] = zoneKey.split(",").map(Number);
-            this.unsubscribeZone(socket, i, j);
+
+        if (removedI !== undefined && removedJ !== undefined) {
+            for (let k = 0; k < removedI.length; k++) {
+                this.unsubscribeZone(socket, removedI[k], removedJ[k]);
+            }
         }
     }
 

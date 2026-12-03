@@ -17,6 +17,7 @@ import type { Operation } from "fast-json-patch";
 // Default import: under Node ESM this CommonJS package exposes no named exports.
 import jsonpatch from "fast-json-patch";
 import { asError } from "catch-unknown";
+import { encodeOnce } from "../services/BatchFrame";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 import type { EventProcessor } from "./EventProcessor";
 import type { SpaceUserExtended, Space, PartialSpaceUser } from "./Space";
@@ -293,6 +294,10 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
 
         const updateValues = applyFieldMask(spaceUser, updateMask);
         deepmergeInto(user, updateValues);
+        // Texture layers are a complete ordered snapshot, not an array to concatenate.
+        if (updateMask.includes("characterTextures") && spaceUser.characterTextures !== undefined) {
+            user.characterTextures = [...spaceUser.characterTextures];
+        }
 
         if (spaceUser.name) user.lowercaseName = spaceUser.name.toLowerCase();
         debug(`${this._space.name} : user updated ${spaceUser.spaceUserId}`);
@@ -387,29 +392,34 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
         const patch = JSON.parse(patchJson) as Operation[];
         this._space.state = jsonpatch.applyPatch(this._space.state, patch).newDocument;
 
+        if (this._space._localConnectedUser.size === 0) {
+            return;
+        }
+        const subMessage = encodeOnce({
+            message: {
+                $case: "spaceStatePatchMessage",
+                spaceStatePatchMessage: {
+                    spaceName: this._space.localName,
+                    patch: patchJson,
+                },
+            },
+        });
         // Like metadata, the state goes to every user connected to the space, watching or not.
         this._space._localConnectedUser.forEach((socket) => {
-            socket.emitInBatch({
-                message: {
-                    $case: "spaceStatePatchMessage",
-                    spaceStatePatchMessage: {
-                        spaceName: this._space.localName,
-                        patch: patchJson,
-                    },
-                },
-            });
+            socket.emitInBatch(subMessage);
         });
     }
 
     private notifyAllMetadata(subMessage: SubMessage) {
+        if (subMessage.message?.$case !== "updateSpaceMetadataMessage" || this._space._localConnectedUser.size === 0) {
+            return;
+        }
+        subMessage.message.updateSpaceMetadataMessage.spaceName = this._space.localName;
+        const encodedSubMessage = encodeOnce(subMessage);
         this._space._localConnectedUser.forEach((watcher) => {
             const socketData = watcher.getUserData();
-            if (subMessage.message?.$case === "updateSpaceMetadataMessage") {
-                debug(`${this._space.name} : metadata update sent to ${socketData.name}`);
-                subMessage.message.updateSpaceMetadataMessage.spaceName = this._space.localName;
-
-                watcher.emitInBatch(subMessage);
-            }
+            debug(`${this._space.name} : metadata update sent to ${socketData.name}`);
+            watcher.emitInBatch(encodedSubMessage);
         });
     }
 
@@ -587,9 +597,11 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
      * It is used solely for public events.
      */
     private notifyAllUsers(subMessage: SubMessage, senderId: string) {
+        let encodedSubMessage: SubMessage | undefined;
         for (const [socket, spaceUser] of this._space._localConnectedUserWithSpaceUser.entries()) {
             if (spaceUser.spaceUserId !== senderId) {
-                socket.emitInBatch(subMessage);
+                encodedSubMessage ??= encodeOnce(subMessage);
+                socket.emitInBatch(encodedSubMessage);
             }
         }
     }

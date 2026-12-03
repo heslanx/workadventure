@@ -1075,7 +1075,7 @@ class LocalUserStore {
     getCameraContainerHeight(): number {
         const value = localStorage.getItem(cameraContainerHeightKey);
         if (!value) {
-            return 0.2; // Default value of 20%
+            return 0.15; // Default value of 15%
         }
         return parseFloat(value);
     }

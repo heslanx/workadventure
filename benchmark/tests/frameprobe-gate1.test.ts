@@ -29,6 +29,7 @@ import {
 } from "../frame-probe/gate1";
 import {
     avatarFlagProblems,
+    requireEntryHash,
     GATE1_STORAGE,
     gate1Storage,
     gate1Url,
@@ -75,6 +76,17 @@ function measurement(
     return measurementOf({ day, night }, extra);
 }
 
+describe("Gate 1 production entry identity", () => {
+    it("accepts the expected entry and refuses a different or missing production build", () => {
+        const digest = "ab".repeat(32);
+        expect(() => requireEntryHash(digest, digest.toUpperCase())).not.toThrow();
+        expect(() => requireEntryHash(null, undefined)).not.toThrow();
+        expect(() => requireEntryHash(null, digest)).toThrow("no production entry");
+        expect(() => requireEntryHash("11".repeat(32), digest)).toThrow("expected entry SHA-256");
+        expect(() => requireEntryHash(digest, "invalid")).toThrow("must be a SHA-256");
+    });
+});
+
 describe("parsing what the page returns", () => {
     it("reads a window of the real shape, ignoring the nested statistics it does not need", () => {
         const bench = parseFrameBench(JSON.parse(JSON.stringify(pageBench())));
@@ -84,9 +96,19 @@ describe("parsing what the page returns", () => {
             gpuTimer: "webgl2",
             avgGpuMs: 6.2,
             maxGpuMs: 11,
+            p50FrameMs: 16.7,
+            p95FrameMs: 16.8,
             fullMapUploads: 0,
         });
         expect(bench).not.toHaveProperty("frameMs");
+    });
+
+    it("reports unavailable frame percentiles for older clients and empty windows", () => {
+        for (const frameMs of [undefined, null]) {
+            const bench = parseFrameBench(pageBench({ frameMs }));
+            expect([bench.p50FrameMs, bench.p95FrameMs]).toEqual([null, null]);
+        }
+        expect(() => parseFrameBench(pageBench({ frameMs: { p50: 16 } }))).toThrow("bench.frameMs.p95");
     });
 
     it("keeps null GPU figures null: a window without a timer is not a window of 0 ms", () => {
@@ -912,7 +934,7 @@ describe("draw calls in a window", () => {
 
         expect(markdown).toContain("| Draw calls avg | Draw calls max |");
         expect(markdown).toContain("| 41.3 | 73 |");
-        expect(markdown).toMatch(/\| night \| [^|]+ \| [^|]+ \| [^|]+ \| n\/a \| n\/a \|/);
+        expect(markdown).toContain("| night | 16.70 | 16.70 | 16.80 | 17.00 | 18.00 | n/a | n/a |");
     });
 
     it("does not judge them: a window of 5000 draw calls passes when the GPU limits hold", () => {

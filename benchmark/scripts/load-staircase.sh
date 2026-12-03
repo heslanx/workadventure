@@ -3,7 +3,7 @@
 # Staircase load run: for each level (total number of bots) start P staggered generator processes that share the
 # level between them, wait for all of them, merge their JSON summaries and move on to the next level.
 #
-# It starts nothing but the generator processes (npm start in benchmark/) and the merge (tsx): no server, no docker, no
+# It starts nothing but the generator processes (benchmark/index.ts) and the merge (tsx): no server, no docker, no
 # browser. Start and restart the pusher, back and map-storage yourself, and give every level the same fresh server
 # if you want comparable numbers (the nodejs_eventloop_lag_max gauge only resets on a restart).
 #
@@ -20,6 +20,7 @@
 #   --duration-seconds=240      run time of the first process; process k runs k x stagger less, so all stop together
 #   --steady-window=120         closing seconds that the statistics cover (must fit after the ramp and the stagger)
 #   --repeat=1                  runs of the whole staircase, interleaved: level 1, 2, 3, then 1, 2, 3 again
+#   --retries-on-invalid=N      require a valid level before advancing, with up to N fresh retries (0 stops immediately)
 #   --pause-seconds=20          rest between runs
 #   --metrics-urls=<list>       comma-separated /metrics URLs; only the first process scrapes them
 #   --taskset=<cpus>            Linux only: pin every generator to these CPUs (for example 4-7); ignored elsewhere
@@ -53,6 +54,7 @@ METRICS_URLS=""
 TASKSET_CPUS=""
 OUT_DIR=""
 DRY_RUN=0
+RETRIES_ON_INVALID=""
 
 die() {
   echo "load-staircase: $*" >&2
@@ -77,6 +79,7 @@ while [ $# -gt 0 ]; do
     --ramp-seconds=*) RAMP="${1#*=}" ;;
     --duration-seconds=*) DURATION="${1#*=}" ;;
     --steady-window=*) WINDOW="${1#*=}" ;;
+    --retries-on-invalid=*) RETRIES_ON_INVALID="${1#*=}"; require_whole_number --retries-on-invalid "$RETRIES_ON_INVALID" ;;
     --repeat=*) REPEAT="${1#*=}" ;;
     --pause-seconds=*) PAUSE="${1#*=}" ;;
     --metrics-urls=*) METRICS_URLS="${1#*=}" ;;
@@ -147,10 +150,12 @@ fi
 
 if [ "$DRY_RUN" -eq 0 ]; then
   command -v node >/dev/null 2>&1 || die "node is not on PATH (the benchmark needs Node 24)"
-  command -v npm >/dev/null 2>&1 || die "npm is not on PATH"
   NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
   [ "$NODE_MAJOR" = "24" ] || echo "load-staircase: node $(node -v) found; the benchmark README asks for Node 24" >&2
   mkdir -p "$OUT_DIR"
+  if [ -n "$RETRIES_ON_INVALID" ] && [ -n "$(ls -A "$OUT_DIR")" ]; then
+    die "--retries-on-invalid needs a fresh output directory to preserve every attempt"
+  fi
 fi
 
 PIDS=""
@@ -202,7 +207,7 @@ run_level() {
     count="${share% *}"
     offset="${share#* }"
     duration=$((DURATION - index * STAGGER))
-    local -a command=(npm start --silent --)
+    local -a command=(node --import tsx ./index.ts)
     command+=(${GENERATOR_FLAGS[@]+"${GENERATOR_FLAGS[@]}"})
     command+=("--sessions=$count" "--index-offset=$offset" "--ramp-seconds=$RAMP" "--duration-seconds=$duration")
     command+=("--steady-window=$WINDOW" "--output=$dir/gen-$index.json")
@@ -227,7 +232,7 @@ run_level() {
     index=$((index + 1))
   done
 
-  local -a merge=(npx --no-install tsx scripts/merge-summaries.ts run "$dir" --out="$dir/merged.json" --headline)
+  local -a merge=(node --import tsx scripts/merge-summaries.ts run "$dir" --out="$dir/merged.json" --headline)
   merge+=("--expect-processes=$processes" "--expect-sessions=$level")
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "  merge: (cd $BENCH_DIR && ${merge[*]})"
@@ -262,11 +267,26 @@ while [ "$repeat" -le "$REPEAT" ]; do
   for level in $LEVEL_LIST; do
     run_number=$((run_number + 1))
     echo "== run $run_number of $total_runs: repeat $repeat, $level bots over up to $PROCESSES processes =="
-    code=0
-    run_level "$repeat" "$level" || code=$?
-    if [ "$code" -ne 0 ]; then
-      overall=2
-    fi
+    attempt=0
+    while :; do
+      code=0
+      run_level "$repeat" "$level" || code=$?
+      [ "$code" -ne 0 ] || break
+      if [ -z "$RETRIES_ON_INVALID" ]; then
+        overall=2
+        break
+      fi
+      if [ "$code" -ne 2 ] || [ "$attempt" -ge "$RETRIES_ON_INVALID" ]; then
+        overall=$code
+        echo "stopped at repeat $repeat, level $level after $((attempt + 1)) attempt(s)" >&2
+        break 3
+      fi
+      attempt=$((attempt + 1))
+      level_dir="$OUT_DIR/rep${repeat}-n${level}"
+      mv "$level_dir" "$level_dir.invalid-$attempt"
+      echo "retry $attempt at level $level; previous diagnostics: $level_dir.invalid-$attempt/merged.json" >&2
+      [ "$PAUSE" -eq 0 ] || sleep "$PAUSE"
+    done
     if [ "$DRY_RUN" -eq 0 ] && [ "$run_number" -lt "$total_runs" ] && [ "$PAUSE" -gt 0 ]; then
       sleep "$PAUSE"
     fi
@@ -280,6 +300,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 echo "== staircase =="
-(cd "$BENCH_DIR" && npx --no-install tsx scripts/merge-summaries.ts staircase "$OUT_DIR" --out="$OUT_DIR/staircase.json" --headline) || overall=1
+(cd "$BENCH_DIR" && node --import tsx scripts/merge-summaries.ts staircase "$OUT_DIR" --out="$OUT_DIR/staircase.json" --headline) || overall=1
 echo "output: $OUT_DIR"
 exit "$overall"

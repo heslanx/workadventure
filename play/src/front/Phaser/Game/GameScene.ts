@@ -220,6 +220,9 @@ import { areaPropertyVariablesManagerStore } from "../../Stores/AreaPropertyVari
 import { ApplicationManager } from "../../Chat/Applications/ApplicationManager";
 import { audioPlaybackStore, handleSuspendedAudioContext } from "../../Stores/AudioPlaybackStore";
 import { requestedScreenSharingState } from "../../Stores/ScreenSharingStore";
+import type { MessageUserJoined } from "../../Connection/ConnexionModels";
+import { ABSOLUTE_PUSHER_URL } from "../../Enum/ComputedConst";
+import { resolveAvatarTextures } from "../../Components/Woka/avatarDraft";
 import { EnterLeaveScriptingService } from "../Helpers/EnterLeaveScriptingService";
 import { mapPrefetch } from "./MapPrefetch";
 import { GameMapFrontWrapper } from "./GameMap/GameMapFrontWrapper";
@@ -237,7 +240,7 @@ import { DirtyScene } from "./DirtyScene";
 import { computeStartPosition } from "./StartPositionCalculator";
 import { GameMapPropertiesListener } from "./GameMapPropertiesListener";
 import { ActivatablesManager } from "./ActivatablesManager";
-import type { AddPlayerInterface } from "./AddPlayerInterface";
+import type { ActivatableInterface } from "./ActivatableInterface";
 import type { CameraManagerEventCameraUpdateData } from "./CameraManager";
 import { CameraManager, CameraManagerEvent } from "./CameraManager";
 import { EditorToolName, MapEditorModeManager } from "./MapEditor/MapEditorModeManager";
@@ -278,6 +281,7 @@ import Clamp = Phaser.Math.Clamp;
 
 const MOUSE_WHEEL_ZOOM_RATE = 0.5;
 const CONVERSATION_BUBBLE_SPATIAL_GRID_SIZE = 64;
+const MAX_REMOTE_PLAYER_ACTIVATION_RADIUS = 128;
 
 export interface GameSceneInitInterface {
     reconnecting: boolean;
@@ -387,9 +391,27 @@ export class GameScene extends DirtyScene {
     private popUpElements: Map<number, DOMElement> = new Map<number, DOMElement>();
     private remotePlayersSpatialIndex = new SpatialMap<number, RemotePlayer>(CONVERSATION_BUBBLE_SPATIAL_GRID_SIZE);
     // Stops drawing and updating the remote players that are outside the camera view.
-    private remotePlayersCulling = new RemotePlayerCulling<RemotePlayer>();
+    private remotePlayersCulling = new RemotePlayerCulling<RemotePlayer>(true);
     // Draws the remote players over the detail budget as dots. Undefined while the budget is off.
     private avatarDotLayer: AvatarDotLayer<RemotePlayer> | undefined;
+    // Reusable buffers for per-frame culling, activation, interpolation, and conversation bubble updates.
+    private readonly keptDrawnBuffer: RemotePlayer[] = [];
+    private followUsersUnsubscriber: Unsubscriber | undefined;
+    private followUserIds: readonly number[] = [];
+    private readonly nearbyActivablePlayers: RemotePlayer[] = [];
+    private readonly activatableObjectsBuffer: ActivatableInterface[] = [];
+    private readonly conversationBubblesToUpdate = new Set<ConversationBubble>();
+    private readonly activeGroupsList: ConversationBubble[] = [];
+    private readonly userGroupByUserId = new Map<number, ConversationBubble>();
+    private readonly bubblePlayersMap = new Map<number, RemotePlayer>();
+    private readonly bubbleQueryBuffer: RemotePlayer[] = [];
+    private readonly bubbleAvatarsBuffer: Avatar[] = [];
+    private groupBoundsMinX = 0;
+    private groupBoundsMaxX = 0;
+    private groupBoundsMinY = 0;
+    private groupBoundsMaxY = 0;
+    private hasGroupBounds = false;
+    private _usernameDomContainer: HTMLElement | undefined;
 
     /**
      * The remote players the detail budget keeps full, for the scene effects to visit instead of every remote player.
@@ -397,6 +419,10 @@ export class GameScene extends DirtyScene {
      */
     public get fullDetailPlayers(): ReadonlySet<RemotePlayer> | undefined {
         return this.avatarDotLayer?.fullDetailPlayers;
+    }
+
+    public get usernameDomContainer(): HTMLElement | undefined {
+        return this._usernameDomContainer;
     }
     // The remote players that are in the scene but whose sprites, name and companion are not built yet.
     private avatarBuildQueue = new AvatarBuildQueue();
@@ -796,6 +822,10 @@ export class GameScene extends DirtyScene {
             this,
             avatarDetailBudget ? NAME_TAGS_MIN_ZOOM_MODIFIER : undefined,
         );
+        const lastChild = this.children?.list?.at(-1);
+        if (lastChild && "node" in lastChild && lastChild.node instanceof HTMLElement) {
+            this._usernameDomContainer = lastChild.node;
+        }
         if (avatarDetailBudget) {
             this.createAvatarDotLayer();
         }
@@ -1376,7 +1406,19 @@ export class GameScene extends DirtyScene {
         this.playersEventDispatcher.cleanup();
         this.playersMovementEventDispatcher.cleanup();
         this.usernameDomLayer?.destroy();
+        this._usernameDomContainer = undefined;
+        this.followUsersUnsubscriber?.();
+        this.followUsersUnsubscriber = undefined;
         this.destroyAvatarDotLayer();
+        this.keptDrawnBuffer.length = 0;
+        this.nearbyActivablePlayers.length = 0;
+        this.activatableObjectsBuffer.length = 0;
+        this.conversationBubblesToUpdate.clear();
+        this.activeGroupsList.length = 0;
+        this.userGroupByUserId.clear();
+        this.bubblePlayersMap.clear();
+        this.bubbleQueryBuffer.length = 0;
+        this.bubbleAvatarsBuffer.length = 0;
         this.gameMapFrontWrapper?.close();
         this.followManager?.close();
         this.inviteManager?.close();
@@ -1444,9 +1486,9 @@ export class GameScene extends DirtyScene {
             this.updateCameraOffsetFromBiggestAvailableArea();
         }
 
-        const currentPlayerPreviousPosition = this.hasJoinedRoom
-            ? { x: this.CurrentPlayer.x, y: this.CurrentPlayer.y }
-            : undefined;
+        const hasPreviousPlayerPosition = this.hasJoinedRoom;
+        const previousPlayerX = hasPreviousPlayerPosition ? this.CurrentPlayer.x : 0;
+        const previousPlayerY = hasPreviousPlayerPosition ? this.CurrentPlayer.y : 0;
 
         if (this.hasJoinedRoom && this.mapEditorModeManager?.isActive()) {
             // In the map editor, the move keys scroll the map and the avatar stays put.
@@ -1512,22 +1554,26 @@ export class GameScene extends DirtyScene {
                 }
             }
         }
+        this.prepareConversationGroupLookup();
         const conversationBubblesToUpdate = this.drawRemotePlayersAtInterpolatedPositions(time);
 
-        if (this.hasMovedThisFrame && currentPlayerPreviousPosition !== undefined) {
-            this.addConversationBubblesAffectedByPlayerMove(
+        if (this.hasMovedThisFrame && hasPreviousPlayerPosition) {
+            this.addConversationBubblesAffectedByPlayerMoveCoords(
                 this.connection?.getUserId(),
-                currentPlayerPreviousPosition,
-                this.CurrentPlayer,
-                conversationBubblesToUpdate,
+                previousPlayerX,
+                previousPlayerY,
+                this.CurrentPlayer.x,
+                this.CurrentPlayer.y,
             );
         }
 
         // If a user close to a bubble has moved, we need to recompute that bubble shape.
-        for (const group of this.groups.values()) {
-            if (group.needsStep || group.isAnimating || conversationBubblesToUpdate.has(group)) {
-                group.step(this.getConversationBubbleAvatars(group));
-            }
+        if (this.groups.size > 0) {
+            this.groups.forEach((group) => {
+                if (group.needsStep || group.isAnimating || conversationBubblesToUpdate.has(group)) {
+                    group.step(this.getConversationBubbleAvatars(group));
+                }
+            });
         }
         this.hasMovedThisFrame = false;
 
@@ -1560,6 +1606,7 @@ export class GameScene extends DirtyScene {
         this.avatarDotLayer = new AvatarDotLayer<RemotePlayer>(
             {
                 avatars: () => this.MapPlayersByKey.values(),
+                nearbyAvatars: (x, y, radius) => this.remotePlayersSpatialIndex.queryCircle(x, y, radius),
                 isCulled: (player) => this.remotePlayersCulling.isCulled(player),
                 pinned: () => this.getRemotePlayersKeptDrawn(),
                 origin: () => this.CurrentPlayer,
@@ -1609,21 +1656,38 @@ export class GameScene extends DirtyScene {
      * The remote players that stay drawn wherever the camera is: the one it follows, the ones the player follows or is
      * followed by, and the ones in the player's conversation bubble.
      */
-    private getRemotePlayersKeptDrawn(): RemotePlayer[] {
-        const kept: RemotePlayer[] = [];
+    private getRemotePlayersKeptDrawn(): readonly RemotePlayer[] {
+        if (this.followUsersUnsubscriber === undefined) {
+            this.followUsersUnsubscriber = followUsersStore.subscribe((userIds) => {
+                this.followUserIds = userIds;
+            });
+        }
+        const kept = this.keptDrawnBuffer;
+        let count = 0;
         const cameraTarget = this.cameraManager?.playerFollowing;
         if (cameraTarget instanceof RemotePlayer) {
-            kept.push(cameraTarget);
+            kept[count++] = cameraTarget;
         }
-        const userIds = [...get(followUsersStore)];
-        if (this.currentPlayerGroupId !== undefined) {
-            userIds.push(...(this.groups.get(this.currentPlayerGroupId)?.getUserIds() ?? []));
-        }
-        for (const userId of userIds) {
-            const player = this.MapPlayersByKey.get(userId);
+        const followUserIds = this.followUserIds;
+        for (let i = 0; i < followUserIds.length; i++) {
+            const player = this.MapPlayersByKey.get(followUserIds[i]);
             if (player !== undefined) {
-                kept.push(player);
+                kept[count++] = player;
             }
+        }
+        if (this.currentPlayerGroupId !== undefined) {
+            const groupUserIds = this.groups.get(this.currentPlayerGroupId)?.getUserIds();
+            if (groupUserIds !== undefined) {
+                for (let i = 0; i < groupUserIds.length; i++) {
+                    const player = this.MapPlayersByKey.get(groupUserIds[i]);
+                    if (player !== undefined) {
+                        kept[count++] = player;
+                    }
+                }
+            }
+        }
+        if (kept.length !== count) {
+            kept.length = count;
         }
         return kept;
     }
@@ -1655,7 +1719,10 @@ export class GameScene extends DirtyScene {
         this.remotePlayersRepository.reset();
 
         // A player that joined is already in MapPlayersByKey, so each lookup finds it while it waits to be built.
-        this.avatarBuildQueue.drain(this.CurrentPlayer);
+        if (this.avatarBuildQueue.drain(this.CurrentPlayer) > 0) {
+            // Check culled builds for this frame and the next (covers pre-resolved companion texture microtasks).
+            this.remotePlayersCulling.markBuildsPending(2);
+        }
     }
 
     /**
@@ -1684,80 +1751,156 @@ export class GameScene extends DirtyScene {
         Sentry.captureException(new Error(message), { extra: state });
     }
 
+    private readonly applyInterpolatedRemotePlayerPosition = (
+        interpolatedPosition: HasPlayerMovedInterface,
+        userId: number,
+    ): void => {
+        const player: RemotePlayer | undefined = this.MapPlayersByKey.get(userId);
+        // A culled player's move changes nothing that is drawn. If it walks into the view, cullRemotePlayers()
+        // marks the scene dirty.
+        if (player === undefined || !this.remotePlayersCulling.isMoveHidden(player)) {
+            this.dirty = true;
+        }
+        if (player === undefined) {
+            this.reportRemotePlayerDrift("Cannot draw an interpolated remote player that is not in the scene", userId);
+            this.playersPositionInterpolator.removePlayer(userId);
+            return;
+        }
+        const prevX = player.x;
+        const prevY = player.y;
+        player.updatePosition(interpolatedPosition);
+        if (this.groups.size > 0) {
+            this.addConversationBubblesAffectedByPlayerMoveCoords(userId, prevX, prevY, player.x, player.y);
+        }
+        // If the camera is following the player, we need to update the viewport
+        if (this.cameraManager?.playerFollowing === player) {
+            this._sendViewportToServer();
+        }
+    };
+
     private drawRemotePlayersAtInterpolatedPositions(time: number): Set<ConversationBubble> {
-        const interpolatedPositions = this.playersPositionInterpolator.getUpdatedPositions(time);
-        const conversationBubblesToUpdate = new Set<ConversationBubble>();
-        interpolatedPositions.forEach((interpolatedPosition: HasPlayerMovedInterface, userId: number) => {
-            const player: RemotePlayer | undefined = this.MapPlayersByKey.get(userId);
-            // A culled player's move changes nothing that is drawn. If it walks into the view, cullRemotePlayers()
-            // marks the scene dirty.
-            if (player === undefined || !this.remotePlayersCulling.isMoveHidden(player)) {
-                this.dirty = true;
-            }
-            if (player === undefined) {
-                this.reportRemotePlayerDrift(
-                    "Cannot draw an interpolated remote player that is not in the scene",
-                    userId,
-                );
-                this.playersPositionInterpolator.removePlayer(userId);
-                return;
-            }
-            const previousPosition = { x: player.x, y: player.y };
-            player.updatePosition(interpolatedPosition);
-            this.addConversationBubblesAffectedByPlayerMove(
-                userId,
-                previousPosition,
-                player,
-                conversationBubblesToUpdate,
-            );
-            // If the camera is following the player, we need to update the viewport
-            if (this.cameraManager?.playerFollowing === player) {
-                this._sendViewportToServer();
-            }
-        });
-        return conversationBubblesToUpdate;
+        if (this.conversationBubblesToUpdate.size > 0) {
+            this.conversationBubblesToUpdate.clear();
+        }
+        this.playersPositionInterpolator.forEachUpdatedPosition(time, this.applyInterpolatedRemotePlayerPosition);
+        return this.conversationBubblesToUpdate;
     }
 
-    private addConversationBubblesAffectedByPlayerMove(
+    private prepareConversationGroupLookup(): void {
+        if (this.groups.size === 0) {
+            this.activeGroupsList.length = 0;
+            this.hasGroupBounds = false;
+            return;
+        }
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let count = 0;
+        const list = this.activeGroupsList;
+        this.groups.forEach((group) => {
+            if (typeof group.getInfluenceRadius !== "function") {
+                return;
+            }
+            list[count++] = group;
+            const r = group.getInfluenceRadius();
+            const gx = group.x;
+            const gy = group.y;
+            if (gx - r < minX) minX = gx - r;
+            if (gx + r > maxX) maxX = gx + r;
+            if (gy - r < minY) minY = gy - r;
+            if (gy + r > maxY) maxY = gy + r;
+        });
+        list.length = count;
+        this.hasGroupBounds = count > 0;
+        this.groupBoundsMinX = minX;
+        this.groupBoundsMaxX = maxX;
+        this.groupBoundsMinY = minY;
+        this.groupBoundsMaxY = maxY;
+    }
+
+    private addConversationBubblesAffectedByPlayerMoveCoords(
         userId: number | undefined,
-        previousPosition: PositionCoordinates,
-        currentPosition: PositionCoordinates,
-        conversationBubblesToUpdate: Set<ConversationBubble>,
+        prevX: number,
+        prevY: number,
+        currX: number,
+        currY: number,
     ): void {
-        for (const group of this.groups.values()) {
-            if (
-                (userId !== undefined && group.containsUserId(userId)) ||
-                this.isPointInConversationBubbleInfluence(group, previousPosition) ||
-                this.isPointInConversationBubbleInfluence(group, currentPosition)
-            ) {
-                conversationBubblesToUpdate.add(group);
+        if (this.groups.size === 0) {
+            return;
+        }
+        if (userId !== undefined) {
+            const memberGroup = this.userGroupByUserId.get(userId);
+            if (memberGroup !== undefined) {
+                this.conversationBubblesToUpdate.add(memberGroup);
+            }
+        }
+        if (!this.hasGroupBounds) {
+            return;
+        }
+        const inPrev =
+            prevX >= this.groupBoundsMinX &&
+            prevX <= this.groupBoundsMaxX &&
+            prevY >= this.groupBoundsMinY &&
+            prevY <= this.groupBoundsMaxY;
+        const inCurr =
+            currX >= this.groupBoundsMinX &&
+            currX <= this.groupBoundsMaxX &&
+            currY >= this.groupBoundsMinY &&
+            currY <= this.groupBoundsMaxY;
+        if (!inPrev && !inCurr) {
+            return;
+        }
+        const groups = this.activeGroupsList;
+        for (let i = 0; i < groups.length; i++) {
+            const group = groups[i];
+            if (this.conversationBubblesToUpdate.has(group)) {
+                continue;
+            }
+            const r = group.getInfluenceRadius();
+            const rSq = r * r;
+            const gx = group.x;
+            const gy = group.y;
+            const dx0 = prevX - gx;
+            const dy0 = prevY - gy;
+            const dx1 = currX - gx;
+            const dy1 = currY - gy;
+            if (dx0 * dx0 + dy0 * dy0 <= rSq || dx1 * dx1 + dy1 * dy1 <= rSq) {
+                this.conversationBubblesToUpdate.add(group);
             }
         }
     }
 
     private getConversationBubbleAvatars(group: ConversationBubble): Avatar[] {
-        const remotePlayers = new Map<number, RemotePlayer>();
-        for (const remotePlayer of this.remotePlayersSpatialIndex.queryCircle(
+        const remotePlayers = this.bubblePlayersMap;
+        remotePlayers.clear();
+        const nearby = this.remotePlayersSpatialIndex.queryCircleInto(
             group.x,
             group.y,
             group.getInfluenceRadius(),
-        )) {
+            this.bubbleQueryBuffer,
+        );
+        for (let i = 0; i < nearby.length; i++) {
+            const remotePlayer = nearby[i];
             remotePlayers.set(remotePlayer.userId, remotePlayer);
         }
-        for (const userId of group.getUserIds()) {
+        const groupUserIds = group.getUserIds();
+        for (let i = 0; i < groupUserIds.length; i++) {
+            const userId = groupUserIds[i];
             const remotePlayer = this.MapPlayersByKey.get(userId);
             if (remotePlayer !== undefined) {
                 remotePlayers.set(userId, remotePlayer);
             }
         }
 
-        const avatars: Avatar[] = [];
-        for (const remotePlayer of remotePlayers.values()) {
+        const avatars = this.bubbleAvatarsBuffer;
+        avatars.length = 0;
+        remotePlayers.forEach((remotePlayer) => {
             const avatar = group.turnInAvatar(remotePlayer);
             if (avatar !== undefined) {
                 avatars.push(avatar);
             }
-        }
+        });
 
         const currentUserId = this.connection?.getUserId();
         if (
@@ -1817,6 +1960,13 @@ export class GameScene extends DirtyScene {
         if (!group) {
             return;
         }
+        const userIds = group.getUserIds();
+        for (let i = 0; i < userIds.length; i++) {
+            const userId = userIds[i];
+            if (this.userGroupByUserId.get(userId) === group) {
+                this.userGroupByUserId.delete(userId);
+            }
+        }
         group.destroy();
         this.groups.delete(groupId);
     }
@@ -1827,7 +1977,60 @@ export class GameScene extends DirtyScene {
             console.warn("Could not find group with ID", groupId);
             return;
         }
+        const previousUserIds = group.getUserIds();
+        for (let i = 0; i < previousUserIds.length; i++) {
+            const userId = previousUserIds[i];
+            if (this.userGroupByUserId.get(userId) === group) {
+                this.userGroupByUserId.delete(userId);
+            }
+        }
+        for (let i = 0; i < userIds.length; i++) {
+            this.userGroupByUserId.set(userIds[i], group);
+        }
         group.updateUsers(userIds);
+    }
+
+    /** Apply the server-validated avatar without leaving the room. */
+    public async updateLocalAvatar(ids: string[]): Promise<void> {
+        if (!this.connection || !this.CurrentPlayer) throw new Error("The room is not ready");
+        const connection = this.connection;
+        const player = this.CurrentPlayer;
+        const ensureCurrent = () => {
+            if (
+                this.abortController.signal.aborted ||
+                this.connection !== connection ||
+                this.CurrentPlayer !== player ||
+                get(gameSceneStore) !== this
+            ) {
+                throw new Error("The room changed while updating the avatar");
+            }
+        };
+        const previous = gameManager.getCharacterTextureIds() ?? [];
+        const catalog = await gameManager.loadWokaData();
+        const textures = resolveAvatarTextures(catalog, ids, ABSOLUTE_PUSHER_URL);
+        await lazyLoadPlayerCharacterTextures(this.superLoad, textures);
+        ensureCurrent();
+        try {
+            await connection.emitAvatarUpdate(ids);
+            ensureCurrent();
+            await connectionManager.saveTextures(ids);
+            ensureCurrent();
+        } catch (error) {
+            if (previous.length && !this.abortController.signal.aborted && this.connection === connection) {
+                try {
+                    await connection.emitAvatarUpdate(previous);
+                } catch (rollbackError) {
+                    console.error("Could not restore the previous avatar on the server", rollbackError);
+                }
+            }
+            throw error;
+        }
+        await player.updateTextures(Promise.resolve(ids));
+        ensureCurrent();
+        gameManager.setCharacterTextureIds(ids);
+        const snapshot = await player.waitAndGetSnapshot();
+        ensureCurrent();
+        currentPlayerWokaStore.set(snapshot);
     }
 
     doUpdatePlayerDetails(update: PlayerDetailsUpdate): void {
@@ -1841,6 +2044,11 @@ export class GameScene extends DirtyScene {
             return;
         }
 
+        if (update.updated.characterTextures) {
+            character
+                .updateTextures(lazyLoadPlayerCharacterTextures(this.superLoad, update.player.characterTextures))
+                .catch((error) => console.error("Could not update remote avatar", error));
+        }
         if (update.updated.availabilityStatus) {
             character.setAvailabilityStatus(update.player.availabilityStatus);
         }
@@ -2374,7 +2582,9 @@ export class GameScene extends DirtyScene {
                 // The userJoinedMessageStream stream is completed in the RoomConnection. No need to unsubscribe.
                 //eslint-disable-next-line rxjs/no-ignored-subscription, svelte/no-ignored-unsubscribe
                 this.connection.userJoinedMessageStream.subscribe((message) => {
+                    const alreadyPresent = this.remotePlayersRepository.getPlayers().has(message.userId);
                     this.remotePlayersRepository.addPlayer(message);
+                    if (alreadyPresent) return;
 
                     this.playersEventDispatcher.postMessage({
                         type: "addRemotePlayer",
@@ -4537,11 +4747,28 @@ ${escapedMessage}
     private handleCurrentPlayerHasMovedEvent(event: HasPlayerMovedInterface): void {
         this.pushPlayerPosition(event);
         this.gameMapFrontWrapper.setPosition(event.x, event.y);
-        this.activatablesManager.updateActivatableObjectsDistances([
-            ...Array.from(this.MapPlayersByKey.values()),
-            ...this.actionableItems.values(),
-            ...this.gameMapFrontWrapper.getActivatableEntities(),
-        ]);
+        const nearbyPlayers = this.remotePlayersSpatialIndex.queryCircleInto(
+            event.x,
+            event.y,
+            MAX_REMOTE_PLAYER_ACTIVATION_RADIUS,
+            this.nearbyActivablePlayers,
+        );
+        const activatableObjects = this.activatableObjectsBuffer;
+        let count = 0;
+        for (let i = 0; i < nearbyPlayers.length; i++) {
+            activatableObjects[count++] = nearbyPlayers[i];
+        }
+        this.actionableItems.forEach((item) => {
+            activatableObjects[count++] = item;
+        });
+        const entities = this.gameMapFrontWrapper.getActivatableEntities();
+        for (let i = 0; i < entities.length; i++) {
+            activatableObjects[count++] = entities[i];
+        }
+        if (activatableObjects.length !== count) {
+            activatableObjects.length = count;
+        }
+        this.activatablesManager.updateActivatableObjectsDistances(activatableObjects);
         this.activatablesManager.deduceSelectedActivatableObjectByDistance();
 
         // A throwing extension-module callback must not stop the other callbacks, the later move listeners and, when
@@ -4743,7 +4970,7 @@ ${escapedMessage}
         };
     }
 
-    private doAddPlayer(addPlayerData: AddPlayerInterface): void {
+    private doAddPlayer(addPlayerData: MessageUserJoined): void {
         // The pusher lists a zone as listened before the back has subscribed to it. A player who crosses into that
         // zone in the gap can be sent as joined a second time (read in the pusher and the back, not observed; GS-13).
         // The scene keeps the avatar it has.
@@ -4756,6 +4983,18 @@ ${escapedMessage}
         }
 
         let player: RemotePlayer;
+        const companionTexturePromise =
+            addPlayerData.companionTexture != undefined
+                ? lazyLoadPlayerCompanionTexture(this.superLoad, addPlayerData.companionTexture)
+                : undefined;
+        if (companionTexturePromise !== undefined) {
+            companionTexturePromise.then(
+                () => {
+                    this.remotePlayersCulling.markBuildsPending(1);
+                },
+                () => undefined,
+            );
+        }
 
         try {
             player = new RemotePlayer(
@@ -4769,9 +5008,7 @@ ${escapedMessage}
                 addPlayerData.position.direction,
                 addPlayerData.position.moving,
                 addPlayerData.visitCardUrl,
-                addPlayerData.companionTexture != undefined
-                    ? lazyLoadPlayerCompanionTexture(this.superLoad, addPlayerData.companionTexture)
-                    : undefined,
+                companionTexturePromise,
                 undefined,
                 addPlayerData.chatID,
                 addPlayerData.sayMessage,
@@ -4955,6 +5192,9 @@ ${escapedMessage}
             groupPositionMessage.userIds,
         );
 
+        for (let i = 0; i < groupPositionMessage.userIds.length; i++) {
+            this.userGroupByUserId.set(groupPositionMessage.userIds[i], conversationBubble);
+        }
         this.groups.set(groupPositionMessage.groupId, conversationBubble);
     }
 
@@ -5010,14 +5250,13 @@ ${escapedMessage}
             this.scene.start(ErrorSceneName, {
                 title: "Connection rejected",
                 subTitle: "The world you are trying to join is full. Try again later.",
-                message: "If you want more information, you may contact us at: hello@workadventu.re",
+                message: "If you want more information, please contact your workspace administrator.",
             });
         } else {
             this.scene.start(ErrorSceneName, {
                 title: "Connection rejected",
                 subTitle: "You cannot join the World. Try again later. \n\r \n\r Error: " + message + ".",
-                message:
-                    "If you want more information, you may contact administrator or contact us at: hello@workadventu.re",
+                message: "If you want more information, please contact your workspace administrator.",
             });
         }
     }

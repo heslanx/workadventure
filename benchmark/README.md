@@ -199,6 +199,12 @@ fewer accepted sessions than requested, was stopped before its duration (`stopRe
 more than 2 s less than its window (or its duration, with no window), or was generator-bound (CPU at 70% of a core or
 more, event-loop lag p99 above 10 ms); the reasons are in `merged.json`.
 
+For an acceptance run, add `--retries-on-invalid=1` before the generator flags and use a fresh output directory.
+The launcher prints the merger's reasons, saves the entire unsuccessful attempt in `rep<r>-n<level>.invalid-1/`,
+waits the configured pause and repeats the same level. A second invalid result ends the staircase with exit 2 and
+a partial `staircase.json`. A generator or merge error ends it immediately. Use zero retries to stop for manual
+diagnosis on the first invalid level. The existing exploratory CI job still runs independent levels on fresh stacks.
+
 The summaries cannot show a process that never wrote one, so the launcher runs the merge as
 `merge-summaries.ts run <dir> --expect-processes=<P> --expect-sessions=<level>`: a different number of `gen-*.json`
 files (a dead process or a leftover file), or requested bots that do not add up to the level, make the run invalid.
@@ -518,6 +524,13 @@ two layers; **the post pass `KfxPost` active in fewer than 95% of a window's ren
 plain day with nobody mirrored and no room locked, and a frame without it is lighter than the lit scene the gate names; the
 share is in the report; `KfxPostShaded`, which the lit shading draws instead, counts as the same pass since `a68442115`); the night-only lights in the wrong state for a window; **a mode with fewer windows in range of the contention canary than a limit needs votes to fail** (below); a pan, a capture of 301 game steps that did not
 complete in 60 s (a hidden tab), or any page error.
+
+For comparisons of deployed production builds, set `FRAME_PROBE_EXPECT_ENTRY_SHA256` to the SHA-256 of the
+expected `assets/main-*.js` file in the build manifest. The runner hashes the entry response received by the guest,
+checks it before starting the crowd and records the entry path, digest, protocol meta tag and browser version in
+`gate1.json`. A missing or different entry invalidates a pinned run. A shading control with a different entry is
+reported as an unavailable control. The timing table includes p50 and p95 frame intervals. “Missing GPU samples”
+counts timer queries without a sample. Display-compositor drops require separate instrumentation.
 
 **Three windows of each mode, and the two-of-three rule (`--repeats`).** A GPU spike can come from the machine as well as
 from the game, so one bad window is not a verdict. Each mode is captured `--repeats` times in a row (an odd number, default 3;

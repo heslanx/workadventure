@@ -67,7 +67,43 @@ export class RemotePlayerCulling<T extends CullableAvatar = CullableAvatar> {
     private top = NaN;
     private right = NaN;
     private bottom = NaN;
-    private kept: readonly T[] = [];
+    private readonly kept: T[] = [];
+    private readonly keptSet = new Set<T>();
+    private buildsPendingFrames = 0;
+    private toggledInPass = false;
+
+    private readonly evaluateVisitor = (avatar: T): void => {
+        if (this.evaluate(avatar, this.keptSet)) {
+            this.toggledInPass = true;
+        }
+    };
+
+    private readonly evaluateTrackedVisitor = (_sub: Subscription, avatar: T): void => {
+        if (this.evaluate(avatar, this.keptSet)) {
+            this.toggledInPass = true;
+        }
+    };
+
+    private readonly checkBuiltVisitor = (builtWhenCulled: number, avatar: T): void => {
+        const builtNow = built(avatar);
+        if (builtNow !== builtWhenCulled) {
+            setDrawn(avatar, false);
+            this.culled.set(avatar, builtNow);
+        }
+    };
+
+    /**
+     * @param requireBuildSignal When true, `cullWhatCulledAvatarsBuilt()` runs only after `markBuildsPending()`
+     * signals that an avatar or companion built sprites (avoiding a full scan of `this.culled` on steady frames).
+     */
+    constructor(private readonly requireBuildSignal = false) {}
+
+    /** Signals that one or more avatars/companions may have built sprites since the last culling pass. */
+    public markBuildsPending(frames = 1): void {
+        if (frames > this.buildsPendingFrames) {
+            this.buildsPendingFrames = frames;
+        }
+    }
 
     /** Starts culling an avatar. It is evaluated by the next update. */
     public track(avatar: T): void {
@@ -96,6 +132,7 @@ export class RemotePlayerCulling<T extends CullableAvatar = CullableAvatar> {
         this.tracked.clear();
         this.culled.clear();
         this.changed.clear();
+        this.buildsPendingFrames = 0;
     }
 
     public isCulled(avatar: T): boolean {
@@ -120,29 +157,37 @@ export class RemotePlayerCulling<T extends CullableAvatar = CullableAvatar> {
         const right = view.right + margin;
         const bottom = view.bottom + margin;
 
-        const keptSet = new Set(kept);
-        let candidates: Iterable<T> = this.changed;
-        if (
-            left !== this.left ||
-            top !== this.top ||
-            right !== this.right ||
-            bottom !== this.bottom ||
-            !sameAvatars(kept, this.kept)
-        ) {
+        const keptChanged = !sameAvatars(kept, this.kept);
+        if (keptChanged) {
+            this.kept.length = kept.length;
+            this.keptSet.clear();
+            for (let i = 0; i < kept.length; i++) {
+                const avatar = kept[i];
+                this.kept[i] = avatar;
+                this.keptSet.add(avatar);
+            }
+        }
+
+        const viewOrKeptChanged =
+            left !== this.left || top !== this.top || right !== this.right || bottom !== this.bottom || keptChanged;
+
+        this.toggledInPass = false;
+        if (viewOrKeptChanged) {
             this.left = left;
             this.top = top;
             this.right = right;
             this.bottom = bottom;
-            this.kept = kept.slice();
-            candidates = this.tracked.keys();
+            if (this.tracked.size > 0) {
+                this.tracked.forEach(this.evaluateTrackedVisitor);
+            }
+        } else if (this.changed.size > 0) {
+            this.changed.forEach(this.evaluateVisitor);
         }
-        let toggled = false;
-        for (const avatar of candidates) {
-            toggled = this.evaluate(avatar, keptSet) || toggled;
+        if (this.changed.size > 0) {
+            this.changed.clear();
         }
-        this.changed.clear();
         this.cullWhatCulledAvatarsBuilt();
-        return toggled;
+        return this.toggledInPass;
     }
 
     /**
@@ -171,13 +216,16 @@ export class RemotePlayerCulling<T extends CullableAvatar = CullableAvatar> {
     // What a culled avatar built meanwhile starts drawn and active. It is hidden again in the frame it was built, so it
     // is never drawn, and whether the avatar moves or the view scrolls does not matter.
     private cullWhatCulledAvatarsBuilt(): void {
-        for (const [avatar, builtWhenCulled] of this.culled) {
-            const builtNow = built(avatar);
-            if (builtNow !== builtWhenCulled) {
-                setDrawn(avatar, false);
-                this.culled.set(avatar, builtNow);
+        if (this.requireBuildSignal) {
+            if (this.buildsPendingFrames <= 0) {
+                return;
             }
+            this.buildsPendingFrames--;
         }
+        if (this.culled.size === 0) {
+            return;
+        }
+        this.culled.forEach(this.checkBuiltVisitor);
     }
 
     private shouldCull(avatar: T, kept: ReadonlySet<T>): boolean {

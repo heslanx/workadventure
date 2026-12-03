@@ -4,6 +4,7 @@ import { SpaceUser, AvailabilityStatus } from "@workadventure/messages";
 import Debug from "debug";
 import type { SpaceState } from "@workadventure/shared-utils";
 import { emptySpaceState } from "@workadventure/shared-utils";
+import { AVATAR_UPDATE_VARIABLE, parseAvatarTextures } from "../../common/AvatarUpdate";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 import type { BackSpaceConnection } from "./Websocket/SocketData";
 import type { EventProcessor } from "./EventProcessor";
@@ -346,10 +347,23 @@ export class Space implements SpaceForSpaceConnectionInterface {
             fieldMask.push("showVoiceIndicator");
             spaceUser.showVoiceIndicator = playerDetails.showVoiceIndicator;
         }
+        const avatarVariable = playerDetails.setVariable;
+        if (avatarVariable?.name === AVATAR_UPDATE_VARIABLE) {
+            try {
+                const textures = parseAvatarTextures(JSON.parse(avatarVariable.value));
+                if (textures) {
+                    fieldMask.push("characterTextures");
+                    spaceUser.characterTextures = textures;
+                }
+            } catch {
+                // Ignore malformed variables instead of breaking unrelated space updates.
+            }
+        }
         if (fieldMask.length > 0) {
             const partialSpaceUser: SpaceUser = SpaceUser.fromPartial({
                 availabilityStatus: playerDetails.availabilityStatus,
                 spaceUserId: spaceUser.spaceUserId,
+                characterTextures: spaceUser.characterTextures,
                 chatID: playerDetails.chatID,
                 showVoiceIndicator: playerDetails.showVoiceIndicator,
             });

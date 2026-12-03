@@ -184,4 +184,33 @@ describe("encodeBatchFrame", () => {
             expect(entryBytes).toHaveLength(1);
         });
     });
+
+    describe("encodeBatchFrameFromCache", () => {
+        it("shares identical body bytes across distinct nonces and reports accurate counts", async () => {
+            const { encodeBatchFrameFromCache } = await import("../../src/pusher/services/BatchFrame");
+            const a = encodeOnce(userLeft(101));
+            const b = encodeOnce(error("oops"));
+            const first = encodeBatchFrameFromCache(7, [a, b]);
+            const second = encodeBatchFrameFromCache(42_000, [a, b]);
+
+            expect(first).toBeDefined();
+            expect(second).toBeDefined();
+            expect(PusherToFrontWebSocketMessage.decode(first!.frame).nonce).toBe(7);
+            expect(PusherToFrontWebSocketMessage.decode(second!.frame).nonce).toBe(42_000);
+            expect(second!.counts).toEqual(first!.counts);
+            expect(first!.counts).toEqual([
+                { type: "userLeftMessage", messages: 1, bytes: expect.any(Number) },
+                { type: "errorMessage", messages: 1, bytes: expect.any(Number) },
+            ]);
+            // Same sub-message bodies encoded into BatchMessage regardless of nonce varint length.
+            const decoded1 = PusherToFrontWebSocketMessage.decode(first!.frame).message?.message;
+            const decoded2 = PusherToFrontWebSocketMessage.decode(second!.frame).message?.message;
+            expect(decoded1).toEqual(decoded2);
+        });
+
+        it("returns undefined when any sub-message was not prepared with encodeOnce", async () => {
+            const { encodeBatchFrameFromCache } = await import("../../src/pusher/services/BatchFrame");
+            expect(encodeBatchFrameFromCache(1, [encodeOnce(userLeft(1)), userLeft(2)])).toBeUndefined();
+        });
+    });
 });

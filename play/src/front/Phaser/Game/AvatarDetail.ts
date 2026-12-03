@@ -45,6 +45,223 @@ export interface DetailCandidate<K> {
     readonly pinned: boolean;
 }
 
+/** Reusable heap buffers for `chooseFullDetailInto` so periodic recomputes allocate nothing. */
+export interface DetailWorkspace<K> {
+    readonly heapKeys: K[];
+    readonly heapInView: boolean[];
+    readonly heapRank: number[];
+    readonly heapOrder: number[];
+}
+
+export function createDetailWorkspace<K>(): DetailWorkspace<K> {
+    return {
+        heapKeys: [],
+        heapInView: [],
+        heapRank: [],
+        heapOrder: [],
+    };
+}
+
+function isCandidateBetter(
+    aInView: boolean,
+    aRank: number,
+    aOrder: number,
+    bInView: boolean,
+    bRank: number,
+    bOrder: number,
+): boolean {
+    if (aInView !== bInView) {
+        return aInView;
+    }
+    if (aRank !== bRank) {
+        return aRank < bRank;
+    }
+    return aOrder < bOrder;
+}
+
+/**
+ * Selects the top `budget` avatars into `outFull` using a bounded max-heap of size `budget - pinnedCount` (`O(N log K)`),
+ * preserving exact ordering and tie-breaking of a full stable sort while avoiding heap/array allocations.
+ */
+export function chooseFullDetailInto<K>(
+    candidates: readonly DetailCandidate<K>[],
+    candidateCount: number,
+    previousFull: ReadonlySet<K>,
+    budget: number,
+    outFull: Set<K>,
+    workspace: DetailWorkspace<K>,
+): Set<K> {
+    outFull.clear();
+    for (let i = 0; i < candidateCount; i++) {
+        const candidate = candidates[i];
+        if (candidate.pinned) {
+            outFull.add(candidate.key);
+        }
+    }
+
+    const remaining = budget - outFull.size;
+    if (remaining <= 0) {
+        return outFull;
+    }
+
+    if (candidateCount <= budget) {
+        for (let i = 0; i < candidateCount; i++) {
+            const candidate = candidates[i];
+            if (!candidate.pinned) {
+                outFull.add(candidate.key);
+            }
+        }
+        return outFull;
+    }
+
+    const { heapKeys, heapInView, heapRank, heapOrder } = workspace;
+    let heapSize = 0;
+
+    for (let i = 0; i < candidateCount; i++) {
+        const candidate = candidates[i];
+        if (candidate.pinned) {
+            continue;
+        }
+        const rank = previousFull.has(candidate.key) ? candidate.distanceSq / HYSTERESIS_SQ : candidate.distanceSq;
+        const inView = candidate.inView;
+
+        if (heapSize < remaining) {
+            let idx = heapSize++;
+            while (idx > 0) {
+                const parent = (idx - 1) >> 1;
+                // Max-heap: worst candidate stays at index 0.
+                if (isCandidateBetter(heapInView[parent], heapRank[parent], heapOrder[parent], inView, rank, i)) {
+                    heapKeys[idx] = heapKeys[parent];
+                    heapInView[idx] = heapInView[parent];
+                    heapRank[idx] = heapRank[parent];
+                    heapOrder[idx] = heapOrder[parent];
+                    idx = parent;
+                } else {
+                    break;
+                }
+            }
+            heapKeys[idx] = candidate.key;
+            heapInView[idx] = inView;
+            heapRank[idx] = rank;
+            heapOrder[idx] = i;
+        } else if (isCandidateBetter(inView, rank, i, heapInView[0], heapRank[0], heapOrder[0])) {
+            let idx = 0;
+            while (true) {
+                const left = (idx << 1) + 1;
+                if (left >= heapSize) {
+                    break;
+                }
+                const right = left + 1;
+                let worstChild = left;
+                if (
+                    right < heapSize &&
+                    isCandidateBetter(
+                        heapInView[left],
+                        heapRank[left],
+                        heapOrder[left],
+                        heapInView[right],
+                        heapRank[right],
+                        heapOrder[right],
+                    )
+                ) {
+                    worstChild = right;
+                }
+                if (
+                    isCandidateBetter(
+                        inView,
+                        rank,
+                        i,
+                        heapInView[worstChild],
+                        heapRank[worstChild],
+                        heapOrder[worstChild],
+                    )
+                ) {
+                    heapKeys[idx] = heapKeys[worstChild];
+                    heapInView[idx] = heapInView[worstChild];
+                    heapRank[idx] = heapRank[worstChild];
+                    heapOrder[idx] = heapOrder[worstChild];
+                    idx = worstChild;
+                } else {
+                    break;
+                }
+            }
+            heapKeys[idx] = candidate.key;
+            heapInView[idx] = inView;
+            heapRank[idx] = rank;
+            heapOrder[idx] = i;
+        }
+    }
+
+    // Sort the kept top `heapSize` (<= budget) elements in-place from best to worst via heapsort
+    // so `outFull` preserves exact rank-sorted insertion order with zero extra allocations.
+    for (let end = heapSize - 1; end > 0; end--) {
+        const bestKey = heapKeys[0];
+        const bestInView = heapInView[0];
+        const bestRank = heapRank[0];
+        const bestOrder = heapOrder[0];
+
+        const incomingKey = heapKeys[end];
+        const incomingInView = heapInView[end];
+        const incomingRank = heapRank[end];
+        const incomingOrder = heapOrder[end];
+
+        heapKeys[end] = bestKey;
+        heapInView[end] = bestInView;
+        heapRank[end] = bestRank;
+        heapOrder[end] = bestOrder;
+
+        let idx = 0;
+        while (true) {
+            const left = (idx << 1) + 1;
+            if (left >= end) {
+                break;
+            }
+            const right = left + 1;
+            let worstChild = left;
+            if (
+                right < end &&
+                isCandidateBetter(
+                    heapInView[left],
+                    heapRank[left],
+                    heapOrder[left],
+                    heapInView[right],
+                    heapRank[right],
+                    heapOrder[right],
+                )
+            ) {
+                worstChild = right;
+            }
+            if (
+                isCandidateBetter(
+                    incomingInView,
+                    incomingRank,
+                    incomingOrder,
+                    heapInView[worstChild],
+                    heapRank[worstChild],
+                    heapOrder[worstChild],
+                )
+            ) {
+                heapKeys[idx] = heapKeys[worstChild];
+                heapInView[idx] = heapInView[worstChild];
+                heapRank[idx] = heapRank[worstChild];
+                heapOrder[idx] = heapOrder[worstChild];
+                idx = worstChild;
+            } else {
+                break;
+            }
+        }
+        heapKeys[idx] = incomingKey;
+        heapInView[idx] = incomingInView;
+        heapRank[idx] = incomingRank;
+        heapOrder[idx] = incomingOrder;
+    }
+
+    for (let i = 0; i < heapSize; i++) {
+        outFull.add(heapKeys[i]);
+    }
+    return outFull;
+}
+
 /**
  * The avatars that stay full.
  *
@@ -59,30 +276,14 @@ export function chooseFullDetail<K>(
     previousFull: ReadonlySet<K>,
     budget: number = AVATAR_DETAIL_BUDGET,
 ): Set<K> {
-    const full = new Set<K>();
-    const ranked: { key: K; inView: boolean; rank: number }[] = [];
-    for (const candidate of candidates) {
-        if (candidate.pinned) {
-            full.add(candidate.key);
-        } else {
-            ranked.push({
-                key: candidate.key,
-                inView: candidate.inView,
-                rank: previousFull.has(candidate.key) ? candidate.distanceSq / HYSTERESIS_SQ : candidate.distanceSq,
-            });
-        }
-    }
-    if (full.size + ranked.length <= budget) {
-        for (const { key } of ranked) {
-            full.add(key);
-        }
-        return full;
-    }
-    ranked.sort((a, b) => (a.inView === b.inView ? a.rank - b.rank : a.inView ? -1 : 1));
-    for (let i = 0; i < ranked.length && full.size < budget; i++) {
-        full.add(ranked[i].key);
-    }
-    return full;
+    return chooseFullDetailInto(
+        candidates,
+        candidates.length,
+        previousFull,
+        budget,
+        new Set<K>(),
+        createDetailWorkspace<K>(),
+    );
 }
 
 /** Whether the detail budget is on: the constant, unless this browser's storage says "0" (off) or "1" (on). */

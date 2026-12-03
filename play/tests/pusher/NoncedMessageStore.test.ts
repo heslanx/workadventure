@@ -177,4 +177,25 @@ describe("NoncedMessageStore", () => {
         expect(store.hasEveryNonceAfter(4)).toBe(false);
         expect(store.hasEveryNonceAfter(5)).toBe(true);
     });
+
+    it("compacts expired head entries over 10,000 sliding inserts while preserving size, byteSize, and getAfter", () => {
+        const store = new NoncedMessageStore(1_000);
+        for (let nonce = 1; nonce <= 10_000; nonce++) {
+            vi.advanceTimersByTime(100);
+            expect(store.add(nonce, bytes(8))).toBe(true);
+        }
+        // Only the last 10 entries (9991..10000) lie within the 1,000 ms window.
+        expect(store.size).toBe(10);
+        expect(store.byteSize).toBe(80);
+        expect(nonces(store.getAfter(9_995))).toEqual([9_996, 9_997, 9_998, 9_999, 10_000]);
+    });
+
+    it("keeps .messages readable when no items have been pruned yet", () => {
+        const store = new NoncedMessageStore(10_000);
+        store.add(1, bytes(4));
+        store.add(2, bytes(6));
+        const rawMessages = (store as unknown as { messages: { nonce: number }[] }).messages;
+        expect(rawMessages.map((m) => m.nonce)).toEqual([1, 2]);
+        expect(store.getAll().map((m) => m.nonce)).toEqual([1, 2]);
+    });
 });

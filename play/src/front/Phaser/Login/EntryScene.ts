@@ -6,6 +6,10 @@ import { waScaleManager } from "../Services/WaScaleManager";
 import { ReconnectingTextures } from "../Reconnecting/ReconnectingScene";
 import { errorScreenStore } from "../../Stores/ErrorScreenStore";
 import { localeDetector } from "../../Utils/locales";
+import { installChunkLoadRecovery } from "../../Utils/chunkLoadRecovery";
+import { baseLocale } from "../../../i18n/i18n-util";
+import { loadLocaleAsync } from "../../../i18n/i18n-util.async";
+import { setLocale } from "../../../i18n/i18n-svelte";
 
 export const EntrySceneName = "EntryScene";
 
@@ -28,6 +32,8 @@ export class EntryScene extends Phaser.Scene {
     }
 
     create() {
+        // Before the first lazy part (the locale) loads: a tab left open across a deploy asks for files that are gone.
+        installChunkLoadRecovery();
         this.loadLocale();
     }
 
@@ -45,11 +51,13 @@ export class EntryScene extends Phaser.Scene {
                                 this.scene.start(nextSceneName);
                             })
                             .catch((e) => {
-                                throw new Error("Error while waiting plugin load!" + asError(e).message);
+                                // Nobody awaits this chain: a rethrow here was an unhandled rejection and a blank page.
+                                errorScreenStore.setException(
+                                    new Error("Error while waiting plugin load! " + asError(e).message, { cause: e }),
+                                );
                             });
                     })
                     .catch((err) => {
-                        // TODO: make this safer ?
                         const errorType = ErrorApiData.safeParse(err?.response?.data);
                         if (errorType.success) {
                             if (errorType.data.type === "redirect") {
@@ -57,13 +65,26 @@ export class EntryScene extends Phaser.Scene {
                             } else errorScreenStore.setError(err?.response?.data);
                         } else {
                             errorScreenStore.setException(err);
-                            //ErrorScene.showError(err, this.scene);
                         }
                     });
             })
             .catch((e) => {
-                throw new Error("Cannot load locale!" + asError(e).message);
+                this.showLocaleError(e).catch((error) => console.error("Cannot show the locale error", error));
             });
+    }
+
+    /**
+     * The wanted locale did not load (offline blip, or a hashed chunk gone after a deploy). The error screen takes its
+     * text from the loaded locale, so the base one is tried first. The failure is logged by setException.
+     */
+    private async showLocaleError(e: unknown): Promise<void> {
+        try {
+            await loadLocaleAsync(baseLocale);
+            setLocale(baseLocale);
+        } catch (fallbackError) {
+            console.error("Cannot load the base locale for the error screen", fallbackError);
+        }
+        errorScreenStore.setException(new Error("Cannot load locale! " + asError(e).message, { cause: e }));
     }
 
     /**
@@ -77,7 +98,6 @@ export class EntryScene extends Phaser.Scene {
                 if ((this.load as any).rexAwait) {
                     resolve();
                 } else {
-                    console.info("Waiting for rex plugins to be loaded...");
                     setTimeout(check, 100);
                 }
             };

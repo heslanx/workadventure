@@ -418,6 +418,43 @@ describe("RemotePlayerCulling", () => {
 
         expect(culling.isCulled(avatar)).toBe(false);
     });
+
+    it("skips scanning culled avatars on steady frames when requireBuildSignal is true, and culls when signaled", () => {
+        const culling = new RemotePlayerCulling<FakeAvatar>(true);
+        const avatars = Array.from({ length: 20 }, (_, i) => new FakeAvatar(2_000 + i * 10, 150, 0));
+        avatars.forEach((a) => culling.track(a));
+        culling.update(VIEW);
+
+        const spriteSpies = avatars.map((a) => {
+            const realSprites = a.sprites;
+            let reads = 0;
+            Object.defineProperty(a, "sprites", {
+                configurable: true,
+                get() {
+                    reads += 1;
+                    return realSprites;
+                },
+            });
+            return () => reads;
+        });
+
+        // Steady frames with 0 pending builds must not scan culled avatars' sprites.
+        culling.update(VIEW);
+        culling.update(VIEW);
+        expect(spriteSpies.every((reads) => reads() === 0)).toBe(true);
+
+        // When an avatar builds a layer and markBuildsPending() is signaled, it is culled immediately.
+        avatars[0].addLayer("body");
+        culling.markBuildsPending(1);
+        culling.update(VIEW);
+        expect(spriteSpies[0]()).toBeGreaterThan(0);
+        expect(avatars[0].sprites.get("body")?.active).toBe(false);
+
+        // Subsequent steady frame again performs 0 scans.
+        const afterSignaled = spriteSpies.map((reads) => reads());
+        culling.update(VIEW);
+        expect(spriteSpies.map((reads) => reads())).toEqual(afterSignaled);
+    });
 });
 
 // The measurement behind the engine plan's item 3.2 (client frame, cull the avatars that are off screen). Rerun with

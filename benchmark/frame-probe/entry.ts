@@ -2,6 +2,8 @@ import type { Page } from "@playwright/test";
 
 // The guest entry flow of the Konclui office is read by its Portuguese labels, so the browser locale must be pt-BR.
 export const NAME_FIELD = "Digite seu nome";
+export const NAME_INPUT_SELECTOR =
+    'input[data-testid="loginSceneNameInput"], input[name="fname"], input[placeholder="Digite seu nome"]';
 export const USE_CHARACTER = /Usar este personagem|Continuar/;
 export const ENTER_OFFICE = /Entrar no escritório|Salvar/;
 export const SKIP_MEDIA = /Continuar sem/;
@@ -22,7 +24,7 @@ export interface EntryOptions {
 /** Enters the room as a guest and dismisses the media prompt: ready to be measured or photographed. */
 export async function enterRoomAsGuest(page: Page, url: string, options: EntryOptions): Promise<void> {
     await page.goto(url);
-    const nameField = page.getByPlaceholder(NAME_FIELD);
+    const nameField = page.locator(NAME_INPUT_SELECTOR).first();
     await nameField.waitFor({ timeout: ENTRY_TIMEOUT_MS });
     await options.onStep?.("login");
     await nameField.fill(options.name);

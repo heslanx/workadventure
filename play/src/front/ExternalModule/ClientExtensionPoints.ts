@@ -1,7 +1,9 @@
 import * as Sentry from "@sentry/svelte";
+import type { AvailabilityStatus } from "@workadventure/messages";
 import { asError } from "catch-unknown";
 import type { Component, Snippet } from "svelte";
 import { derived, writable, type Readable } from "svelte/store";
+import type { TranslationFunctions } from "../../i18n/i18n-types";
 import type { MessageUserJoined } from "../Connection/ConnexionModels";
 import type { RemotePlayer } from "../Phaser/Entity/RemotePlayer";
 import type { GameScene } from "../Phaser/Game/GameScene";
@@ -207,6 +209,97 @@ export const activeMapTools: Readable<Component | undefined> = derived<
     },
     undefined,
 );
+
+/** What a caller of "open settings" asks for. */
+export interface SettingsRequest {
+    /**
+     * The section to open: an id of the extension's settings or one of its aliases (the media popover's gear asks for
+     * "microphone"). Unset means the first section.
+     */
+    readonly pane?: string;
+    /** The control that gets the focus back when the settings close, when the caller's own control is about to go. */
+    readonly from?: HTMLElement;
+}
+
+let settingsOpener: ((request: SettingsRequest) => void) | undefined;
+
+/** Registers the screen "settings" opens in place of upstream's settings menu. A later registration replaces it. */
+export function registerSettingsOpener(opener: (request: SettingsRequest) => void): void {
+    settingsOpener = opener;
+}
+
+/**
+ * Opens the settings: on the extension's screen when it registered one, and with `upstream` otherwise. `upstream` is
+ * the caller's own way to open upstream's settings menu, so with nothing registered the caller does what it always did.
+ */
+export function openSettings(request: SettingsRequest, upstream: () => void): void {
+    if (settingsOpener === undefined) {
+        upstream();
+        return;
+    }
+    settingsOpener(request);
+}
+
+/** The rows the profile menu and an extension's own menu both list, and each of them is defined once. */
+export type SharedMenuRowId = "editName" | "avatar" | "companion" | "cameraMicrophone" | "settings";
+
+/** The groups the two menus share: the status list and the two groups of rows above. */
+export type SharedMenuGroupId = "status" | "profile" | "settings";
+
+/** One shared row as a menu draws it. */
+export interface SharedMenuRow {
+    readonly label: string;
+    readonly icon: Component;
+    /** Does what the row says. `from` is the control that gets the focus back if what it opens takes it away. */
+    readonly run: (from?: HTMLElement) => void;
+}
+
+/** A status row: its name, and under it one line saying what the status changes besides the dot, when it changes any. */
+export interface SharedStatusRow {
+    readonly label: string;
+    readonly hint?: string;
+}
+
+/**
+ * What an extension says about the rows both menus list. `texts` is the language the menu is drawn in: call these
+ * where the menu reads `$LL`, so that they follow a change of language.
+ */
+export interface SharedMenuExtension {
+    row(id: SharedMenuRowId, texts: TranslationFunctions): SharedMenuRow;
+    groupTitle(id: SharedMenuGroupId, texts: TranslationFunctions): string;
+    /** `undefined` for a status the extension does not list: upstream's row stays. */
+    status(status: AvailabilityStatus, texts: TranslationFunctions): SharedStatusRow | undefined;
+}
+
+let sharedMenu: SharedMenuExtension | undefined;
+
+/** Registers what the extension says about the shared rows. A later registration replaces it. */
+export function registerSharedMenu(extension: SharedMenuExtension): void {
+    sharedMenu = extension;
+}
+
+/** The row as the extension shows it, or `upstream` (the row as upstream's menu always drew it) with none registered. */
+export function sharedMenuRow(
+    id: SharedMenuRowId,
+    upstream: SharedMenuRow,
+    texts: TranslationFunctions,
+): SharedMenuRow {
+    return sharedMenu?.row(id, texts) ?? upstream;
+}
+
+/** The group's title as the extension writes it, or `upstream` with none registered. */
+export function sharedMenuGroupTitle(id: SharedMenuGroupId, upstream: string, texts: TranslationFunctions): string {
+    return sharedMenu?.groupTitle(id, texts) ?? upstream;
+}
+
+/** The status row as the extension shows it, or `upstream` with none registered or for a status it does not list. */
+export function sharedStatusRow(
+    status: AvailabilityStatus,
+    upstream: SharedStatusRow,
+    texts: TranslationFunctions,
+): SharedStatusRow {
+    return sharedMenu?.status(status, texts) ?? upstream;
+}
 
 /** What the scene shows an extension on each frame. */
 export interface SceneFrameContext {

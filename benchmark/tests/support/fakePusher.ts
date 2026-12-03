@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
@@ -76,6 +77,7 @@ export async function startFakePusher(mode: "accept" | "reject", options: { anno
         response.statusCode = 404;
         response.end();
     });
+    await once(http.listen(0, "127.0.0.1"), "listening");
     const sockets = new WebSocketServer({ server: http, path: "/ws/room" });
     const sendTo = (socket: WebSocket, frame: Uint8Array) => {
         if (socket.readyState === WebSocket.OPEN) {
@@ -225,7 +227,6 @@ export async function startFakePusher(mode: "accept" | "reject", options: { anno
             }
         });
     });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
     return {
         url,

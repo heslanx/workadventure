@@ -67,14 +67,202 @@ const BATCH_MESSAGE_TAG = 0x0a; // ServerToClientMessage.batchMessage: field 1, 
  * given, so the batch of a socket keeps the sub-messages it is made of (its group updates are conflated on them).
  */
 const sharedEntries = new WeakMap<SubMessage, Uint8Array>();
+const ENCODED_ENTRY = Symbol("encodedBatchEntry");
+type EncodedSubMessage = SubMessage & { [ENCODED_ENTRY]?: Uint8Array };
+
+function getEncodedEntry(subMessage: SubMessage): Uint8Array | undefined {
+    return (subMessage as EncodedSubMessage)[ENCODED_ENTRY] ?? sharedEntries.get(subMessage);
+}
 
 /**
  * Encodes a sub-message that is sent to several sockets, once. Every batch it is added to is given these bytes
  * instead of encoding the sub-message again. The sub-message must not be modified afterwards.
  */
 export function encodeOnce(subMessage: SubMessage): SubMessage {
-    sharedEntries.set(subMessage, encodeEntries([subMessage]));
+    if (getEncodedEntry(subMessage) !== undefined) {
+        return subMessage;
+    }
+    const encoded = encodeEntries([subMessage]);
+    if (Object.isExtensible(subMessage)) {
+        Object.defineProperty(subMessage, ENCODED_ENTRY, {
+            value: encoded,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        });
+    } else {
+        sharedEntries.set(subMessage, encoded);
+    }
     return subMessage;
+}
+
+export interface BatchCaseCount {
+    readonly type: string;
+    readonly messages: number;
+    readonly bytes: number;
+}
+
+interface CachedBatchBody {
+    readonly messages: readonly SubMessage[];
+    readonly bodyBytes: Uint8Array;
+    readonly counts: readonly BatchCaseCount[];
+    readonly entrySizes: readonly number[];
+}
+
+const MAX_CACHED_BODIES = 4;
+const cachedBodies: CachedBatchBody[] = [];
+let cachedBodyWriteIndex = 0;
+let lastBatchCounts: readonly BatchCaseCount[] | undefined;
+
+export function getLastBatchCounts(): readonly BatchCaseCount[] | undefined {
+    return lastBatchCounts;
+}
+
+function frameFromBody(nonce: number, bodyBytes: Uint8Array): Uint8Array<ArrayBuffer> {
+    const nonceLength = nonce === 0 ? 0 : 1 + varintLength(nonce);
+    const frame = new Uint8Array(nonceLength + bodyBytes.length);
+    if (nonce !== 0) {
+        frame[0] = NONCE_TAG;
+        writeVarint(frame, 1, nonce);
+    }
+    frame.set(bodyBytes, nonceLength);
+    return frame;
+}
+
+/**
+ * Builds a batch frame reusing a cached encoded body (`ServerToClientMessage` + `BatchMessage` wrapper + entries) and
+ * per-case byte/message counts when every sub-message in `subMessages` was prepared with `encodeOnce`. Returns
+ * `undefined` if any sub-message is uncached, so the caller can fall back to `encodeBatchFrame`.
+ */
+export function encodeBatchFrameFromCache(
+    nonce: number,
+    subMessages: readonly SubMessage[],
+    entryBytes?: number[],
+): { frame: Uint8Array<ArrayBuffer>; counts: readonly BatchCaseCount[] } | undefined {
+    if (!Number.isInteger(nonce) || nonce < 0 || nonce > 0xffffffff) {
+        throw new Error("nonce out of uint32 range");
+    }
+    const len = subMessages.length;
+    if (len === 0) {
+        return undefined;
+    }
+
+    const first = subMessages[0];
+    const last = subMessages[len - 1];
+    const mid = subMessages[len >> 1];
+    for (let c = 0; c < cachedBodies.length; c++) {
+        const entry = cachedBodies[c];
+        const msgs = entry.messages;
+        if (msgs.length === len && msgs[0] === first && msgs[len - 1] === last && msgs[len >> 1] === mid) {
+            let match = true;
+            for (let i = 1; i < len - 1; i++) {
+                if (msgs[i] !== subMessages[i]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                if (entryBytes !== undefined) {
+                    entryBytes.length = len;
+                    const sizes = entry.entrySizes;
+                    for (let i = 0; i < len; i++) {
+                        entryBytes[i] = sizes[i];
+                    }
+                }
+                return { frame: frameFromBody(nonce, entry.bodyBytes), counts: entry.counts };
+            }
+        }
+    }
+
+    const entries = entriesScratch;
+    entries.length = 0;
+    let batchLength = 0;
+    const counts: BatchCaseCount[] = [];
+    const sizes: number[] | undefined = entryBytes !== undefined ? entryBytes : undefined;
+    if (sizes !== undefined) {
+        sizes.length = 0;
+    }
+    const storedSizes = new Array<number>(len);
+    let runType: string | undefined;
+    let runMessages = 0;
+    let runBytes = 0;
+
+    for (let i = 0; i < len; i++) {
+        const subMessage = subMessages[i];
+        const shared = getEncodedEntry(subMessage);
+        if (shared === undefined) {
+            entries.length = 0;
+            if (sizes !== undefined) {
+                sizes.length = 0;
+            }
+            return undefined;
+        }
+        entries.push(shared);
+        const slen = shared.length;
+        storedSizes[i] = slen;
+        if (sizes !== undefined) {
+            sizes.push(slen);
+        }
+        batchLength += slen;
+        const type = subMessage.message?.$case;
+        if (type !== runType) {
+            if (runType !== undefined) {
+                counts.push({ type: runType, messages: runMessages, bytes: runBytes });
+            }
+            runType = type;
+            runMessages = 0;
+            runBytes = 0;
+        }
+        if (type !== undefined) {
+            runMessages += 1;
+            runBytes += slen;
+        }
+    }
+    if (runType !== undefined) {
+        counts.push({ type: runType, messages: runMessages, bytes: runBytes });
+    }
+
+    const nonceLength = nonce === 0 ? 0 : 1 + varintLength(nonce);
+    const messageLength = 1 + varintLength(batchLength) + batchLength;
+    const bodyLength = 1 + varintLength(messageLength) + messageLength;
+    const frame = new Uint8Array(nonceLength + bodyLength);
+    let offset = 0;
+    if (nonce !== 0) {
+        frame[offset++] = NONCE_TAG;
+        offset = writeVarint(frame, offset, nonce);
+    }
+    frame[offset++] = MESSAGE_TAG;
+    offset = writeVarint(frame, offset, messageLength);
+    frame[offset++] = BATCH_MESSAGE_TAG;
+    offset = writeVarint(frame, offset, batchLength);
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const elen = entry.length;
+        if (elen <= 32) {
+            for (let j = 0; j < elen; j++) {
+                frame[offset + j] = entry[j];
+            }
+        } else {
+            frame.set(entry, offset);
+        }
+        offset += elen;
+    }
+    entries.length = 0;
+
+    const cachedEntry: CachedBatchBody = {
+        messages: subMessages.slice(),
+        bodyBytes: frame.subarray(nonceLength),
+        counts,
+        entrySizes: storedSizes,
+    };
+    if (cachedBodies.length < MAX_CACHED_BODIES) {
+        cachedBodies.push(cachedEntry);
+    } else {
+        cachedBodies[cachedBodyWriteIndex] = cachedEntry;
+        cachedBodyWriteIndex = (cachedBodyWriteIndex + 1) % MAX_CACHED_BODIES;
+    }
+
+    return { frame, counts };
 }
 
 // Scratch for encodeBatchFrame: the entries of the frame being built, and the sub-messages that were not encoded once
@@ -99,6 +287,12 @@ export function encodeBatchFrame(
     if (!Number.isInteger(nonce) || nonce < 0 || nonce > 0xffffffff) {
         throw new Error("nonce out of uint32 range");
     }
+    const cached = encodeBatchFrameFromCache(nonce, subMessages, entryBytes);
+    if (cached !== undefined) {
+        lastBatchCounts = cached.counts;
+        return cached.frame;
+    }
+    lastBatchCounts = undefined;
     const entries = entriesScratch;
     const notShared = notSharedScratch;
     entries.length = 0;
@@ -120,7 +314,7 @@ export function encodeBatchFrame(
         notShared.length = 0;
     };
     for (const subMessage of subMessages) {
-        const shared = sharedEntries.get(subMessage);
+        const shared = getEncodedEntry(subMessage);
         if (shared === undefined) {
             notShared.push(subMessage);
             continue;

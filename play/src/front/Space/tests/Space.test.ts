@@ -9,6 +9,8 @@ import type { SpaceState } from "@workadventure/shared-utils";
 import { emptySpaceState } from "@workadventure/shared-utils";
 import { get, writable } from "svelte/store";
 import { Space } from "../Space";
+import { CharacterLayerManager } from "../../Phaser/Entity/CharacterLayerManager";
+import { ABSOLUTE_PUSHER_URL } from "../../Enum/ComputedConst";
 import { SpaceNameIsEmptyError } from "../Errors/SpaceError";
 import type { RoomConnection } from "../../Connection/RoomConnection";
 import { recordingStore } from "../../Stores/RecordingStore";
@@ -796,6 +798,37 @@ describe("Space test", () => {
         const result = space.getMetadata();
 
         expect(result).toStrictEqual(newMetadata);
+    });
+
+    it("replaces texture layers and refreshes a subscribed user picture", async () => {
+        const snapshots = vi
+            .spyOn(CharacterLayerManager, "wokaBase64")
+            .mockResolvedValueOnce("old-picture")
+            .mockResolvedValueOnce("new-picture");
+        const space = await Space.create("space-name", FilterType.ALL_USERS, defaultRoomConnectionMock, [], signal);
+        const user = space.addUser(
+            createSpaceUser({
+                spaceUserId: "avatar-user",
+                characterTextures: [{ id: "old", url: "resources/old.png" }],
+            }),
+        );
+        const pictures: (string | undefined)[] = [];
+        const unsubscribe = user.pictureStore.subscribe((picture) => pictures.push(picture));
+        await vi.waitFor(() => expect(pictures).toContain("old-picture"));
+        space.updateUserData(
+            createSpaceUser({
+                spaceUserId: "avatar-user",
+                characterTextures: [{ id: "new", url: "resources/new.png" }],
+            }),
+            ["characterTextures"],
+        );
+        await vi.waitFor(() => expect(pictures).toContain("new-picture"));
+        expect(user.characterTextures).toEqual([{ id: "new", url: "resources/new.png" }]);
+        expect(snapshots).toHaveBeenLastCalledWith([
+            { id: "new", url: new URL("resources/new.png", ABSOLUTE_PUSHER_URL).toString() },
+        ]);
+        unsubscribe();
+        snapshots.mockRestore();
     });
 
     it("should report a remote speaker on air, on the edges only", async () => {

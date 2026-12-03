@@ -635,5 +635,164 @@ describe("CpuTracker", () => {
                 expect(() => new CpuTracker({ cores, source: "test" }), String(cores)).toThrow(/positive number/);
             }
         });
+
+        it("should ignore 1-4 consecutive 100 ms spikes above threshold and require 5 consecutive samples to overheat and to clear", () => {
+            let nowNs = 0n;
+            let cpuUs = 0;
+            vi.spyOn(process.hrtime, "bigint").mockImplementation(() => nowNs);
+            vi.spyOn(process, "cpuUsage").mockImplementation((previous?: NodeJS.CpuUsage) =>
+                previous ? { user: cpuUs - previous.user, system: -previous.system } : { user: cpuUs, system: 0 },
+            );
+            vi.useFakeTimers({ toFake: ["setInterval"] });
+
+            const tracker = new CpuTracker({ cores: 1, source: "test" });
+            const advance = (coresUsed: number) => {
+                nowNs += 100_000_000n;
+                cpuUs += coresUsed * 100_000;
+                vi.advanceTimersByTime(100);
+            };
+
+            // Warm up baseline below threshold (5 ticks at 20%).
+            for (let i = 0; i < 5; i++) {
+                advance(0.2);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+
+            // 4 consecutive ticks with rolling 500 ms average > 80% do not trip overheat.
+            for (let i = 0; i < 4; i++) {
+                advance(5.0);
+                expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+
+            // Calm ticks bring rolling average and consecutive counter back down.
+            for (let i = 0; i < 5; i++) {
+                advance(0.1);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+
+            // 5 consecutive ticks > 80% DO trip overheat on the 5th tick.
+            for (let i = 0; i < 4; i++) {
+                advance(5.0);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+            advance(1.0);
+            expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+            expect(tracker.isOverHeating()).toBe(true);
+
+            // 4 sub-threshold ticks do not clear overheat prematurely; the 5th does.
+            for (let i = 0; i < 5; i++) {
+                advance(0.0);
+            }
+            // Rolling average dropped <= 80% after 5th idle tick; first 4 <=80% ticks must stay overheated.
+            // Reset to a known >80% steady state then step 0% carefully:
+            const tracker2 = new CpuTracker({ cores: 1, source: "test" });
+            for (let i = 0; i < 5; i++) {
+                advance(1.0); // 100% rolling
+            }
+            expect(tracker2.isOverHeating()).toBe(true);
+            // 5 ticks of 0% drop the rolling average below 80% once the oldest samples age out:
+            // tick 1: 80%, tick 2: 60%, tick 3: 40%, tick 4: 20%, tick 5: 0%
+            // Ticks 1..4 (3 ticks <= 80%, only 4 total) must remain overHeating: true; tick 5 clears.
+            advance(0.0); // 80% (consecutive <=80%: 1)
+            expect(tracker2.isOverHeating()).toBe(true);
+            advance(0.0); // 60% (consecutive <=80%: 2)
+            expect(tracker2.isOverHeating()).toBe(true);
+            advance(0.0); // 40% (consecutive <=80%: 3)
+            expect(tracker2.isOverHeating()).toBe(true);
+            advance(0.0); // 20% (consecutive <=80%: 4)
+            expect(tracker2.isOverHeating()).toBe(true);
+            advance(0.0); // 0% (consecutive <=80%: 5 -> clears!)
+            expect(tracker2.isOverHeating()).toBe(false);
+        });
+
+        it("should trip overheat on sustained oscillating >80% rolling average while still rejecting 1-4 tick spikes", () => {
+            let nowNs = 0n;
+            let cpuUs = 0;
+            vi.spyOn(process.hrtime, "bigint").mockImplementation(() => nowNs);
+            vi.spyOn(process, "cpuUsage").mockImplementation((previous?: NodeJS.CpuUsage) =>
+                previous ? { user: cpuUs - previous.user, system: -previous.system } : { user: cpuUs, system: 0 },
+            );
+            vi.useFakeTimers({ toFake: ["setInterval"] });
+
+            const tracker = new CpuTracker({ cores: 1, source: "test" });
+            const advance = (coresUsed: number) => {
+                nowNs += 100_000_000n;
+                cpuUs += coresUsed * 100_000;
+                vi.advanceTimersByTime(100);
+            };
+
+            // Warm up at 20% for 5 ticks.
+            for (let i = 0; i < 5; i++) {
+                advance(0.2);
+            }
+
+            // Single 500% spike keeps rolling mean > 80% for 5 ticks, must NOT trip overheat.
+            advance(5.0);
+            expect(tracker.getCpuPercent()).toBe(116);
+            expect(tracker.isOverHeating()).toBe(false);
+            for (let i = 0; i < 4; i++) {
+                advance(0.2);
+                expect(tracker.getCpuPercent()).toBe(116);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+            advance(0.2);
+            expect(tracker.getCpuPercent()).toBe(20);
+            expect(tracker.isOverHeating()).toBe(false);
+
+            // 4-tick 500% spike followed by 10% calm ticks keeps rolling mean > 80% for 8 ticks, must NOT trip.
+            for (let i = 0; i < 4; i++) {
+                advance(5.0);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+            for (let i = 0; i < 4; i++) {
+                advance(0.1);
+                expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+            advance(0.1);
+            expect(tracker.getCpuPercent()).toBe(10);
+            expect(tracker.isOverHeating()).toBe(false);
+
+            // Sustained oscillating [150%, 70%] (~110% rolling mean) never has 2 consecutive >80% samples,
+            // yet must trip overheat once rolling average stays >80% for 10 consecutive ticks.
+            advance(1.5); // [10,10,10,10,150] -> 38%
+            advance(0.7); // [10,10,10,150,70] -> 50%
+            advance(1.5); // [10,10,150,70,150] -> 78%
+            expect(tracker.isOverHeating()).toBe(false);
+            // Next 9 ticks keep rolling avg > 80% without tripping yet (ticks 1..9: 90, 118, 102, ...).
+            for (let i = 0; i < 9; i++) {
+                advance(i % 2 === 0 ? 0.7 : 1.5);
+                expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+                expect(tracker.isOverHeating()).toBe(false);
+            }
+            // 10th consecutive tick with rolling avg > 80% trips overheat.
+            advance(1.5); // [150,70,150,70,150] -> 118%
+            expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+            expect(tracker.isOverHeating()).toBe(true);
+
+            // Continued oscillation keeps rolling avg > 80%, so 70% ticks do NOT clear overheat.
+            for (let i = 0; i < 10; i++) {
+                advance(i % 2 === 0 ? 0.7 : 1.5);
+                expect(tracker.getCpuPercent()).toBeGreaterThan(80);
+                expect(tracker.isOverHeating()).toBe(true);
+            }
+
+            // Recovery requires 5 consecutive ticks where rolling avg <= 80%.
+            // Window before drop is [150, 70, 150, 70, 150] (avg 118%).
+            advance(0.0); // [70, 150, 70, 150, 0] -> 88% (>80, consecutiveNormal = 0)
+            expect(tracker.getCpuPercent()).toBe(88);
+            expect(tracker.isOverHeating()).toBe(true);
+            advance(0.0); // [150, 70, 150, 0, 0] -> 74% (<=80, 1)
+            expect(tracker.isOverHeating()).toBe(true);
+            advance(0.0); // [70, 150, 0, 0, 0] -> 44% (<=80, 2)
+            expect(tracker.isOverHeating()).toBe(true);
+            advance(0.0); // [150, 0, 0, 0, 0] -> 30% (<=80, 3)
+            expect(tracker.isOverHeating()).toBe(true);
+            advance(0.0); // [0, 0, 0, 0, 0] -> 0% (<=80, 4)
+            expect(tracker.isOverHeating()).toBe(true);
+            advance(0.0); // [0, 0, 0, 0, 0] -> 0% (<=80, 5 -> clears!)
+            expect(tracker.isOverHeating()).toBe(false);
+        });
     });
 });

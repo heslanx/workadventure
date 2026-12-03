@@ -3,9 +3,10 @@
  * `Gate1Session`. The sequence and the judgement are in gate1.ts, which has the tests: nothing here is covered by a test
  * that runs a browser.
  */
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Page, Response } from "@playwright/test";
 import type { Gate1Config } from "./args";
 import { launchBrowser, loadPlaywright } from "./browser";
 import { canaryExpression } from "./canary";
@@ -216,6 +217,16 @@ async function growWindowToDrawingBuffer(
     return page.viewportSize() ?? GATE1.viewport;
 }
 
+export function requireEntryHash(actual: string | null, expected: string | undefined): void {
+    if (expected === undefined) return;
+    if (!/^[a-f0-9]{64}$/i.test(expected)) {
+        throw new Gate1InvalidRun("FRAME_PROBE_EXPECT_ENTRY_SHA256 must be a SHA-256 hex digest");
+    }
+    if (actual !== expected.toLowerCase()) {
+        throw new Gate1InvalidRun(`expected entry SHA-256 ${expected}, received ${actual ?? "no production entry"}`);
+    }
+}
+
 export async function runGate1(config: Gate1Config, outDir: string, log: (line: string) => void): Promise<number> {
     mkdirSync(outDir, { recursive: true });
     const playwright = await loadPlaywright(config.browser.playwrightDir);
@@ -245,6 +256,16 @@ export async function runGate1(config: Gate1Config, outDir: string, log: (line: 
             localStorage.removeItem("konclui.fx.off");
         }, roomStorage);
         const page = await context.newPage();
+        const entries = new Map<string, Response>();
+        const collectEntry = (response: Response) => {
+            if (
+                response.request().resourceType() === "script" &&
+                /\/assets\/main-[^/]+\.js$/.test(new URL(response.url()).pathname)
+            ) {
+                entries.set(response.url(), response);
+            }
+        };
+        page.on("response", collectEntry);
         const pageErrors: string[] = [];
         page.on("pageerror", (error) => pageErrors.push(error.message));
         try {
@@ -253,10 +274,26 @@ export async function runGate1(config: Gate1Config, outDir: string, log: (line: 
             // A client without the ?phaserMode=webgl2 case throws at start and never shows the room: say so
             const problem = phaserModeProblem(pageErrors);
             throw problem ? new Error(problem, { cause: error }) : error;
+        } finally {
+            page.off("response", collectEntry);
         }
+        const { entryUrl, protocol } = await page.evaluate(() => ({
+            entryUrl: Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]')).find(
+                (script) => /\/assets\/main-[^/]+\.js$/.test(new URL(script.src).pathname),
+            )?.src,
+            protocol: document.querySelector('meta[name="wa-api-version"]')?.getAttribute("content") ?? null,
+        }));
+        const response = entryUrl && entries.get(entryUrl);
+        const entryHash = response
+            ? await response
+                  .body()
+                  .then((body) => createHash("sha256").update(body).digest("hex"))
+                  .catch(() => null)
+            : null;
+        const build = { entry: entryUrl ? new URL(entryUrl).pathname : null, sha256: entryHash, protocol };
         await page.evaluate(() => (globalThis as unknown as Bridge).__gate1Hooks().sizeBenchToViewport());
         const windowSize = await growWindowToDrawingBuffer(page, log);
-        return { context, page, windowSize };
+        return { context, page, windowSize, build };
     };
     try {
         const room = await openRoom(storage);
@@ -265,6 +302,7 @@ export async function runGate1(config: Gate1Config, outDir: string, log: (line: 
         let avatarFlags: unknown;
         return await runGate1Report(
             async () => {
+                requireEntryHash(room.build.sha256, process.env.FRAME_PROBE_EXPECT_ENTRY_SHA256);
                 avatarFlags = await page.evaluate(() =>
                     (globalThis as unknown as Bridge).__gate1Hooks().getAvatarFlags?.(),
                 );
@@ -288,6 +326,10 @@ export async function runGate1(config: Gate1Config, outDir: string, log: (line: 
                         "control: entering the room again in a fresh browser context with the shading off (konclui.fx.rim=0)",
                     );
                     const controlRoom = await openRoom({ ...storage, "konclui.fx.rim": "0" });
+                    requireEntryHash(
+                        controlRoom.build.sha256,
+                        room.build.sha256 ?? process.env.FRAME_PROBE_EXPECT_ENTRY_SHA256,
+                    );
                     mkdirSync(join(outDir, "control"), { recursive: true });
                     const control = await measureGate1(sessionOn(controlRoom.page, join(outDir, "control")), options);
                     return { ...measured, control: { captures: control.captures } };
@@ -303,7 +345,15 @@ export async function runGate1(config: Gate1Config, outDir: string, log: (line: 
             // URL it ended on (after any redirect of the room) and the window, so that a later number can be tied to its
             // configuration
             () => ({
-                engine: { storage, avatarFlags, requestedUrl: url.href, finalUrl, window: windowSize },
+                engine: {
+                    build: room.build,
+                    browser: browser.version(),
+                    storage,
+                    avatarFlags,
+                    requestedUrl: url.href,
+                    finalUrl,
+                    window: windowSize,
+                },
             }),
             setup,
         );

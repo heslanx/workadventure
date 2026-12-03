@@ -431,4 +431,56 @@ describe("Zone events written to a pusher's room stream", () => {
         // One write per 50 ms window, whatever the number of events: unbatched this is 1,500 per second.
         expect(fake.writes.length).toBeLessThanOrEqual((SECONDS * 1000) / BATCH_INTERVAL_MS + 1);
     }, 120_000);
+
+    it("coalesces rapid setAreaPropertyVariable flips within one 50 ms window to the latest value per (areaId, propertyId, key)", async () => {
+        const { room } = await createRoom();
+        const fake = createFakeRoomSocket();
+        room.addRoomListener(fake.socket);
+        fake.writes.length = 0;
+
+        // Flip the same key multiple times and set a second distinct key inside one 50 ms batch window.
+        expect(room.setAreaPropertyVariable("booth-1", "prop-1", "maxUsersReached", "true")).toBe(true);
+        expect(room.setAreaPropertyVariable("booth-1", "prop-1", "maxUsersReached", "false")).toBe(true);
+        expect(room.setAreaPropertyVariable("booth-1", "prop-1", "maxUsersReached", "true")).toBe(true);
+        expect(room.setAreaPropertyVariable("booth-2", "prop-2", "maxUsersReached", "true")).toBe(true);
+
+        // Nothing emitted before the 50 ms batch window closes.
+        vi.advanceTimersByTime(BATCH_INTERVAL_MS - 1);
+        expect(fake.writes).toHaveLength(0);
+
+        // After the 50 ms batch window closes, one write contains only the latest value for each unique key.
+        vi.advanceTimersByTime(1);
+        expect(fake.writes).toHaveLength(1);
+        const items = fake.writes[0].payload
+            .map((msg) => msg.message)
+            .filter((m): m is NonNullable<typeof m> => m !== undefined);
+        expect(items).toHaveLength(2);
+        expect(items).toEqual([
+            {
+                $case: "areaPropertyVariableMessage",
+                areaPropertyVariableMessage: {
+                    areaId: "booth-1",
+                    propertyId: "prop-1",
+                    key: "maxUsersReached",
+                    value: "true",
+                },
+            },
+            {
+                $case: "areaPropertyVariableMessage",
+                areaPropertyVariableMessage: {
+                    areaId: "booth-2",
+                    propertyId: "prop-2",
+                    key: "maxUsersReached",
+                    value: "true",
+                },
+            },
+        ]);
+
+        // Pending timer is cleared cleanly on destroy without emitting into a torn-down room.
+        fake.writes.length = 0;
+        room.setAreaPropertyVariable("booth-1", "prop-1", "maxUsersReached", "false");
+        room.destroy();
+        vi.advanceTimersByTime(BATCH_INTERVAL_MS * 2);
+        expect(fake.writes).toHaveLength(0);
+    });
 });

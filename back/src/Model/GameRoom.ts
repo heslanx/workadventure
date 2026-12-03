@@ -37,6 +37,7 @@ import {
     PUBLIC_MAP_STORAGE_URL,
     SECRET_JITSI_KEY,
     STORE_VARIABLES_FOR_LOCAL_MAPS,
+    ZONE_MESSAGES_BATCH_INTERVAL_MS,
 } from "../Enum/EnvironmentVariable";
 import type { Admin } from "../Model/Admin";
 import type { PositionInterface } from "../Model/PositionInterface";
@@ -95,6 +96,11 @@ export class GameRoom implements BrothersFinder {
 
     // Ephemeral variables attached to area properties (not persisted)
     private readonly areaPropertyVariablesManager = new AreaPropertyVariablesManager();
+    private readonly pendingAreaPropertyVariables = new Map<
+        string,
+        { areaId: string; propertyId: string; key: string; value: string }
+    >();
+    private areaPropertyVariableFlushTimer: NodeJS.Timeout | undefined;
     private readonly wamManager?: WamManager;
     private versionNumber = 1;
     private nextUserId = 1;
@@ -816,20 +822,48 @@ export class GameRoom implements BrothersFinder {
             return false;
         }
 
-        // Broadcast the change to all room listeners
-        this.sendSubMessageToRoom({
-            message: {
-                $case: "areaPropertyVariableMessage",
-                areaPropertyVariableMessage: {
-                    areaId,
-                    propertyId,
-                    key,
-                    value,
-                },
-            },
+        // Coalesce rapid flips (e.g. maxUsersReached across focus booths) inside Back's room batch window
+        // so Pusher receives at most one latest state per (areaId, propertyId, key) per window.
+        this.pendingAreaPropertyVariables.set(`${areaId}\0${propertyId}\0${key}`, {
+            areaId,
+            propertyId,
+            key,
+            value,
         });
+        if (this.areaPropertyVariableFlushTimer === undefined) {
+            this.areaPropertyVariableFlushTimer = setTimeout(() => {
+                this.flushPendingAreaPropertyVariables();
+            }, ZONE_MESSAGES_BATCH_INTERVAL_MS);
+        }
 
         return true;
+    }
+
+    private flushPendingAreaPropertyVariables(): void {
+        this.areaPropertyVariableFlushTimer = undefined;
+        if (this.pendingAreaPropertyVariables.size === 0) {
+            return;
+        }
+        const payload: SubToPusherRoomMessage[] = [];
+        for (const { areaId, propertyId, key, value } of this.pendingAreaPropertyVariables.values()) {
+            payload.push({
+                message: {
+                    $case: "areaPropertyVariableMessage",
+                    areaPropertyVariableMessage: {
+                        areaId,
+                        propertyId,
+                        key,
+                        value,
+                    },
+                },
+            });
+        }
+        this.pendingAreaPropertyVariables.clear();
+        for (const socket of this.roomListeners) {
+            if (!socket.writableEnded && !socket.destroyed) {
+                socket.write({ payload });
+            }
+        }
     }
 
     /**
@@ -1644,6 +1678,11 @@ export class GameRoom implements BrothersFinder {
     }
 
     public destroy(): void {
+        if (this.areaPropertyVariableFlushTimer !== undefined) {
+            clearTimeout(this.areaPropertyVariableFlushTimer);
+            this.areaPropertyVariableFlushTimer = undefined;
+        }
+        this.pendingAreaPropertyVariables.clear();
         this._destroyRoomStream.next();
         this.wamManager?.destroy();
         this._userMoveStream.complete();

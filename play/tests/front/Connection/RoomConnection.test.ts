@@ -29,6 +29,7 @@ vi.mock("../../../src/front/Stores/MegaphoneStore", () => ({}));
 vi.mock("../../../src/front/Components/ActionBar/MenuIcons/megaphoneActions", () => ({}));
 
 import { RoomConnection } from "../../../src/front/Connection/RoomConnection";
+import { ABSOLUTE_PUSHER_URL } from "../../../src/front/Enum/ComputedConst";
 import { WorkAdventureWebSocket } from "../../../src/front/Connection/WorkAdventureWebSocket";
 
 class FakeWebSocket extends EventTarget {
@@ -41,6 +42,24 @@ class FakeWebSocket extends EventTarget {
 describe("RoomConnection", () => {
     afterEach(() => {
         WorkAdventureWebSocket.setWebsocketFactory(null);
+    });
+
+    it("resolves catalog texture URLs against the pusher for every joined snapshot", () => {
+        const roomConnectionProto = RoomConnection.prototype as unknown as {
+            mapWokaTextureToResourceDescription(texture: { id: string; url: string }): { id: string; url: string };
+        };
+        expect(
+            roomConnectionProto.mapWokaTextureToResourceDescription({ id: "body", url: "resources/body.png" }),
+        ).toEqual({
+            id: "body",
+            url: new URL("resources/body.png", ABSOLUTE_PUSHER_URL).toString(),
+        });
+        expect(
+            roomConnectionProto.mapWokaTextureToResourceDescription({
+                id: "private",
+                url: "https://cdn.example/private.png",
+            }).url,
+        ).toBe("https://cdn.example/private.png");
     });
 
     it("does not leave an unhandled rejection when the socket is lost before the room is joined", async () => {

@@ -19,8 +19,21 @@ export const axiosWithRetry = axios.create({
     baseURL: ABSOLUTE_PUSHER_URL,
 });
 
+/**
+ * How many times a failed request is sent again before the failure reaches the caller (eight tries in all). The waits
+ * double from 0.2 s to 12.8 s (see `retryDelay`), so a member who cannot reach the server gets the error screen, with
+ * its reload button, after about half a minute. With no bound the page stayed on the logo for ever while the console
+ * repeated the failed request (`/map` blocked by CORS, a server that is down).
+ */
+export const MAX_RETRIES = 7;
+
 axiosRetry(axiosWithRetry, {
-    retries: Number.MAX_SAFE_INTEGER,
+    retries: MAX_RETRIES,
+    // The toast says "retrying automatically": once the retries are spent that is no longer true, and the caller
+    // (EntryScene for `/map`) raises the error screen in its place.
+    onMaxRetryTimesExceeded: () => {
+        hideConnectionIssueMessage();
+    },
     shouldResetTimeout: true,
     retryDelay: (retryCount: number) => {
         const time = exponentialDelay(retryCount);

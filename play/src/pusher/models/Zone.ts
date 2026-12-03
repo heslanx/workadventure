@@ -22,9 +22,12 @@ import type {
 import { AvailabilityStatus } from "@workadventure/messages";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 import { encodeOnce } from "../services/BatchFrame";
+import { AVATAR_UPDATE_VARIABLE, parseAvatarTextures } from "../../common/AvatarUpdate";
 
 export interface ZoneEventListener {
     onUserEnters(user: UserDescriptor, listener: PusherWebSocket): void;
+    onUserAvatarUpdate?(user: UserDescriptor, listener: PusherWebSocket): void;
+    resolveUserAvatar?(roomId: string, userUuid: string, ids: string[]): Promise<CharacterTextureMessage[] | undefined>;
     onUserMoves(user: UserDescriptor, listener: PusherWebSocket): void;
     onUserLeaves(userId: number, listener: PusherWebSocket): void;
     /**
@@ -50,6 +53,10 @@ export class UserDescriptor {
     private userJoinedSubMessage: SubMessage | undefined;
     private joinedAtMoveVersion = -1;
     private userMovedSubMessage: SubMessage | undefined;
+    /** Incremented whenever a UserDescriptor that was flagged stationary moves again. */
+    public static stationaryWakeupSeq = 0;
+    /** Whether at least one ViewerBudget currently caches this user as stationary. */
+    public watchedStationary = false;
     /** Counts the moves this descriptor took, so that a socket can tell whether it has sent the latest. */
     public moveVersion = 0;
     /**
@@ -132,6 +139,16 @@ export class UserDescriptor {
         );
     }
 
+    public getUserUuid(): string {
+        return this.userUuid;
+    }
+
+    public setCharacterTextures(textures: CharacterTextureMessage[]): void {
+        this.characterTextures = textures;
+        this.joinedMessage.characterTextures = textures;
+        this.userJoinedSubMessage = undefined;
+    }
+
     public update(userMovedMessage: UserMovedMessage): void {
         const position = userMovedMessage.position;
         if (position === undefined) {
@@ -143,6 +160,10 @@ export class UserDescriptor {
         this.position.moving = position.moving;
         this.moveVersion++;
         this.userMovedSubMessage = undefined;
+        if (this.watchedStationary) {
+            this.watchedStationary = false;
+            UserDescriptor.stationaryWakeupSeq++;
+        }
     }
 
     public updateDetails(playerDetails: SetPlayerDetailsMessage): void {
@@ -334,6 +355,8 @@ export class Zone {
     private users: Map<number, UserDescriptor> = new Map<number, UserDescriptor>();
     private groups: Map<number, GroupDescriptor> = new Map<number, GroupDescriptor>();
     private listeners: Set<PusherWebSocket> = new Set<PusherWebSocket>();
+    private avatarVersions = new WeakMap<UserDescriptor, number>();
+    private acceptedAvatarVersions = new WeakMap<UserDescriptor, number>();
 
     constructor(
         private socketListener: ZoneEventListener,
@@ -349,6 +372,7 @@ export class Zone {
 
         const fromZone = message.fromZone;
         this.notifyUserEnter(userDescriptor, fromZone);
+        this.refreshAvatar(userDescriptor, message.variables[AVATAR_UPDATE_VARIABLE]);
     }
 
     public handleGroupUpdateZone(message: GroupUpdateZoneMessage): void {
@@ -435,6 +459,42 @@ export class Zone {
 
         userDescriptor.updateDetails(details);
         this.notifyPlayerDetailsUpdated(message);
+        if (details.setVariable?.name === AVATAR_UPDATE_VARIABLE) {
+            this.refreshAvatar(userDescriptor, details.setVariable.value);
+        }
+    }
+
+    private refreshAvatar(user: UserDescriptor, value: string | undefined): void {
+        if (!value || value.length > 16384) return;
+        let ids: string[];
+        try {
+            const textures = parseAvatarTextures(JSON.parse(value));
+            if (!textures) return;
+            ids = textures.map((texture) => texture.id);
+        } catch {
+            return;
+        }
+        const listener = this.listeners.values().next().value;
+        if (!listener) return;
+        const promise = this.socketListener.resolveUserAvatar?.(listener.getUserData().roomId, user.getUserUuid(), ids);
+        if (!promise) return;
+        const version = (this.avatarVersions.get(user) ?? 0) + 1;
+        this.avatarVersions.set(user, version);
+        promise
+            .then((textures) => {
+                if (
+                    !textures ||
+                    (this.acceptedAvatarVersions.get(user) ?? 0) >= version ||
+                    this.users.get(user.userId) !== user
+                )
+                    return;
+                this.acceptedAvatarVersions.set(user, version);
+                user.setCharacterTextures(textures);
+                for (const watcher of this.listeners) {
+                    if (userIdOf(watcher) !== user.userId) this.socketListener.onUserAvatarUpdate?.(user, watcher);
+                }
+            })
+            .catch((error) => console.error("Unable to resolve remote avatar", error));
     }
 
     public hasListeners(): boolean {
@@ -545,6 +605,10 @@ export class Zone {
             this.socketListener.onUserMovesBulk(userDescriptor, this.listeners);
             return;
         }
+        if (this.listeners.size === 0) {
+            return;
+        }
+        encodeOnce(userDescriptor.toUserMovedSubMessage());
         for (const listener of this.listeners) {
             if (userIdOf(listener) === userDescriptor.userId) {
                 continue;

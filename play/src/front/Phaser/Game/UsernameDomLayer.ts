@@ -41,6 +41,40 @@ export class UsernameDomLayer {
     // rather than derive it from zoomModifier/actualZoom because the real value depends on the camera
     // zoom AND devicePixelRatio in a way those numbers do not capture (see UsernameDisplay).
     private readonly scaleProbe: HTMLDivElement;
+    private readonly renderPlacements = new Set<() => void>();
+    private readonly deferredPlacements = new Set<() => void>();
+    private hiddenByZoom = false;
+
+    public get isHiddenByZoom(): boolean {
+        return this.hiddenByZoom;
+    }
+
+    public placeOnRender(place: () => void): void {
+        if (this.renderPlacements.size === 0) {
+            this.scene.events.once(Phaser.Scenes.Events.RENDER, this.flushPlacements);
+        }
+        this.renderPlacements.add(place);
+    }
+
+    public cancelRenderPlacement(place: () => void): void {
+        if (this.renderPlacements.delete(place) && this.renderPlacements.size === 0) {
+            this.scene.events.off(Phaser.Scenes.Events.RENDER, this.flushPlacements);
+        }
+    }
+
+    private readonly flushPlacements = (): void => {
+        for (const place of this.renderPlacements) place();
+        this.renderPlacements.clear();
+    };
+
+    public placeOnZoomReveal(place: () => void): void {
+        this.deferredPlacements.add(place);
+    }
+
+    public cancelZoomPlacement(place: () => void): void {
+        this.deferredPlacements.delete(place);
+    }
+
     private ancestorScale = 1;
     private ancestorScaleStale = true;
     private displayScale: number;
@@ -96,6 +130,9 @@ export class UsernameDomLayer {
         this.scene.game.events.off(WaScaleManagerEvent.ZoomChanged, this.onZoomChanged);
         this.scene.events.off(Phaser.Scenes.Events.RENDER, this.applySettledScale);
         window.clearTimeout(this.settleTimeout);
+        this.scene.events.off(Phaser.Scenes.Events.RENDER, this.flushPlacements);
+        this.renderPlacements.clear();
+        this.deferredPlacements.clear();
         this.domElement.destroy();
     }
 
@@ -103,9 +140,13 @@ export class UsernameDomLayer {
         if (this.hideBelowZoomModifier === undefined) {
             return;
         }
-        const display = zoomModifier < this.hideBelowZoomModifier ? "none" : "";
-        if (this.container.style.display !== display) {
-            this.container.style.display = display;
+        const hide = zoomModifier < this.hideBelowZoomModifier;
+        if (hide === this.hiddenByZoom) return;
+        this.hiddenByZoom = hide;
+        this.container.style.display = hide ? "none" : "";
+        if (!hide) {
+            for (const place of this.deferredPlacements) place();
+            this.deferredPlacements.clear();
         }
     }
 

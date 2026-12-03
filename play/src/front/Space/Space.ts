@@ -26,6 +26,7 @@ import type {
 import { FilterType } from "@workadventure/messages";
 import { raceAbort } from "@workadventure/shared-utils/src/Abort/raceAbort";
 import { CharacterLayerManager } from "../Phaser/Entity/CharacterLayerManager";
+import { ABSOLUTE_PUSHER_URL } from "../Enum/ComputedConst";
 
 import type { BlackListManager } from "../WebRtc/BlackListManager";
 import { blackListManager } from "../WebRtc/BlackListManager";
@@ -806,6 +807,10 @@ export class Space implements SpaceInterface {
         const maskedNewData = applyFieldMask(newData, updateMask) as unknown as Partial<SpaceUser>;
 
         deepmergeInto(userToUpdate, maskedNewData);
+        // Texture layers are a complete ordered snapshot, not an array to concatenate.
+        if (updateMask.includes("characterTextures")) {
+            userToUpdate.characterTextures = [...newData.characterTextures];
+        }
 
         // Guarded because this one runs on every position and state update of every user,
         // unlike the add/remove paths.
@@ -878,17 +883,32 @@ export class Space implements SpaceInterface {
     }
 
     private extendSpaceUser(user: SpaceUser): SpaceUserExtended {
-        const extendedUser = {
+        const extendedUser: SpaceUserExtended = {
             ...user,
             pictureStore: readable<string | undefined>(undefined, (set) => {
-                CharacterLayerManager.wokaBase64(user.characterTextures)
-                    .then((wokaBase64) => {
-                        set(wokaBase64);
-                    })
-                    .catch((e) => {
-                        Sentry.captureException(e);
-                        console.warn("Error while getting woka base64", e);
-                    });
+                let generation = 0;
+                let active = true;
+                const unsubscribe = extendedUser.reactiveUser.characterTextures.subscribe((textures) => {
+                    const current = ++generation;
+                    CharacterLayerManager.wokaBase64(
+                        textures.map((texture) => ({
+                            ...texture,
+                            url: new URL(texture.url, ABSOLUTE_PUSHER_URL).toString(),
+                        })),
+                    )
+                        .then((wokaBase64) => {
+                            if (active && current === generation) set(wokaBase64);
+                        })
+                        .catch((e) => {
+                            Sentry.captureException(e);
+                            console.warn("Error while getting woka base64", e);
+                        });
+                });
+                return () => {
+                    active = false;
+                    generation++;
+                    unsubscribe();
+                };
             }),
 
             //emitter,
@@ -902,7 +922,7 @@ export class Space implements SpaceInterface {
             space: this,
             // reactiveUser will be initialized just after the object creation
             reactiveUser: undefined as unknown as ReactiveSpaceUser,
-        } as SpaceUserExtended;
+        };
 
         extendedUser.reactiveUser = new Proxy(
             {

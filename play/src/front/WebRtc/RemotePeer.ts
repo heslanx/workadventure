@@ -135,8 +135,8 @@ export class RemotePeer extends Peer implements Streamable {
         const ZodCandidate = z.object({
             type: z.literal("candidate"),
         });
-        if (ZodCandidate.safeParse(data).success && get(this._statusStore) === "connecting") {
-            // If the signal is a candidate, we set a connection timer
+        if (!this._connected && ZodCandidate.safeParse(data).success && get(this._statusStore) === "connecting") {
+            // Established peers use the ICE recovery timers, even when their status is temporarily "connecting".
             if (this.connectTimeout) {
                 clearTimeout(this.connectTimeout);
             }
@@ -593,7 +593,7 @@ export class RemotePeer extends Peer implements Streamable {
                     // stable MediaStream inside the RemotePeer where we add / remove tracks on the fly.
                     this.localStream = new MediaStream();
                     this.addStream(this.localStream);
-                    console.log("[WebRTC] stream sent successfully", {
+                    debug("[WebRTC] stream sent successfully %o", {
                         userId: this.user.userId,
                         spaceUserId: this._spaceUserId,
                         type: this.type,
@@ -791,7 +791,7 @@ export class RemotePeer extends Peer implements Streamable {
      */
     private stream(stream: MediaStream) {
         debug("Receiving stream from peer", this._spaceUserId);
-        console.log("[WebRTC] stream received successfully", {
+        debug("[WebRTC] stream received successfully %o", {
             userId: this.user.userId,
             spaceUserId: this._spaceUserId,
             type: this.type,

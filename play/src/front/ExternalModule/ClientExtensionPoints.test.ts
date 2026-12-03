@@ -1,8 +1,16 @@
+import { AvailabilityStatus } from "@workadventure/messages";
 import type { Component } from "svelte";
 import { get, readable, writable } from "svelte/store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameScene } from "../Phaser/Game/GameScene";
-import type { AppFrameComponent, SceneExtension, SceneFrameContext } from "./ClientExtensionPoints";
+import type { TranslationFunctions } from "../../i18n/i18n-types";
+import type {
+    AppFrameComponent,
+    SceneExtension,
+    SceneFrameContext,
+    SharedMenuExtension,
+    SharedMenuRow,
+} from "./ClientExtensionPoints";
 
 const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }));
 vi.mock("@sentry/svelte", () => ({ captureException }));
@@ -747,5 +755,102 @@ describe("scene extensions", () => {
             expect(captureException).toHaveBeenCalledWith(failure, { extra: { extensionId: "faulty" } });
             expect(console.error).toHaveBeenCalledWith(expect.stringContaining('"faulty"'), failure);
         });
+    });
+});
+
+describe("openSettings", () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    async function loadPort() {
+        return await import("./ClientExtensionPoints");
+    }
+
+    it("opens upstream's settings menu with the caller's own way while no extension registered a screen", async () => {
+        const { openSettings } = await loadPort();
+        const upstream = vi.fn();
+
+        openSettings({ pane: "microphone" }, upstream);
+
+        expect(upstream).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it("opens the extension's screen with what the caller asked for, and leaves upstream's menu closed", async () => {
+        const { openSettings, registerSettingsOpener } = await loadPort();
+        const opener = vi.fn();
+        const upstream = vi.fn();
+        const from = {} as HTMLElement;
+        registerSettingsOpener(opener);
+
+        openSettings({ pane: "microphone", from }, upstream);
+
+        expect(opener).toHaveBeenCalledExactlyOnceWith({ pane: "microphone", from });
+        expect(upstream).not.toHaveBeenCalled();
+    });
+
+    it("uses the screen registered last", async () => {
+        const { openSettings, registerSettingsOpener } = await loadPort();
+        const first = vi.fn();
+        const second = vi.fn();
+        registerSettingsOpener(first);
+        registerSettingsOpener(second);
+
+        openSettings({}, vi.fn());
+
+        expect(first).not.toHaveBeenCalled();
+        expect(second).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("the shared menu rows", () => {
+    beforeEach(() => {
+        vi.resetModules();
+    });
+
+    async function loadPort() {
+        return await import("./ClientExtensionPoints");
+    }
+
+    const texts = {} as TranslationFunctions;
+    const upstreamRow: SharedMenuRow = { label: "Edit your name", icon: {} as Component, run: vi.fn() };
+
+    it("keep upstream's row, title and status as they were while no extension is registered", async () => {
+        const { sharedMenuGroupTitle, sharedMenuRow, sharedStatusRow } = await loadPort();
+        const upstreamStatus = { label: "Busy" };
+
+        expect(sharedMenuRow("editName", upstreamRow, texts)).toBe(upstreamRow);
+        expect(sharedMenuGroupTitle("status", "Change your status", texts)).toBe("Change your status");
+        expect(sharedStatusRow(AvailabilityStatus.BUSY, upstreamStatus, texts)).toBe(upstreamStatus);
+    });
+
+    it("take the extension's row, title and status, which they read in the language they are given", async () => {
+        const { registerSharedMenu, sharedMenuGroupTitle, sharedMenuRow, sharedStatusRow } = await loadPort();
+        const run = vi.fn();
+        const rowOf = vi.fn((id: string) => ({ label: `row ${id}`, icon: {} as Component, run }));
+        const extension: SharedMenuExtension = {
+            row: rowOf,
+            groupTitle: vi.fn((id) => `title ${id}`),
+            status: vi.fn(() => ({ label: "Busy", hint: "Camera and microphone off" })),
+        };
+        registerSharedMenu(extension);
+
+        const row = sharedMenuRow("avatar", upstreamRow, texts);
+
+        expect(row.label).toBe("row avatar");
+        expect(rowOf).toHaveBeenCalledWith("avatar", texts);
+        expect(sharedMenuGroupTitle("profile", "Profile", texts)).toBe("title profile");
+        expect(sharedStatusRow(AvailabilityStatus.BUSY, { label: "Occupied" }, texts)).toEqual({
+            label: "Busy",
+            hint: "Camera and microphone off",
+        });
+    });
+
+    it("fall back to upstream's status when the extension does not list it", async () => {
+        const { registerSharedMenu, sharedStatusRow } = await loadPort();
+        registerSharedMenu({ row: vi.fn(), groupTitle: vi.fn(), status: () => undefined });
+        const upstreamStatus = { label: "Busy" };
+
+        expect(sharedStatusRow(AvailabilityStatus.BUSY, upstreamStatus, texts)).toBe(upstreamStatus);
     });
 });

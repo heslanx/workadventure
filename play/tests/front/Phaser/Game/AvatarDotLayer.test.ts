@@ -439,6 +439,38 @@ describe("AvatarDotLayer", () => {
         expect(liveBobs()).toHaveLength(2);
         expect(layer.dotCount).toBe(2);
     });
+
+    it("uses nearbyAvatars spatial lookup on pointerMoved when provided", () => {
+        const avatars = Array.from({ length: 10 }, (_, index) => new FakeAvatar(index + 1, 100 * (index + 1), 0));
+        const pointer: { at: { x: number; y: number; radius: number } | undefined } = { at: undefined };
+        const fullScan = vi.fn(() => avatars);
+        const nearbyScan = vi.fn((x: number) => avatars.filter((a) => Math.abs(a.x - x) <= 20));
+        const layer = new AvatarDotLayer<FakeAvatar>(
+            {
+                avatars: fullScan,
+                nearbyAvatars: nearbyScan,
+                isCulled: () => false,
+                pinned: () => [],
+                origin: () => ({ x: 0, y: 0 }),
+                pointer: () => pointer.at,
+            },
+            {
+                create: (x, y, frame) => new FakeBob(x, y, frame),
+                destroy: () => {},
+            },
+            BUDGET,
+        );
+        layer.update(0);
+        const scansAfterInit = fullScan.mock.calls.length;
+
+        pointer.at = { x: 500, y: 0, radius: 12 };
+        layer.pointerMoved();
+        expect(nearbyScan).toHaveBeenCalledTimes(1);
+        expect(fullScan).toHaveBeenCalledTimes(scansAfterInit);
+
+        layer.update(16);
+        expect(avatars[4].detail).toBe("full");
+    });
 });
 
 describe("createAvatarDotBlitter", () => {

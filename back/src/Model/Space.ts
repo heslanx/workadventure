@@ -170,6 +170,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             const previous = { ...user };
             const updateValues = applyFieldMask(spaceUser, updateMask);
             deepmergeInto(user, updateValues);
+            // Texture layers are a complete ordered snapshot, not an array to concatenate.
+            if (updateMask.includes("characterTextures")) {
+                user.characterTextures = [...spaceUser.characterTextures];
+            }
             this.userUpdated$.next({ user, previous });
 
             // Only the megaphone: `attendeesState` is the audience choosing to be seen,

@@ -103,6 +103,12 @@ import { AbortError } from "@workadventure/shared-utils/src/Abort/AbortError";
 import { asError } from "catch-unknown";
 import { abortAny } from "@workadventure/shared-utils/src/Abort/AbortAny";
 import { abortTimeout } from "@workadventure/shared-utils/src/Abort/AbortTimeout";
+import {
+    AVATAR_UPDATE_VARIABLE,
+    AVATAR_UPDATE_ACK_VARIABLE,
+    parseAvatarTextures,
+    type AvatarTexture,
+} from "../../common/AvatarUpdate";
 import type { ReceiveEventEvent } from "../Api/Events/ReceiveEventEvent";
 import type { SetPlayerVariableEvent } from "../Api/Events/SetPlayerVariableEvent";
 import { iframeListener } from "../Api/IframeListener";
@@ -1704,6 +1710,47 @@ export class RoomConnection implements RoomConnection {
         return answer.joinBBBMeetingAnswer;
     }
 
+    /** Ask the pusher to resolve selected IDs and confirm the accepted textures. */
+    public emitAvatarUpdate(textureIds: string[]): Promise<AvatarTexture[]> {
+        const requestId = crypto.randomUUID();
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                subscription.unsubscribe();
+                reject(new Error("Avatar update was not acknowledged"));
+            }, 10000);
+            const subscription = this.playerDetailsUpdatedMessageStream.subscribe({
+                next: (message) => {
+                    const variable = message.details?.setVariable;
+                    if (message.userId !== this.userId || variable?.name !== AVATAR_UPDATE_ACK_VARIABLE) return;
+                    try {
+                        const response = JSON.parse(variable.value) as { requestId?: string; textures?: unknown };
+                        if (response.requestId !== requestId) return;
+                        clearTimeout(timer);
+                        subscription.unsubscribe();
+                        const textures = parseAvatarTextures(response.textures);
+                        if (textures) resolve(textures);
+                        else reject(new Error("Avatar selection was rejected"));
+                    } catch {
+                        // An unrelated malformed response cannot settle this request.
+                    }
+                },
+                complete: () => {
+                    clearTimeout(timer);
+                    reject(new Error("Room connection closed before avatar update"));
+                },
+            });
+            this.sendPlayerDetailsMessage(
+                SetPlayerDetailsMessageTsProto.fromPartial({
+                    setVariable: {
+                        name: AVATAR_UPDATE_VARIABLE,
+                        value: JSON.stringify({ requestId, textureIds }),
+                        scope: SetPlayerVariableMessage_Scope.ROOM,
+                    },
+                }),
+            );
+        });
+    }
+
     public emitPlayerSetVariable(event: SetPlayerVariableEvent): void {
         let scope: SetPlayerVariableMessage_Scope;
         switch (event.scope) {
@@ -2168,7 +2215,8 @@ export class RoomConnection implements RoomConnection {
     private mapWokaTextureToResourceDescription(texture: CharacterTextureMessage): WokaTextureDescriptionInterface {
         return {
             id: texture.id,
-            url: texture.url,
+            // Catalog URLs are relative to the pusher, including on nested/direct room URLs.
+            url: new URL(texture.url, ABSOLUTE_PUSHER_URL).toString(),
         };
     }
 

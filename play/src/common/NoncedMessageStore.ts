@@ -18,6 +18,7 @@ export interface NoncedMessageStoreLimits {
 
 export class NoncedMessageStore<TPayload extends { byteLength: number }> {
     private readonly messages: StoredNoncedMessage<TPayload>[] = [];
+    private head = 0;
     private readonly retentionMs: number;
     private readonly maxMessages: number;
     private readonly maxBytes: number;
@@ -48,7 +49,7 @@ export class NoncedMessageStore<TPayload extends { byteLength: number }> {
         this.storedBytes += payload.byteLength;
         this.highestNonceAdded = Math.max(this.highestNonceAdded, nonce);
 
-        if (this.messages.length > this.maxMessages || this.storedBytes > this.maxBytes) {
+        if (this.messages.length - this.head > this.maxMessages || this.storedBytes > this.maxBytes) {
             this.clear();
             return false;
         }
@@ -57,14 +58,19 @@ export class NoncedMessageStore<TPayload extends { byteLength: number }> {
 
     public getAll(): NoncedMessage<TPayload>[] {
         this.pruneExpired();
-        return this.messages.map(({ nonce, payload }) => ({ nonce, payload }));
+        const result: NoncedMessage<TPayload>[] = [];
+        for (let index = this.head; index < this.messages.length; index++) {
+            const { nonce, payload } = this.messages[index];
+            result.push({ nonce, payload });
+        }
+        return result;
     }
 
     public getAfter(nonce: number): NoncedMessage<TPayload>[] {
         this.pruneExpired();
         // Nonces are stored in increasing order: walk back from the end, over the wanted tail only.
         let start = this.messages.length;
-        while (start > 0 && this.messages[start - 1].nonce > nonce) {
+        while (start > this.head && this.messages[start - 1].nonce > nonce) {
             start--;
         }
         const tail: NoncedMessage<TPayload>[] = [];
@@ -77,12 +83,17 @@ export class NoncedMessageStore<TPayload extends { byteLength: number }> {
 
     public has(nonce: number): boolean {
         this.pruneExpired();
-        return this.messages.some((message) => message.nonce === nonce);
+        for (let index = this.head; index < this.messages.length; index++) {
+            if (this.messages[index].nonce === nonce) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public hasEveryNonceAfter(lastReceivedNonce: number): boolean {
         this.pruneExpired();
-        const firstMessage = this.messages[0];
+        const firstMessage = this.head < this.messages.length ? this.messages[this.head] : undefined;
         if (!firstMessage) {
             // Without a limit, an empty store is what it has always been: nothing to replay, so nothing missing (the front
             // relies on it). With a limit, the store may have emptied by overflow, or by age after an overflow: it then
@@ -94,12 +105,13 @@ export class NoncedMessageStore<TPayload extends { byteLength: number }> {
 
     public clear(): void {
         this.messages.length = 0;
+        this.head = 0;
         this.storedBytes = 0;
     }
 
     /** Messages kept right now (some may be past their age: they leave at the next call that prunes). */
     public get size(): number {
-        return this.messages.length;
+        return this.messages.length - this.head;
     }
 
     /** The bytes of the payloads kept right now. */
@@ -108,17 +120,25 @@ export class NoncedMessageStore<TPayload extends { byteLength: number }> {
     }
 
     private pruneExpired(): void {
-        if (this.messages.length === 0) return;
+        const len = this.messages.length;
+        if (this.head >= len) return;
 
         const cutoff = Date.now() - this.retentionMs;
-        let expired = 0;
-        while (expired < this.messages.length && this.messages[expired].storedAt <= cutoff) {
-            this.storedBytes -= this.messages[expired].payload.byteLength;
-            expired++;
+        let nextHead = this.head;
+        while (nextHead < len && this.messages[nextHead].storedAt <= cutoff) {
+            this.storedBytes -= this.messages[nextHead].payload.byteLength;
+            nextHead++;
         }
-        // One splice for the whole expired head: a shift() per message moves the rest of the array each time.
-        if (expired > 0) {
-            this.messages.splice(0, expired);
+        if (nextHead !== this.head) {
+            this.head = nextHead;
+            if (nextHead === len) {
+                this.messages.length = 0;
+                this.head = 0;
+            } else if (nextHead >= 64 && nextHead * 2 >= len) {
+                this.messages.copyWithin(0, nextHead, len);
+                this.messages.length = len - nextHead;
+                this.head = 0;
+            }
         }
     }
 }

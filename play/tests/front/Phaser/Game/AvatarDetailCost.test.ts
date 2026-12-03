@@ -365,7 +365,7 @@ describe("1000 remote players at whole-map zoom", () => {
     );
 
     it(
-        "budget on: 80 full avatars, 160 active sprites, 0 name tags, 920 dots; walking, 80 tag writes in a hidden layer, 240 objects, 920 dots moved and 164 animation plays per frame",
+        "budget on: 80 full avatars, 160 active sprites, 0 name tags, 920 dots; walking, 0 tag writes in a hidden layer, 240 objects, 920 dots moved and 164 animation plays per frame",
         { timeout: 120_000 },
         async () => {
             const crowd = createCrowd({ budget: true });
@@ -380,15 +380,11 @@ describe("1000 remote players at whole-map zoom", () => {
                 nameTagsShown: 0,
                 dots: AVATARS - AVATAR_DETAIL_BUDGET,
             });
-            // The tags of the full avatars still follow their moves: one transform write each, 80 in the busiest frame.
-            // An avatar that changes detail takes its tag out of the layer or puts it back, which is not a style write,
-            // and a tag out of the layer is not placed, so a swap moves the write from one tag to the other.
-            // All of it inside the hidden layer, which the browser neither lays out nor paints.
             // Only the full avatars' sprites play their walk (2 x 80), plus the replay of an avatar drawn in full again:
             // a dot remembers its pose and plays nothing.
             // Every dot moves, as everyone walks: the count is of dots moved, not of coordinate writes (a walk along one
             // axis writes one per dot, a diagonal one two), and no browser run has measured what a write costs.
-            expect(work).toEqual({ nameTagWrites: 80, objectsRendered: 240, dotsMoved: 920, animationPlays: 164 });
+            expect(work).toEqual({ nameTagWrites: 0, objectsRendered: 240, dotsMoved: 920, animationPlays: 164 });
         },
     );
 

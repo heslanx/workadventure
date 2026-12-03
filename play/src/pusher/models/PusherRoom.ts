@@ -1,4 +1,4 @@
-import type { BatchToPusherRoomMessage, PusherToBackRoomMessage } from "@workadventure/messages";
+import type { BatchToPusherRoomMessage, PusherToBackRoomMessage, SubMessage } from "@workadventure/messages";
 import Debug from "debug";
 import type { ClientDuplexStream } from "@grpc/grpc-js";
 import * as Sentry from "@sentry/node";
@@ -6,6 +6,7 @@ import type { WAMFileFormat } from "@workadventure/map-editor";
 
 import { GRPC_MAX_MESSAGE_SIZE } from "../enums/EnvironmentVariable";
 import { apiClientRepository } from "../services/ApiClientRepository";
+import { encodeOnce } from "../services/BatchFrame";
 import { socketManager } from "../services/SocketManager";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 import { WS_CLOSE_CODE_SESSION_DESTROYED } from "../../common/WebSocketCloseCodes";
@@ -144,52 +145,63 @@ export class PusherRoom {
                             //this.variables.set(variableMessage.name, variableMessage.value, readableBy);
 
                             // Let's dispatch this variable to all the listeners
+                            let subMessage: SubMessage | undefined;
                             for (const listener of this.listeners) {
                                 const userData = listener.getUserData();
                                 if (!readableBy || userData.tags.includes(readableBy)) {
-                                    listener.emitInBatch({
+                                    subMessage ??= encodeOnce({
                                         message: {
                                             $case: "variableMessage",
                                             variableMessage: variableMessage,
                                         },
                                     });
+                                    listener.emitInBatch(subMessage);
                                 }
                             }
                             break;
                         }
                         case "editMapCommandMessage": {
-                            for (const listener of this.listeners) {
-                                listener.emitInBatch({
+                            if (this.listeners.size > 0) {
+                                const subMessage = encodeOnce({
                                     message: {
                                         $case: "editMapCommandMessage",
                                         editMapCommandMessage: message.message.editMapCommandMessage,
                                     },
                                 });
+                                for (const listener of this.listeners) {
+                                    listener.emitInBatch(subMessage);
+                                }
                             }
                             break;
                         }
                         case "errorMessage": {
                             const errorMessage = message.message.errorMessage;
                             // Let's dispatch this error to all the listeners
-                            for (const listener of this.listeners) {
-                                listener.emitInBatch({
+                            if (this.listeners.size > 0) {
+                                const subMessage = encodeOnce({
                                     message: {
                                         $case: "errorMessage",
                                         errorMessage: errorMessage,
                                     },
                                 });
+                                for (const listener of this.listeners) {
+                                    listener.emitInBatch(subMessage);
+                                }
                             }
                             break;
                         }
                         case "receivedEventMessage": {
                             // Let's dispatch this receivedEventMessage to all the listeners
-                            for (const listener of this.listeners) {
-                                listener.emitInBatch({
+                            if (this.listeners.size > 0) {
+                                const subMessage = encodeOnce({
                                     message: {
                                         $case: "receivedEventMessage",
                                         receivedEventMessage: message.message.receivedEventMessage,
                                     },
                                 });
+                                for (const listener of this.listeners) {
+                                    listener.emitInBatch(subMessage);
+                                }
                             }
                             break;
                         }
@@ -200,27 +212,33 @@ export class PusherRoom {
                         }
                         case "areaPropertyVariableMessage": {
                             // Broadcast area property variable changes to all listeners
-                            const areaPropertyVariableMessage = message.message.areaPropertyVariableMessage;
-                            for (const listener of this.listeners) {
-                                listener.emitInBatch({
+                            if (this.listeners.size > 0) {
+                                const areaPropertyVariableMessage = message.message.areaPropertyVariableMessage;
+                                const subMessage = encodeOnce({
                                     message: {
                                         $case: "areaPropertyVariableMessage",
                                         areaPropertyVariableMessage: areaPropertyVariableMessage,
                                     },
                                 });
+                                for (const listener of this.listeners) {
+                                    listener.emitInBatch(subMessage);
+                                }
                             }
                             break;
                         }
                         case "entityMessage": {
                             // Entity events are room-wide: a sound carries further than a zone
-                            const entityMessage = message.message.entityMessage;
-                            for (const listener of this.listeners) {
-                                listener.emitInBatch({
+                            if (this.listeners.size > 0) {
+                                const entityMessage = message.message.entityMessage;
+                                const subMessage = encodeOnce({
                                     message: {
                                         $case: "entityMessage",
                                         entityMessage: entityMessage,
                                     },
                                 });
+                                for (const listener of this.listeners) {
+                                    listener.emitInBatch(subMessage);
+                                }
                             }
                             break;
                         }

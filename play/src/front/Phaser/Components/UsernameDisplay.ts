@@ -1,7 +1,6 @@
-import * as Phaser from "phaser";
 import { AvailabilityStatus } from "@workadventure/messages";
 import type { GameScene } from "../Game/GameScene";
-import { DOM_SCALE_VARIABLE, TRANSFORM_SCALE_VARIABLE } from "../Game/UsernameDomLayer";
+import { DOM_SCALE_VARIABLE, TRANSFORM_SCALE_VARIABLE, type UsernameDomLayer } from "../Game/UsernameDomLayer";
 import { readableTextColor } from "../../Components/Video/readableTextColor";
 import { PLAYER_NAME_GAP, PLAYER_NAME_HEIGHT } from "./UsernameDisplaySizes";
 import { UsernameBadgeDisplay } from "./UsernameBadgeDisplay";
@@ -58,16 +57,16 @@ export class UsernameDisplay {
     // (see setHidden()).
     private hidden = false;
     private destroyed = false;
-    // Whether a RENDER listener waits to place the tag (see updateDomPosition()).
-    private positionPending = false;
+    private readonly layer: UsernameDomLayer;
 
     constructor(
-        private scene: GameScene,
+        scene: GameScene,
         private x: number,
         private y: number,
         playerName: string,
         outlineColor: number | undefined,
     ) {
+        this.layer = scene.usernameDomLayer;
         this.playerName = playerName;
 
         this.playerNameOutlineColor = outlineColor;
@@ -96,7 +95,7 @@ export class UsernameDisplay {
         this.updateUsernameBackgroundColor(outlineColor);
 
         // The layer holds the scale the tags share (see UsernameDomLayer).
-        this.gameScene.usernameDomLayer.addUsername(this.element);
+        this.layer.addUsername(this.element);
     }
 
     public setPlayerNameOutlineColor(outlineColor: number | undefined): void {
@@ -133,9 +132,7 @@ export class UsernameDisplay {
     }
 
     private updatePlayerDepth(): void {
-        if (this.hidden) {
-            return;
-        }
+        if (this.hidden || this.deferPlacementWhileZoomedOut()) return;
         this.element.style.zIndex = `${Math.round(this.depth + (this.toForeFront ? 2000000000 : 0))}`;
     }
 
@@ -164,9 +161,11 @@ export class UsernameDisplay {
         }
         this.hidden = hidden;
         if (hidden) {
+            this.layer.cancelRenderPlacement(this.flushPosition);
+            this.cancelZoomPlacement();
             this.element.remove();
         } else {
-            this.gameScene.usernameDomLayer.addUsername(this.element);
+            this.layer.addUsername(this.element);
             this.updatePlayerDepth();
             this.updateDomPosition();
         }
@@ -174,10 +173,8 @@ export class UsernameDisplay {
 
     public destroy(): void {
         this.destroyed = true;
-        if (this.positionPending) {
-            this.positionPending = false;
-            this.scene.events.off(Phaser.Scenes.Events.RENDER, this.flushPosition);
-        }
+        this.cancelZoomPlacement();
+        this.layer.cancelRenderPlacement(this.flushPosition);
         this.element.remove();
         this.statusDisplay.destroy();
         this.megaphoneDisplay.destroy();
@@ -185,20 +182,28 @@ export class UsernameDisplay {
         this.raisedHandDisplay.destroy();
     }
 
-    private get gameScene(): GameScene {
-        return this.scene;
-    }
-
     private readonly flushPosition = (): void => {
-        this.positionPending = false;
-        if (!this.hidden) this.applyTransform();
+        if (!this.hidden && !this.deferPlacementWhileZoomedOut()) this.applyTransform();
     };
 
     private updateDomPosition(): void {
-        if (this.positionPending) return;
-        this.positionPending = true;
-        this.scene.events.once(Phaser.Scenes.Events.RENDER, this.flushPosition);
+        if (!this.deferPlacementWhileZoomedOut()) this.layer.placeOnRender(this.flushPosition);
     }
+
+    private deferPlacementWhileZoomedOut(): boolean {
+        if (!this.layer.isHiddenByZoom) return false;
+        this.layer.placeOnZoomReveal(this.restorePlacement);
+        return true;
+    }
+
+    private cancelZoomPlacement(): void {
+        if (this.layer.isHiddenByZoom) this.layer.cancelZoomPlacement(this.restorePlacement);
+    }
+
+    private readonly restorePlacement = (): void => {
+        this.applyTransform();
+        this.updatePlayerDepth();
+    };
 
     private createPlayerNameElement(): HTMLParagraphElement {
         const element = document.createElement("p");

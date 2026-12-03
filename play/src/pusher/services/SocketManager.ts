@@ -52,7 +52,13 @@ import type {
     WorldUser,
     WorldUsersAnswer,
 } from "@workadventure/messages";
-import { AvailabilityStatus, filterTypeToJSON, noUndefined } from "@workadventure/messages";
+import {
+    AvailabilityStatus,
+    filterTypeToJSON,
+    noUndefined,
+    SetPlayerDetailsMessage as PlayerDetails,
+    SetPlayerVariableMessage_Scope,
+} from "@workadventure/messages";
 import { Metadata } from "@grpc/grpc-js";
 import type { RoomManagerClient } from "@workadventure/messages/src/ts-proto-generated/services";
 import * as Sentry from "@sentry/node";
@@ -89,6 +95,7 @@ import { SpaceConnection } from "../models/SpaceConnection";
 import { ClientNotPartOfSpaceError, SpaceDestroyedError } from "../models/SpaceValidationErrors";
 import { eventProcessor } from "../models/eventProcessorInit";
 import { WS_CLOSE_CODE_SESSION_DESTROYED } from "../../common/WebSocketCloseCodes";
+import { AVATAR_UPDATE_VARIABLE, AVATAR_UPDATE_ACK_VARIABLE } from "../../common/AvatarUpdate";
 import { clientEventsEmitter } from "./ClientEventsEmitter";
 import { gaugeManager } from "./GaugeManager";
 import { apiClientRepository } from "./ApiClientRepository";
@@ -100,6 +107,8 @@ import type { PusherWebSocket } from "./PusherWebSocket";
 import { analyticsTimedEventTracker, CONNECTION_SESSION_HANDLE } from "./AnalyticsTimedEventTracker";
 import { isFrameable } from "./EmbeddableHeaders";
 import { MoveRateLimiter } from "./MoveRateLimiter";
+import { WokaService } from "./WokaService";
+import { resolveAvatarTextures } from "./AvatarUpdate";
 
 const debug = Debug("socket");
 
@@ -866,8 +875,79 @@ export class SocketManager implements ZoneEventListener {
         });
     }
 
+    private readonly avatarUpdateVersions = new WeakMap<PusherWebSocket, number>();
+
     // Sends the new details (the status, for instance) to the back and to every space the user is in.
     async handleSetPlayerDetails(
+        client: PusherWebSocket,
+        playerDetailsMessage: SetPlayerDetailsMessage,
+    ): Promise<void> {
+        const socketData = client.getUserData();
+        const variable = playerDetailsMessage.setVariable;
+        if (variable?.name === AVATAR_UPDATE_ACK_VARIABLE) return;
+        if (variable?.name === AVATAR_UPDATE_VARIABLE) {
+            let request: { requestId?: unknown; textureIds?: unknown };
+            try {
+                if (variable.value.length > 4096) return;
+                request = JSON.parse(variable.value);
+                if (!request || typeof request.requestId !== "string" || request.requestId.length > 128) return;
+            } catch {
+                return;
+            }
+            const requestId = request.requestId;
+            // Do not apply a slow catalog response after the client has stopped waiting for its acknowledgement.
+            const deadline = Date.now() + 8000;
+            const version = (this.avatarUpdateVersions.get(client) ?? 0) + 1;
+            this.avatarUpdateVersions.set(client, version);
+            const acknowledge = (textures?: ReturnType<typeof resolveAvatarTextures>) => {
+                client.emitInBatch({
+                    message: {
+                        $case: "playerDetailsUpdatedMessage",
+                        playerDetailsUpdatedMessage: {
+                            userId: socketData.userId ?? 0,
+                            details: PlayerDetails.fromPartial({
+                                setVariable: {
+                                    name: AVATAR_UPDATE_ACK_VARIABLE,
+                                    value: JSON.stringify({ requestId, textures }),
+                                },
+                            }),
+                        },
+                    },
+                });
+            };
+            try {
+                const catalog = await WokaService.current()?.getWokaList(socketData.roomId, socketData.userUuid);
+                const textures = resolveAvatarTextures(request.textureIds, catalog);
+                if (!textures || Date.now() > deadline || this.avatarUpdateVersions.get(client) !== version) {
+                    acknowledge();
+                    return;
+                }
+                if (client.getUserData().joinedRoom === false) {
+                    acknowledge();
+                    return;
+                }
+                client.getUserData().characterTextures = textures;
+                playerDetailsMessage = PlayerDetails.fromPartial({
+                    setVariable: {
+                        name: AVATAR_UPDATE_VARIABLE,
+                        value: JSON.stringify(textures),
+                        public: true,
+                        persist: false,
+                        scope: SetPlayerVariableMessage_Scope.ROOM,
+                    },
+                });
+                await this.handleSetPlayerDetailsValidated(client, playerDetailsMessage);
+                acknowledge(textures);
+            } catch (error) {
+                console.error("Unable to update avatar", error);
+                acknowledge();
+            }
+            return;
+        }
+        await this.handleSetPlayerDetailsValidated(client, playerDetailsMessage);
+    }
+
+    private async handleSetPlayerDetailsValidated(
         client: PusherWebSocket,
         playerDetailsMessage: SetPlayerDetailsMessage,
     ): Promise<void> {
@@ -1189,6 +1269,16 @@ export class SocketManager implements ZoneEventListener {
             budget.enter(user);
             return;
         }
+        listener.emitInBatch(user.toUserJoinedSubMessage());
+    }
+
+    public async resolveUserAvatar(roomId: string, userUuid: string, ids: string[]) {
+        const catalog = await WokaService.current()?.getWokaList(roomId, userUuid);
+        return resolveAvatarTextures(ids, catalog);
+    }
+
+    public onUserAvatarUpdate(user: UserDescriptor, listener: PusherWebSocket): void {
+        if (this.viewerBudget(listener) !== undefined && !user.sceneWatchers?.has(listener)) return;
         listener.emitInBatch(user.toUserJoinedSubMessage());
     }
 

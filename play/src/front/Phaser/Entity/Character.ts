@@ -94,6 +94,8 @@ export abstract class Character extends Container implements OutlineableInterfac
     protected readonly outlineColorStore = createColorStore();
     private outlineColorStoreUnsubscribe: Unsubscriber | undefined;
     private texturePromise: CancelablePromise<string[] | void> | undefined;
+    private textureRevision = 0;
+    private appliedTextureRevision = 0;
     private readonly companionTexturePromise: CancelablePromise<string> | undefined;
     // Resolves when the character took its build turn, i.e. when its name and companion exist (see build()).
     private buildTurn: Promise<void> | undefined;
@@ -171,7 +173,11 @@ export abstract class Character extends Container implements OutlineableInterfac
 
         //textures are inside a Promise in case they need to be lazyloaded before use.
         this.texturePromise = texturesPromise
-            .then((textures) => this.build(() => this.showTextures(textures, frame)))
+            .then((textures) =>
+                this.build(() => {
+                    if (this.appliedTextureRevision === 0) this.showTextures(textures, frame);
+                }),
+            )
             .catch(() => {
                 return lazyLoadPlayerCharacterTextures(scene.superLoad, [
                     {
@@ -183,7 +189,11 @@ export abstract class Character extends Container implements OutlineableInterfac
                         url: "resources/customisation/character_eyes/character_eyes23.png",
                     },
                 ])
-                    .then((textures) => this.build(() => this.showTextures(textures, frame)))
+                    .then((textures) =>
+                        this.build(() => {
+                            if (this.appliedTextureRevision === 0) this.showTextures(textures, frame);
+                        }),
+                    )
                     .catch((e) => {
                         this.textureLoadedDeferred.reject(e);
                         // Without a texture, the character still shows its name and companion.
@@ -218,7 +228,7 @@ export abstract class Character extends Container implements OutlineableInterfac
         this.setDepthIfNeeded(this.y + 16);
     }
 
-    private waitAndGetSnapshot(): Promise<string> {
+    public waitAndGetSnapshot(): Promise<string> {
         if (this.lastRenderedSprite) {
             return Promise.resolve(this.lastRenderedSprite);
         }
@@ -438,6 +448,21 @@ export abstract class Character extends Container implements OutlineableInterfac
         this.scene.markDirty();
     }
 
+    /** Replace the visible layers while preserving this character, position and animation state. */
+    public async updateTextures(texturesPromise: PromiseLike<string[]>): Promise<void> {
+        const revision = ++this.textureRevision;
+        const textures = await texturesPromise;
+        if (this.destroyed || revision < this.appliedTextureRevision) return;
+        this.appliedTextureRevision = revision;
+        await this.build(() => {
+            if (this.destroyed || revision !== this.appliedTextureRevision) return;
+            this.dropSprites();
+            this.lastRenderedSprite = undefined;
+            this.showTextures(textures, this.spriteFrame);
+            this.scene.markDirty();
+        });
+    }
+
     private showTextures(textures: string[], frame: string | number): void {
         this.layerIds = textures;
         this.spriteFrame = frame;
@@ -641,8 +666,7 @@ export abstract class Character extends Container implements OutlineableInterfac
 
     setPosition(x: number, y: number): this {
         super.setPosition(Math.round(x), Math.round(y));
-        this.setDepth(this.y + 16);
-        this.usernameDisplay?.setPlayerDepth(this.depth);
+        this.setDepthIfNeeded(this.y + 16);
         this.updateUsernameDisplayPosition();
         this.movedSubject?.next({ x: this.x, y: this.y });
         return this;

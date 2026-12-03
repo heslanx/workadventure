@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readable } from "svelte/store";
+import { get, readable } from "svelte/store";
 
 // A stand-in for @workadventure/simple-peer 12.3.0 that keeps the behaviour the guard is about: destroy() flags the
 // peer as destroying, and one timer later nulls the connection and flags it destroyed; from then on the deferred
@@ -251,6 +251,37 @@ describe("RemotePeer after destroy (simple-peer 12.3.0 throws, the guard keeps i
         peer.signal({ type: "renegotiate", renegotiate: true });
         peer.send("hello");
         expect(fakes.calls).toEqual(["negotiate", "signal", "send"]);
+        peer.destroy();
+    });
+});
+
+describe("RemotePeer candidate timeout", () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+    });
+
+    it("keeps an established peer connected after ICE recovers and its candidate timer would expire", () => {
+        const peer = createPeer();
+        peer._connected = true;
+        peer.emit("iceStateChange", "connected", "complete");
+        peer.emit("iceStateChange", "disconnected", "complete");
+        expect(get(peer.statusStore)).toBe("connecting");
+        peer.emit("signal", { type: "candidate", candidate: { candidate: "candidate:1" } });
+        peer.emit("iceStateChange", "completed", "complete");
+        vi.advanceTimersByTime(10_000);
+        expect(get(peer.statusStore)).toBe("connected");
+        peer.destroy();
+    });
+
+    it("reports a stalled first connection", () => {
+        const peer = createPeer();
+        peer.emit("signal", { type: "candidate", candidate: { candidate: "candidate:1" } });
+        vi.advanceTimersByTime(10_000);
+        expect(get(peer.statusStore)).toBe("error");
         peer.destroy();
     });
 });

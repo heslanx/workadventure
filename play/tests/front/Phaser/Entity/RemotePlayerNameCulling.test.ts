@@ -6,6 +6,7 @@ import { PositionMessage_Direction } from "@workadventure/messages";
 import { CancelablePromise } from "cancelable-promise";
 import type { GameScene } from "../../../../src/front/Phaser/Game/GameScene";
 import { RemotePlayer } from "../../../../src/front/Phaser/Entity/RemotePlayer";
+import { UsernameDomLayer } from "../../../../src/front/Phaser/Game/UsernameDomLayer";
 import { AvatarBuildQueue } from "../../../../src/front/Phaser/Entity/AvatarBuildQueue";
 import { RemotePlayerCulling } from "../../../../src/front/Phaser/Game/RemotePlayerCulling";
 import { setAvatarFlags } from "../avatarFlags";
@@ -42,16 +43,25 @@ function createScene() {
         renderer: undefined,
     };
     const layerElement = document.createElement("div");
+    const dom = { setOrigin: () => dom, setDepth: () => dom };
     const scene = {
         sys,
+        game: { events: new Phaser.Events.EventEmitter() },
         events,
         textures: { exists: () => true },
         anims: { exists: () => true },
-        add: { existing: () => {} },
+        add: {
+            existing: () => {},
+            dom: (_x: number, _y: number, element: HTMLElement) => {
+                layerElement.appendChild(element);
+                return dom;
+            },
+        },
         markDirty: vi.fn(),
         superLoad: {},
-        usernameDomLayer: { addUsername: (element: HTMLElement) => layerElement.appendChild(element) },
     };
+    Object.assign(scene, { usernameDomLayer: new UsernameDomLayer(scene as unknown as GameScene) });
+    events.emit(Phaser.Scenes.Events.RENDER);
     const world = {
         defaults: {},
         pendingDestroy: new Set(),
@@ -129,6 +139,22 @@ afterEach(() => {
 });
 
 describe("the name of a remote player that is culled", () => {
+    it("keeps the same drawing order during horizontal moves and updates it on a vertical move", async () => {
+        const { scene, layerElement, render } = createScene();
+        const player = createPlayer(scene, 10, 20);
+        await flushPromises();
+        const setDepth = vi.spyOn(player, "setDepth");
+        for (const x of [11, 12, 13]) {
+            move(player, x, 20);
+            render();
+        }
+        expect(setDepth).not.toHaveBeenCalled();
+        move(player, 13, 21);
+        render();
+        expect(setDepth).toHaveBeenCalledExactlyOnceWith(21 + DEPTH_OFFSET_Y);
+        expect(nameOf(layerElement).style.zIndex).toBe(String(player.depth));
+    });
+
     it("detaches its tag when culled and restores the same tag", async () => {
         const { scene, layerElement } = createScene();
         const player = createPlayer(scene, 10, 20);
@@ -217,7 +243,7 @@ describe("the name of a remote player that is culled", () => {
         const player = createPlayer(scene, 10, 20, queue);
         await flushPromises();
         player.setCulled(true);
-        const namesBeforeTheBuild = layerElement.children.length;
+        const namesBeforeTheBuild = layerElement.querySelectorAll(".username-display").length;
 
         queue.drain();
         await flushPromises();

@@ -16,7 +16,7 @@ import { NoncedMessageStore } from "../../common/NoncedMessageStore";
 import { WS_CLOSE_CODE_SESSION_DESTROYED } from "../../common/WebSocketCloseCodes";
 import type { SocketData } from "../models/Websocket/SocketData";
 import type { ViewerBudget } from "../models/ViewerBudget";
-import { encodeBatchFrame } from "./BatchFrame";
+import { encodeBatchFrame, getLastBatchCounts } from "./BatchFrame";
 import { gaugeManager } from "./GaugeManager";
 
 export type RawSocket = WebSocket<SocketData>;
@@ -157,18 +157,20 @@ export class PusherWebSocket {
 
     public emitInBatch(payload: SubMessage): void {
         const message = payload.message;
-        if (message?.$case === "groupUpdateMessage") {
-            const groupId = message.groupUpdateMessage.groupId;
-            const index = this.batchedGroupUpdateIndexes.get(groupId);
-            if (index !== undefined) {
-                this.batchedMessages[index] = payload;
-                return;
+        if (message !== undefined && message.$case !== "userMovedMessage") {
+            if (message.$case === "groupUpdateMessage") {
+                const groupId = message.groupUpdateMessage.groupId;
+                const index = this.batchedGroupUpdateIndexes.get(groupId);
+                if (index !== undefined) {
+                    this.batchedMessages[index] = payload;
+                    return;
+                }
+                this.batchedGroupUpdateIndexes.set(groupId, this.batchedMessages.length);
+            } else if (message.$case === "groupDeleteMessage") {
+                this.batchedGroupUpdateIndexes.delete(message.groupDeleteMessage.groupId);
+            } else if (message.$case === "groupUsersUpdateMessage") {
+                this.batchedGroupUpdateIndexes.delete(message.groupUsersUpdateMessage.groupId);
             }
-            this.batchedGroupUpdateIndexes.set(groupId, this.batchedMessages.length);
-        } else if (message?.$case === "groupDeleteMessage") {
-            this.batchedGroupUpdateIndexes.delete(message.groupDeleteMessage.groupId);
-        } else if (message?.$case === "groupUsersUpdateMessage") {
-            this.batchedGroupUpdateIndexes.delete(message.groupUsersUpdateMessage.groupId);
         }
         this.batchedMessages.push(payload);
 
@@ -180,8 +182,27 @@ export class PusherWebSocket {
             return;
         }
 
-        this.batchTimeout = setTimeout(() => this.flushBatch(), this.timing.intervalMs);
+        this.batchTimeout = setTimeout(this.onBatchTimeout, this.timing.intervalMs);
     }
+
+    private readonly onBatchTimeout = (): void => {
+        this.flushBatch();
+    };
+
+    private readonly buildBatchFrame = (nonce: number): Uint8Array<ArrayBuffer> => {
+        const batch = this.batchedMessages;
+        const frame = encodeBatchFrame(nonce, batch, entryBytesScratch);
+        const cachedCounts = getLastBatchCounts();
+        if (cachedCounts !== undefined) {
+            for (let i = 0; i < cachedCounts.length; i++) {
+                const c = cachedCounts[i];
+                gaugeManager.addSubMessages(c.type, c.messages, c.bytes);
+            }
+            return frame;
+        }
+        countSubMessages(batch, entryBytesScratch);
+        return frame;
+    };
 
     /**
      * emitInBatch with PUSHER_BATCH_EARLY_FLUSH_MS on: a stop, a leave, or a first message after quiet, goes sooner.
@@ -200,7 +221,7 @@ export class PusherWebSocket {
             // A socket not written to for a whole interval has nothing queued behind this batch: it is small, so send it.
             const delay = now - this.lastFlushAt >= intervalMs ? earlyFlushMs : intervalMs;
             this.batchDueAt = now + delay;
-            this.batchTimeout = setTimeout(() => this.flushBatch(), delay);
+            this.batchTimeout = setTimeout(this.onBatchTimeout, delay);
             return;
         }
         if (!isUrgent(payload)) {
@@ -212,7 +233,7 @@ export class PusherWebSocket {
         }
         clearTimeout(this.batchTimeout);
         this.batchDueAt = dueAt;
-        this.batchTimeout = setTimeout(() => this.flushBatch(), dueAt - now);
+        this.batchTimeout = setTimeout(this.onBatchTimeout, dueAt - now);
     }
 
     /**
@@ -235,12 +256,7 @@ export class PusherWebSocket {
             this.lastFlushAt = Date.now();
         }
 
-        const batch = this.batchedMessages;
-        this.sendFrame((nonce) => {
-            const frame = encodeBatchFrame(nonce, batch, entryBytesScratch);
-            countSubMessages(batch, entryBytesScratch);
-            return frame;
-        });
+        this.sendFrame(this.buildBatchFrame);
         this.resetBatch();
     }
 
@@ -441,7 +457,7 @@ export class PusherWebSocket {
     }
 
     private resetBatch(): void {
-        this.batchedMessages = [];
+        this.batchedMessages.length = 0;
         if (this.batchedGroupUpdateIndexes.size > 0) {
             this.batchedGroupUpdateIndexes.clear();
         }

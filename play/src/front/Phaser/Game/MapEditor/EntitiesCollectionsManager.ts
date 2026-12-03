@@ -53,7 +53,7 @@ export class EntitiesCollectionsManager {
     public loadCollections(collectionDescriptors: { url: string; type: EntityPrefabType }[]): void {
         this.entitiesPrefabsMapPromise = new Promise<Map<string, EntityPrefab>>((resolve, reject) => {
             const entityCollections: { collection: EntityCollection; url: string }[] = [];
-            const fetchUrlPromises: Promise<EntityCollectionRaw>[] = [];
+            const fetchUrlPromises: Promise<EntityCollectionRaw | undefined>[] = [];
             for (const descriptor of collectionDescriptors) {
                 const promise = this.fetchRawCollection(descriptor.url);
                 fetchUrlPromises.push(promise);
@@ -67,6 +67,9 @@ export class EntitiesCollectionsManager {
                         const descriptor = collectionDescriptors[i];
                         if (promise.status === "fulfilled") {
                             let entityCollectionRaw = promise.value;
+                            if (entityCollectionRaw === undefined) {
+                                continue;
+                            }
                             try {
                                 entityCollectionRaw = entitiesFileMigration.migrate(entityCollectionRaw);
                                 entityCollections.push({
@@ -199,8 +202,11 @@ export class EntitiesCollectionsManager {
         });
     }
 
-    private async fetchRawCollection(url: string): Promise<EntityCollectionRaw> {
+    private async fetchRawCollection(url: string): Promise<EntityCollectionRaw | undefined> {
         const response = await fetch(url);
+        if (response.status === 404) {
+            return undefined;
+        }
         if (!response.ok) {
             throw new Error(`Failed to fetch ${url}: ${response.statusText}`);
         }

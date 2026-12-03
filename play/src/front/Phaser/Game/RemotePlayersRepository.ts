@@ -21,6 +21,7 @@ export type PlayerDetailsUpdate = {
         availabilityStatus: boolean;
         chatID: boolean;
         sayMessage: boolean;
+        characterTextures: boolean;
     };
 };
 
@@ -45,6 +46,34 @@ export class RemotePlayersRepository {
     public addPlayer(userJoinedMessage: MessageUserJoined): void {
         debugAddPlayer("Player will be added to repo", userJoinedMessage.userId);
 
+        const existing = this.remotePlayersData.get(userJoinedMessage.userId);
+        if (existing !== undefined && !this.removedPlayers.has(userJoinedMessage.userId)) {
+            const previous = existing.characterTextures;
+            const next = userJoinedMessage.characterTextures;
+            if (
+                previous.length === next.length &&
+                previous.every((texture, index) => texture.id === next[index].id && texture.url === next[index].url)
+            )
+                return;
+            existing.characterTextures = next;
+            if (!this.addedPlayers.has(userJoinedMessage.userId)) {
+                const update = this.updatedPlayers.get(userJoinedMessage.userId) ?? {
+                    player: existing,
+                    updated: {
+                        availabilityStatus: false,
+                        outlineColor: false,
+                        showVoiceIndicator: false,
+                        chatID: false,
+                        sayMessage: false,
+                        characterTextures: false,
+                    },
+                };
+                update.updated.characterTextures = true;
+                this.updatedPlayers.set(userJoinedMessage.userId, update);
+            }
+            return;
+        }
+
         const player = {
             ...userJoinedMessage,
             showVoiceIndicator: false,
@@ -63,6 +92,7 @@ export class RemotePlayersRepository {
                     showVoiceIndicator: true,
                     chatID: true,
                     sayMessage: true,
+                    characterTextures: true,
                 },
                 player,
             });
@@ -126,6 +156,7 @@ export class RemotePlayersRepository {
                     showVoiceIndicator: false,
                     chatID: false,
                     sayMessage: false,
+                    characterTextures: false,
                 },
                 player,
             };

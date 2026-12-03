@@ -2,7 +2,8 @@ import type * as Phaser from "phaser";
 import type { AvatarDetailLevel } from "./AvatarDetail";
 import {
     AVATAR_DETAIL_BUDGET,
-    chooseFullDetail,
+    chooseFullDetailInto,
+    createDetailWorkspace,
     DETAIL_RECOMPUTE_INTERVAL_MS,
     type DetailCandidate,
 } from "./AvatarDetail";
@@ -52,6 +53,8 @@ export interface DetailAvatar {
 /** What the layer reads from the scene at each recompute. */
 export interface AvatarDetailSource<T> {
     avatars(): Iterable<T>;
+    /** Optional spatial lookup for avatars near a world circle, used to speed up hover hit-testing. */
+    nearbyAvatars?(x: number, y: number, radius: number): Iterable<T>;
     /** Culled avatars are not in the view; a culled avatar stays culled whatever its detail, and its dot is hidden. */
     isCulled(avatar: T): boolean;
     /** The avatars that stay full whatever the budget: followed, following, in the player's bubble. */
@@ -63,6 +66,13 @@ export interface AvatarDetailSource<T> {
      * is not over the game. Read at each recompute, so a pointer that does not move still hovers what comes under it.
      */
     pointer(): { readonly x: number; readonly y: number; readonly radius: number } | undefined;
+}
+
+interface MutableDetailCandidate<T> extends DetailCandidate<T> {
+    key: T;
+    distanceSq: number;
+    inView: boolean;
+    pinned: boolean;
 }
 
 /**
@@ -84,6 +94,11 @@ export class AvatarDotLayer<T extends DetailAvatar> {
     // The avatars that were asked to be full while they wear a dot, until their sprites are back.
     private readonly promoting = new Set<T>();
     private full = new Set<T>();
+    private nextFull = new Set<T>();
+    private readonly avatarPool: T[] = [];
+    private readonly candidatePool: MutableDetailCandidate<T>[] = [];
+    private readonly pinnedSet = new Set<T>();
+    private readonly detailWorkspace = createDetailWorkspace<T>();
     private computed = false;
     private hovered: T | undefined;
     private lastTime = 0;
@@ -127,9 +142,27 @@ export class AvatarDotLayer<T extends DetailAvatar> {
      * drawn in full, and a recompute follows at the next update if that avatar changed.
      */
     public pointerMoved(): void {
-        if (this.updateHovered(this.source.avatars())) {
+        const pointer = this.source.pointer();
+        const hoveredChanged =
+            pointer === undefined
+                ? this.clearHovered()
+                : this.updateHoveredWithPointer(
+                      pointer,
+                      this.source.nearbyAvatars
+                          ? this.source.nearbyAvatars(pointer.x, pointer.y, pointer.radius)
+                          : this.source.avatars(),
+                  );
+        if (hoveredChanged) {
             this.recomputeRequested = true;
         }
+    }
+
+    private clearHovered(): boolean {
+        if (this.hovered === undefined) {
+            return false;
+        }
+        this.hovered = undefined;
+        return true;
     }
 
     /**
@@ -137,32 +170,71 @@ export class AvatarDotLayer<T extends DetailAvatar> {
      * the radius of it.
      * @returns Whether the hovered avatar changed.
      */
-    private updateHovered(avatars: Iterable<T>): boolean {
-        const pointer = this.source.pointer();
+    private updateHoveredWithPointer(
+        pointer: { readonly x: number; readonly y: number; readonly radius: number },
+        avatars: Iterable<T>,
+    ): boolean {
         let hovered: T | undefined;
-        if (pointer !== undefined) {
-            const radiusSq = pointer.radius * pointer.radius;
-            const current = this.hovered;
-            if (
-                current !== undefined &&
-                !this.source.isCulled(current) &&
-                distanceSq(current, pointer.x, pointer.y) <= radiusSq
-            ) {
-                hovered = current;
-            } else {
-                let nearest = radiusSq;
-                for (const avatar of avatars) {
-                    const distance = distanceSq(avatar, pointer.x, pointer.y);
-                    if (distance <= nearest && !this.source.isCulled(avatar)) {
-                        nearest = distance;
-                        hovered = avatar;
-                    }
+        const radius = pointer.radius;
+        const radiusSq = radius * radius;
+        const current = this.hovered;
+        if (
+            current !== undefined &&
+            !this.source.isCulled(current) &&
+            distanceSq(current, pointer.x, pointer.y) <= radiusSq
+        ) {
+            hovered = current;
+        } else {
+            let nearest = radiusSq;
+            for (const avatar of avatars) {
+                const dx = avatar.x - pointer.x;
+                if (dx > radius || dx < -radius) continue;
+                const dy = avatar.y - pointer.y;
+                if (dy > radius || dy < -radius) continue;
+                const distance = dx * dx + dy * dy;
+                if (distance <= nearest && !this.source.isCulled(avatar)) {
+                    nearest = distance;
+                    hovered = avatar;
                 }
             }
         }
         const changed = hovered !== this.hovered;
         this.hovered = hovered;
         return changed;
+    }
+
+    private updateHoveredFromPool(avatarCount: number): void {
+        const pointer = this.source.pointer();
+        if (pointer === undefined) {
+            this.hovered = undefined;
+            return;
+        }
+        const radius = pointer.radius;
+        const radiusSq = radius * radius;
+        const current = this.hovered;
+        if (
+            current !== undefined &&
+            !this.source.isCulled(current) &&
+            distanceSq(current, pointer.x, pointer.y) <= radiusSq
+        ) {
+            return;
+        }
+        let hovered: T | undefined;
+        let nearest = radiusSq;
+        const pool = this.avatarPool;
+        for (let i = 0; i < avatarCount; i++) {
+            const avatar = pool[i];
+            const dx = avatar.x - pointer.x;
+            if (dx > radius || dx < -radius) continue;
+            const dy = avatar.y - pointer.y;
+            if (dy > radius || dy < -radius) continue;
+            const distance = dx * dx + dy * dy;
+            if (distance <= nearest && !this.source.isCulled(avatar)) {
+                nearest = distance;
+                hovered = avatar;
+            }
+        }
+        this.hovered = hovered;
     }
 
     /** Forgets an avatar that left the scene. */
@@ -198,6 +270,10 @@ export class AvatarDotLayer<T extends DetailAvatar> {
         this.dots.clear();
         this.promoting.clear();
         this.full.clear();
+        this.nextFull.clear();
+        this.pinnedSet.clear();
+        this.avatarPool.length = 0;
+        this.candidatePool.length = 0;
         this.computed = false;
         this.hovered = undefined;
         this.blitter.destroy();
@@ -208,24 +284,60 @@ export class AvatarDotLayer<T extends DetailAvatar> {
         if (origin === undefined) {
             return false;
         }
-        const avatars = [...this.source.avatars()];
-        this.updateHovered(avatars);
-        const pinned = new Set(this.source.pinned());
+        const avatarPool = this.avatarPool;
+        let avatarCount = 0;
+        for (const avatar of this.source.avatars()) {
+            avatarPool[avatarCount++] = avatar;
+        }
+        if (avatarPool.length > avatarCount) {
+            avatarPool.length = avatarCount;
+        }
+
+        this.updateHoveredFromPool(avatarCount);
+
+        const pinned = this.pinnedSet;
+        pinned.clear();
+        const pinnedSource = this.source.pinned();
+        for (let i = 0; i < pinnedSource.length; i++) {
+            pinned.add(pinnedSource[i]);
+        }
         if (this.hovered !== undefined) {
             pinned.add(this.hovered);
         }
-        const candidates: DetailCandidate<T>[] = [];
-        for (const avatar of avatars) {
-            candidates.push({
-                key: avatar,
-                distanceSq: distanceSq(avatar, origin.x, origin.y),
-                inView: !this.source.isCulled(avatar),
-                pinned: pinned.has(avatar),
-            });
+
+        const candidates = this.candidatePool;
+        for (let i = 0; i < avatarCount; i++) {
+            const avatar = avatarPool[i];
+            const dist = distanceSq(avatar, origin.x, origin.y);
+            const inView = !this.source.isCulled(avatar);
+            const isPinned = pinned.has(avatar);
+            const entry = candidates[i];
+            if (entry === undefined) {
+                candidates[i] = {
+                    key: avatar,
+                    distanceSq: dist,
+                    inView,
+                    pinned: isPinned,
+                };
+            } else {
+                entry.key = avatar;
+                entry.distanceSq = dist;
+                entry.inView = inView;
+                entry.pinned = isPinned;
+            }
         }
-        const full = chooseFullDetail(candidates, this.full, this.budget);
+
+        const full = chooseFullDetailInto(
+            candidates,
+            avatarCount,
+            this.full,
+            this.budget,
+            this.nextFull,
+            this.detailWorkspace,
+        );
         let changed = false;
-        for (const { key: avatar, inView } of candidates) {
+        for (let i = 0; i < avatarCount; i++) {
+            const { key: avatar, inView } = candidates[i];
             const dot = this.dots.get(avatar);
             if (full.has(avatar)) {
                 if (dot !== undefined && !this.promoting.has(avatar)) {
@@ -256,6 +368,7 @@ export class AvatarDotLayer<T extends DetailAvatar> {
                 changed ||= inView;
             }
         }
+        this.nextFull = this.full;
         this.full = full;
         this.computed = true;
         return changed;

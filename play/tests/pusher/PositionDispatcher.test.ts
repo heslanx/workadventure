@@ -440,4 +440,51 @@ describe("PositionDispatcher fed by a client that walks for 2 seconds", () => {
         // After: the wide rectangle crosses one zone boundary on each side in 2 seconds, a column of 5 zones each.
         expect(countZonesEnteredAndLeft(walk(serverView))).toEqual({ entered: 5, left: 5 });
     });
+
+    it("reconciles diagonal, shrinking, expanding, and disjoint rectangles with exact zone membership and subscribe-before-unsubscribe ordering", () => {
+        const calls: string[] = [];
+        const { dispatcher, pusherRoom, socket, listenedZones } = createDispatcher();
+        pusherRoom.subscribeToZone.mockImplementation((x: number, y: number) => {
+            calls.push(`+${x},${y}`);
+        });
+        pusherRoom.unsubscribeFromZone.mockImplementation((x: number, y: number) => {
+            calls.push(`-${x},${y}`);
+        });
+
+        const steps: Rectangle[] = [
+            { left: 0, top: 0, right: 640, bottom: 640 },
+            // Diagonal overlap
+            { left: 320, top: 320, right: 960, bottom: 960 },
+            // Shrink inside
+            { left: 350, top: 350, right: 600, bottom: 600 },
+            // Expand surrounding
+            { left: 0, top: 0, right: 1280, bottom: 960 },
+            // Completely disjoint
+            { left: 3200, top: 3200, right: 3840, bottom: 3520 },
+        ];
+
+        for (const rect of steps) {
+            calls.length = 0;
+            dispatcher.setViewport(socket, rect);
+
+            const minI = Math.floor(rect.left / 320);
+            const maxI = Math.floor(rect.right / 320);
+            const minJ = Math.floor(rect.top / 320);
+            const maxJ = Math.floor(rect.bottom / 320);
+            const expected = new Set<string>();
+            for (let i = minI; i <= maxI; i++) {
+                for (let j = minJ; j <= maxJ; j++) {
+                    expected.add(`${i},${j}`);
+                }
+            }
+            expect(listenedZones).toEqual(expected);
+
+            // Every subscribe (+) must precede any unsubscribe (-) in the transition.
+            const firstUnsub = calls.findIndex((c) => c.startsWith("-"));
+            const lastSub = calls.reduce((acc, c, idx) => (c.startsWith("+") ? idx : acc), -1);
+            if (firstUnsub !== -1 && lastSub !== -1) {
+                expect(lastSub).toBeLessThan(firstUnsub);
+            }
+        }
+    });
 });

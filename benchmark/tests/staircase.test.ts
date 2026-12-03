@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,9 +18,9 @@ interface ScriptResult {
     stderr: string;
 }
 
-function runScript(args: string[], timeoutMs = 30_000): Promise<ScriptResult> {
+function runScript(args: string[], timeoutMs = 30_000, env = process.env): Promise<ScriptResult> {
     return new Promise((resolve) => {
-        execFile("bash", [SCRIPT, ...args], { timeout: timeoutMs }, (error, stdout, stderr) => {
+        execFile("bash", [SCRIPT, ...args], { timeout: timeoutMs, env }, (error, stdout, stderr) => {
             const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
             resolve({ code, stdout, stderr });
         });
@@ -30,8 +30,8 @@ function runScript(args: string[], timeoutMs = 30_000): Promise<ScriptResult> {
 function runMerge(args: string[]): Promise<ScriptResult> {
     return new Promise((resolve) => {
         execFile(
-            "npx",
-            ["--no-install", "tsx", MERGE_SCRIPT, ...args],
+            process.execPath,
+            ["--import", "tsx", MERGE_SCRIPT, ...args],
             { cwd: BENCHMARK_DIR, timeout: 60_000 },
             (error, stdout, stderr) => {
                 const code = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
@@ -110,7 +110,7 @@ describe("load-staircase.sh plan", () => {
             "--world-space=0.3",
         ]);
 
-        const commands = stdout.split("\n").filter((line) => line.includes("npm start"));
+        const commands = stdout.split("\n").filter((line) => line.includes("node --import tsx ./index.ts"));
         expect(commands).toHaveLength(2);
         for (const command of commands) {
             expect(command).toContain("--viewport=browser --world-space=0.3");
@@ -175,6 +175,65 @@ describe("load-staircase.sh run", () => {
             rmSync(outDir, { recursive: true, force: true });
             outDir = undefined;
         }
+    });
+
+    it.each([false, true])("preserves invalid attempts and advances only after recovery (%s)", async (recovers) => {
+        outDir = mkdtempSync(join(tmpdir(), "load-level-retry-"));
+        const bin = join(outDir, "bin");
+        mkdirSync(bin);
+        const fixture = join(outDir, "summary.json");
+        writeFileSync(fixture, JSON.stringify(summary()));
+        // Run the real launcher and merger. Only the generator is scripted to produce a known CPU reading.
+        writeFileSync(
+            join(bin, "node"),
+            `#!${process.execPath}
+if (!process.argv.includes("./index.ts")) {
+    const proxy = require("node:child_process").spawnSync(process.execPath, process.argv.slice(2), { stdio: "inherit" });
+    process.exit(proxy.status ?? 1);
+}
+const fs = require("node:fs");
+const value = (key) => process.argv.find((arg) => arg.startsWith(key + "=")).slice(key.length + 1);
+const count = Number(value("--sessions"));
+const output = value("--output");
+const report = JSON.parse(fs.readFileSync(process.env.RETRY_FIXTURE, "utf8"));
+report.sessions.requested = report.sessions.accepted = count;
+report.scenario.lastPathIndex = count - 1;
+const retried = fs.existsSync(require("node:path").dirname(output) + ".invalid-1");
+report.generator.cpuPercentOfOneCore = (count === 1 && !(retried && process.env.RECOVERS === "yes")) ? 80 : 10;
+fs.writeFileSync(output, JSON.stringify(report));
+`,
+            { mode: 0o755 },
+        );
+        const results = join(outDir, "results");
+        const run = await runScript(
+            [
+                "--levels=1,2",
+                "--processes=1",
+                "--retries-on-invalid=1",
+                "--pause-seconds=0",
+                `--out-dir=${results}`,
+                "--",
+                ...PUSHER_FLAGS,
+            ],
+            30_000,
+            {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                RETRY_FIXTURE: fixture,
+                RECOVERS: recovers ? "yes" : "no",
+            },
+        );
+        expect(run.code).toBe(recovers ? 0 : 2);
+        const merged = (name: string) =>
+            JSON.parse(readFileSync(join(results, name, "merged.json"), "utf8")) as {
+                valid: boolean;
+                invalidReasons: string[];
+            };
+        expect(merged("rep1-n1.invalid-1").valid).toBe(false);
+        expect(merged("rep1-n1.invalid-1").invalidReasons.join(" ")).toContain("80%");
+        expect(merged("rep1-n1").valid).toBe(recovers);
+        expect(existsSync(join(results, "rep1-n2"))).toBe(recovers);
+        expect(existsSync(join(results, "staircase.json"))).toBe(true);
     });
 
     it("runs staggered generator processes on their own bots and merges one JSON per process", async () => {

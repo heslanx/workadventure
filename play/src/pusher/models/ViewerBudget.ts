@@ -1,5 +1,5 @@
 import type { PusherWebSocket } from "../services/PusherWebSocket";
-import { userLeftSubMessage, type UserDescriptor } from "./Zone";
+import { UserDescriptor, userLeftSubMessage } from "./Zone";
 
 /**
  * How many of the users a socket watches it is told about, and how often. In a dense crowd the zones a viewport covers
@@ -109,17 +109,23 @@ export const RETAIN_COOLDOWN_MS = 1750;
  */
 export const SEAT_MARGIN_PX = 64;
 
-// Scratch space for selectViewerBudget, shared by every socket: a selection runs to its end before the next starts,
-// and a tick then allocates nothing in proportion to the crowd but the two sets it returns.
+// Scratch space for selectViewerBudget and ViewerBudget ticks, shared by every socket: a selection runs to its end
+// before the next starts, and a tick allocates nothing in proportion to the crowd.
 let distances = new Float64Array(0);
 let userIds = new Float64Array(0);
 let order = new Int32Array(0);
-// The peer of each slot, so that the selection reads the peers it chose off an array and not out of a Map.
+let stamps = new Float64Array(0);
+let stampBase = 0;
+// The peer of each slot for selectViewerBudget.
 const slotPeers: PeerPoint[] = [];
 // The slots of the users that wait for a seat, and of the members that could give theirs up: a few at a time, apart
 // from the first admission, and only put in order when they contend.
 const waiting: number[] = [];
 const evictable: number[] = [];
+const conflatedMoved: number[] = [];
+// Active arrays used by compareDistance / compareDistanceFarthestFirst during waiting/evictable sorting.
+let sortDistances: Float64Array = distances;
+let sortUserIds: Float64Array = userIds;
 
 function reserve(size: number): void {
     if (distances.length >= size) {
@@ -127,19 +133,28 @@ function reserve(size: number): void {
     }
     const capacity = Math.max(size, distances.length * 2);
     // The peers counted so far are kept: the iterable is read once.
-    const kept = { distances, userIds, order };
+    const kept = { distances, userIds, order, stamps };
     distances = new Float64Array(capacity);
     userIds = new Float64Array(capacity);
     order = new Int32Array(capacity);
+    stamps = new Float64Array(capacity);
     distances.set(kept.distances);
     userIds.set(kept.userIds);
     order.set(kept.order);
+    stamps.set(kept.stamps);
+}
+
+function reserveOrder(size: number): Int32Array {
+    if (order.length < size) {
+        reserve(size);
+    }
+    return order;
 }
 
 function isNearer(first: number, second: number): boolean {
     return (
-        distances[first] < distances[second] ||
-        (distances[first] === distances[second] && userIds[first] < userIds[second])
+        sortDistances[first] < sortDistances[second] ||
+        (sortDistances[first] === sortDistances[second] && sortUserIds[first] < sortUserIds[second])
     );
 }
 
@@ -152,28 +167,49 @@ function compareDistanceFarthestFirst(first: number, second: number): number {
 }
 
 /**
- * Moves the `count` nearest peers of order[from, to) to order[from, from + count), in no particular order. This is a
+ * Moves the `count` nearest peers of ord[from, to) to ord[from, from + count), in no particular order. This is a
  * selection (Hoare), linear on average: a viewer needs to know which users are the nearest, not their ranking.
  */
-function moveNearestFirst(from: number, to: number, count: number): void {
+function moveNearestFirst(
+    from: number,
+    to: number,
+    count: number,
+    dist: Float64Array,
+    ids: Float64Array,
+    ord: Int32Array,
+): void {
     const last = from + count - 1;
     let left = from;
     let right = to - 1;
     while (left < right && last >= left && last < right) {
-        const pivot = order[(left + right) >> 1];
+        const pivot = ord[(left + right) >> 1];
+        const pDist = dist[pivot];
+        const pId = ids[pivot];
         let i = left;
         let j = right;
         while (i <= j) {
-            while (isNearer(order[i], pivot)) {
-                i++;
+            for (;;) {
+                const oi = ord[i];
+                const di = dist[oi];
+                if (di < pDist || (di === pDist && ids[oi] < pId)) {
+                    i++;
+                } else {
+                    break;
+                }
             }
-            while (isNearer(pivot, order[j])) {
-                j--;
+            for (;;) {
+                const oj = ord[j];
+                const dj = dist[oj];
+                if (pDist < dj || (pDist === dj && pId < ids[oj])) {
+                    j--;
+                } else {
+                    break;
+                }
             }
             if (i <= j) {
-                const swapped = order[i];
-                order[i] = order[j];
-                order[j] = swapped;
+                const swapped = ord[i];
+                ord[i] = ord[j];
+                ord[j] = swapped;
                 i++;
                 j--;
             }
@@ -218,12 +254,10 @@ function rank(
 function selectNearest(count: number, limits: ViewerBudgetLimits): { inSceneCount: number; fullRateCount: number } {
     const inSceneCount = Math.min(limits.maxPeers, count);
     const fullRateCount = Math.min(limits.fullRatePeers, inSceneCount);
-    moveNearestFirst(0, count, inSceneCount);
-    moveNearestFirst(0, inSceneCount, fullRateCount);
+    moveNearestFirst(0, count, inSceneCount, distances, userIds, order);
+    moveNearestFirst(0, inSceneCount, fullRateCount, distances, userIds, order);
     return { inSceneCount, fullRateCount };
 }
-
-const NOBODY_SEATED: ReadonlySet<number> = new Set();
 
 /**
  * The users a socket hears about, by distance to `origin`: the `fullRatePeers` nearest at the rate they move, the next
@@ -237,6 +271,8 @@ export function selectViewerBudget(
     limits: ViewerBudgetLimits,
 ): BudgetSelection {
     const count = rank(origin, peers, seated, limits.seatMarginPx ?? SEAT_MARGIN_PX);
+    sortDistances = distances;
+    sortUserIds = userIds;
     const { inSceneCount, fullRateCount } = selectNearest(count, limits);
 
     slotPeers.length = 0;
@@ -252,45 +288,10 @@ export function selectViewerBudget(
     return { fullRate, inScene };
 }
 
-/**
- * What a budget keeps about one user it watches: the user, and where it stands in the scene of the socket. One of these
- * per user per socket is a million at 1000 users, so it holds seven fields and no more.
- */
-class Peer implements PeerPoint {
-    /** In the scene of the socket: the socket was told it joined, and is told what it does. */
-    public inScene = false;
-    /** Its every move is sent. Only a user in the scene, or one the next selection is about to put there. */
-    public fullRate = false;
-    /**
-     * The `moveVersion` of the user when the socket was last sent its position; a different one means a move is waiting
-     * for the next flush. -1 means the descriptor was replaced and the socket has not been sent the new one.
-     */
-    public sentVersion = 0;
-    /**
-     * `tick * 8 + band` for the tick that last ranked it, the band being the BAND_* of the nearest threshold it is within
-     * (6 the full-rate claim rank ... 1 the exit rank of the scene). A stamp of an older tick means beyond all of them.
-     * One number for the nested thresholds.
-     */
-    public stamp = 0;
-    /** When it last joined or left the scene, in ms since its budget was made; NEVER before it did. */
-    public changedAt = NEVER;
-    /** When it last came to the full-rate set or left it. */
-    public fullRateChangedAt = NEVER;
-
-    constructor(public user: UserDescriptor) {}
-
-    public get userId(): number {
-        return this.user.userId;
-    }
-
-    public get seated(): boolean {
-        return this.inScene;
-    }
-
-    public getPosition(): { x: number; y: number } {
-        return this.user.getPosition();
-    }
-}
+const FLAG_IN_SCENE = 1;
+const FLAG_FULL_RATE = 2;
+const FLAG_LAST_SEATED = 4;
+const FLAG_STATIONARY = 8;
 
 // The nested thresholds of a rank, farthest first, as the `band` of a stamp.
 const BAND_SCENE_EXIT = 1;
@@ -411,22 +412,50 @@ export type AttentiveBudgets = Set<ViewerBudget>;
  * measures the event-loop lag with the budget on.
  */
 export class ViewerBudget {
-    private readonly peers = new Map<number, Peer>();
-    /** The peers in the scene: what a rank walks, so that a rank over a crowd of 1000 visits about 400 for its leaves. */
-    private readonly members = new Set<Peer>();
+    /** Maps userId -> slot index in the parallel TypedArrays below. Kept as `peers` for bench instrumentation. */
+    private readonly peers = new Map<number, number>();
+    private peerCount = 0;
+    private slotCapacity = 0;
+    private slotUsers: UserDescriptor[] = [];
+    private slotUserIds = new Float64Array(0);
+    private slotDists = new Float64Array(0);
+    private slotMoveVers = new Int32Array(0);
+    private slotSentVers = new Int32Array(0);
+    private slotChangedAts = new Int32Array(0);
+    private slotFullChangedAts = new Int32Array(0);
+    private slotFlags = new Uint8Array(0);
+    private slotUnchanged = new Uint8Array(0);
+    private slotMemberPos = new Int32Array(0);
+    private memberSlots = new Int32Array(0);
+    private memberCount = 0;
+    private slotListPos = new Int32Array(0);
+    private activeSlots = new Int32Array(0);
+    private activeCount = 0;
+    private stationarySlots = new Int32Array(0);
+    private stationaryCount = 0;
     private fullRateCount = 0;
     private tickCount = 0;
-    /** The peers a rank put at full rate, which are owed the last position they moved to: they were not sent it. */
-    private readonly promoted: Peer[] = [];
+    /** Slots a rank put at full rate, which are owed the last position they moved to: they were not sent it. */
+    private readonly promoted: number[] = [];
     private ranking = false;
     private origin: { x: number; y: number } | undefined;
+    private lastOriginX = Number.NaN;
+    private lastOriginY = Number.NaN;
     private tickTimer: NodeJS.Timeout | undefined;
+    private tickInterval: NodeJS.Timeout | undefined;
     /** Ranks since the conflated moves were last sent; they go out every CONFLATED_INTERVAL_MS / the rank interval ranks. */
     private ranksSinceFlush = 0;
     private admissionTimeout: NodeJS.Timeout | undefined;
     /** With admitByDistance: whether the first selection ran, which is when users start to be told of one at a time. */
     private admitted: boolean;
     private attentive = false;
+    private fullCooldownUntil = NEVER;
+    private statDirty = true;
+    private lastWakeupSeq = -1;
+    private statMaxInScene = -Infinity;
+    private statMinOutScene = Infinity;
+    private statMaxInFull = -Infinity;
+    private statMinOutFull = Infinity;
 
     private readonly sceneEnter: number;
     private readonly sceneExit: number;
@@ -468,47 +497,86 @@ export class ViewerBudget {
     }
 
     public enter(user: UserDescriptor): void {
-        const peer = this.track(user);
+        const slot = this.track(user);
         if (this.awaitingAdmission()) {
             return;
         }
-        if (peer.inScene || (this.hasRoom() && this.isCooledDown(peer.changedAt))) {
-            this.join(peer, this.now(), this.fullRateCount < this.fullRateEnter);
+        if (
+            (this.slotFlags[slot] & FLAG_IN_SCENE) !== 0 ||
+            (this.hasRoom() && this.isCooledDown(this.slotChangedAts[slot]))
+        ) {
+            this.join(slot, this.now(), this.fullRateCount < this.fullRateEnter);
         }
         this.updateAttention();
     }
 
     public move(user: UserDescriptor): void {
-        const peer = this.track(user);
-        if (!peer.inScene) {
+        const slot = this.track(user);
+        const flags = this.slotFlags[slot];
+        if ((flags & FLAG_IN_SCENE) === 0) {
             // The socket does not know this user, so a move would point at nobody: a join holds the position too. A user
             // that was dropped a moment ago waits out its cooldown, for the next rank to take it in.
-            if (this.hasRoom() && !this.awaitingAdmission() && this.isCooledDown(peer.changedAt)) {
-                this.join(peer, this.now(), this.fullRateCount < this.fullRateEnter);
+            if (this.hasRoom() && !this.awaitingAdmission() && this.isCooledDown(this.slotChangedAts[slot])) {
+                this.join(slot, this.now(), this.fullRateCount < this.fullRateEnter);
                 this.updateAttention();
             }
             return;
         }
-        if (peer.fullRate || user.getPosition().moving === false) {
+        if ((flags & FLAG_FULL_RATE) !== 0 || user.getPosition().moving === false) {
             // A stop is never held back: the socket would draw the user walking until it heard it.
-            peer.sentVersion = user.moveVersion;
+            this.slotSentVers[slot] = user.moveVersion;
             this.viewer.emitInBatch(user.toUserMovedSubMessage());
         }
         // Otherwise the position waits for the flush, which finds the version of the user ahead of the one sent.
     }
 
     public leave(userId: number): void {
-        const peer = this.peers.get(userId);
-        if (peer === undefined) {
+        const slot = this.peers.get(userId);
+        if (slot === undefined) {
             return;
         }
         this.peers.delete(userId);
-        this.setFullRate(peer, false, this.now());
-        if (peer.inScene) {
-            peer.inScene = false;
-            this.members.delete(peer);
-            peer.user.sceneWatchers?.delete(this.viewer);
+        this.setFullRate(slot, false, this.now());
+        if ((this.slotFlags[slot] & FLAG_IN_SCENE) !== 0) {
+            this.slotFlags[slot] &= ~FLAG_IN_SCENE;
+            this.removeMemberSlot(slot);
+            this.slotUsers[slot].sceneWatchers?.delete(this.viewer);
             this.viewer.emitInBatch(userLeftSubMessage(userId));
+        }
+        const wasStationary = (this.slotFlags[slot] & FLAG_STATIONARY) !== 0;
+        this.removePartitionSlot(slot);
+        const last = this.peerCount - 1;
+        if (slot < last) {
+            const movedUser = this.slotUsers[last];
+            const movedUid = this.slotUserIds[last];
+            this.slotUsers[slot] = movedUser;
+            this.slotUserIds[slot] = movedUid;
+            this.slotDists[slot] = this.slotDists[last];
+            this.slotMoveVers[slot] = this.slotMoveVers[last];
+            this.slotSentVers[slot] = this.slotSentVers[last];
+            this.slotChangedAts[slot] = this.slotChangedAts[last];
+            this.slotFullChangedAts[slot] = this.slotFullChangedAts[last];
+            this.slotUnchanged[slot] = this.slotUnchanged[last];
+            const movedFlags = this.slotFlags[last];
+            this.slotFlags[slot] = movedFlags;
+            if ((movedFlags & FLAG_IN_SCENE) !== 0) {
+                const mPos = this.slotMemberPos[last];
+                this.slotMemberPos[slot] = mPos;
+                this.memberSlots[mPos] = slot;
+            }
+            const lPos = this.slotListPos[last];
+            this.slotListPos[slot] = lPos;
+            if ((movedFlags & FLAG_STATIONARY) !== 0) {
+                this.stationarySlots[lPos] = slot;
+            } else {
+                this.activeSlots[lPos] = slot;
+            }
+            this.peers.set(movedUid, slot);
+        }
+        this.slotUsers[last] = undefined as never;
+        this.peerCount = last;
+        if (wasStationary) {
+            this.statDirty = true;
         }
         this.updateAttention();
     }
@@ -523,84 +591,187 @@ export class ViewerBudget {
             return;
         }
         this.admitted = true;
-        const origin = this.origin ?? this.viewportCentre();
+        let ox: number;
+        let oy: number;
+        if (this.origin !== undefined) {
+            ox = this.origin.x;
+            oy = this.origin.y;
+        } else {
+            const viewport = this.viewer.getUserData().viewport;
+            ox = (viewport.left + viewport.right) * 0.5;
+            oy = (viewport.top + viewport.bottom) * 0.5;
+        }
+        const originMoved = ox !== this.lastOriginX || oy !== this.lastOriginY;
+        this.lastOriginX = ox;
+        this.lastOriginY = oy;
+
         this.ranking = true;
         const now = this.now();
-        const tick = ++this.tickCount;
+        this.tickCount++;
 
-        const count = rank(origin, this.peers.values(), NOBODY_SEATED, this.seatMarginPx);
-        // Six nested thresholds, each selection working inside the one before it: the exit rank of the scene, its enter
-        // rank, its claim rank, the exit rank of the full-rate set, its enter rank, its claim rank. A claim rank is as far
-        // inside the enter rank as the exit rank is outside it: a user that is nearer than that may take the place of
-        // one that is beyond the enter rank, and one that is not may not, so that two users at ranks 399 and 401 do not
-        // trade a place that nobody gave up.
-        const sceneExitK = Math.min(this.sceneExit, count);
-        const sceneEnterK = Math.min(this.sceneEnter, sceneExitK);
-        const fullExitK = Math.min(this.fullRateExit, sceneEnterK);
-        const sceneClaimK = Math.max(fullExitK, sceneEnterK - (sceneExitK - sceneEnterK));
-        const fullEnterK = Math.min(this.fullRateEnter, fullExitK);
-        const fullClaimK = Math.max(0, fullEnterK - (fullExitK - fullEnterK));
-        moveNearestFirst(0, count, sceneExitK);
-        moveNearestFirst(0, sceneExitK, sceneEnterK);
-        moveNearestFirst(0, sceneEnterK, sceneClaimK);
-        moveNearestFirst(0, sceneClaimK, fullExitK);
-        moveNearestFirst(0, fullExitK, fullEnterK);
-        moveNearestFirst(0, fullEnterK, fullClaimK);
-        const base = tick * 8;
-        for (let index = 0; index < sceneExitK; index++) {
-            const band =
-                index < fullClaimK
-                    ? BAND_FULL_CLAIM
-                    : index < fullEnterK
-                      ? BAND_FULL_ENTER
-                      : index < fullExitK
-                        ? BAND_FULL_EXIT
-                        : index < sceneClaimK
-                          ? BAND_SCENE_CLAIM
-                          : index < sceneEnterK
-                            ? BAND_SCENE_ENTER
-                            : BAND_SCENE_EXIT;
-            (slotPeers[order[index]] as Peer).stamp = base + band;
+        const count = this.peerCount;
+        const seatMarginPx = this.seatMarginPx;
+        const sUsers = this.slotUsers;
+        const sDists = this.slotDists;
+        const sMoveVers = this.slotMoveVers;
+        const sSentVers = this.slotSentVers;
+        const sFullChangedAts = this.slotFullChangedAts;
+        const sFlags = this.slotFlags;
+        const sUnchanged = this.slotUnchanged;
+        const cooldownMs = this.cooldownMs;
+        const allFullCooled = now >= this.fullCooldownUntil;
+
+        if (originMoved || this.statDirty || UserDescriptor.stationaryWakeupSeq !== this.lastWakeupSeq) {
+            this.rescanStationary(ox, oy, originMoved, seatMarginPx, now, cooldownMs);
         }
 
-        // Leaves, and the end of the full-rate time of the users that are out of its rank. Leaves first, so the socket
-        // never knows more than the exit count at once. A user that is within the exit rank, or that joined or came to
-        // full rate less than a cooldown ago, stays; both are read off the peer.
-        for (const peer of this.members) {
-            const band = peer.stamp - base;
-            if (band < 1 && flush && this.isCooledDown(peer.changedAt, now)) {
-                // Apply scene departures on the conflated clock. A temporarily empty
-                // seat would otherwise admit a walking peer between its 1 Hz samples.
-                this.drop(peer, now);
-                continue;
-            }
-            if (peer.fullRate && band < BAND_FULL_EXIT && this.isCooledDown(peer.fullRateChangedAt, now)) {
-                this.setFullRate(peer, false, now);
-            }
+        let maxInScene = this.statMaxInScene;
+        let minOutScene = this.statMinOutScene;
+        let maxInFull = this.statMaxInFull;
+        let minOutFull = this.statMinOutFull;
+        let maxCooledInFull = this.statMaxInFull;
+        let minCooledOutFull = this.statMinOutFull;
+        if (flush) {
+            conflatedMoved.length = 0;
         }
 
-        // Joins, of the users within the enter rank that have been out for a cooldown. A user joins at the rate it will
-        // be sent at, so that its join knows whether it moves at full rate.
-        this.admitNearest(sceneEnterK, sceneExitK, base, flush, now);
-        // The members that come to full rate: within its enter rank, and out of it for a cooldown.
-        this.promoteNearest(fullEnterK, fullExitK, base, now);
+        const aSlots = this.activeSlots;
+        for (let a = 0; a < this.activeCount;) {
+            const k = aSlots[a];
+            const user = sUsers[k];
+            const mv = user.moveVersion;
+            let flags = sFlags[k];
+            const inSceneBit = flags & FLAG_IN_SCENE;
+            const seatedBit = flags & FLAG_LAST_SEATED;
+            let d: number;
+            if (originMoved || sMoveVers[k] !== mv || (inSceneBit !== 0) !== (seatedBit !== 0)) {
+                const position = user.getPosition();
+                const dx = position.x - ox;
+                const dy = position.y - oy;
+                d = Math.sqrt(dx * dx + dy * dy) - (inSceneBit !== 0 ? seatMarginPx : 0);
+                sDists[k] = d;
+                sMoveVers[k] = mv;
+                sUnchanged[k] = 0;
+                if ((inSceneBit !== 0) !== (seatedBit !== 0)) {
+                    flags = inSceneBit !== 0 ? flags | FLAG_LAST_SEATED : flags & ~FLAG_LAST_SEATED;
+                    sFlags[k] = flags;
+                }
+            } else {
+                d = sDists[k];
+                const u = sUnchanged[k] < 4 ? sUnchanged[k] + 1 : 4;
+                sUnchanged[k] = u;
+                if (
+                    u >= 4 &&
+                    (inSceneBit === 0 ||
+                        (sSentVers[k] === mv && (allFullCooled || now - sFullChangedAts[k] >= cooldownMs)))
+                ) {
+                    if (inSceneBit !== 0) {
+                        if (d > maxInScene) maxInScene = d;
+                        if (d > this.statMaxInScene) this.statMaxInScene = d;
+                        if ((flags & FLAG_FULL_RATE) !== 0) {
+                            if (d > maxInFull) maxInFull = d;
+                            if (d > maxCooledInFull) maxCooledInFull = d;
+                            if (d > this.statMaxInFull) this.statMaxInFull = d;
+                        } else {
+                            if (d < minOutFull) minOutFull = d;
+                            if (d < minCooledOutFull) minCooledOutFull = d;
+                            if (d < this.statMinOutFull) this.statMinOutFull = d;
+                        }
+                    } else {
+                        if (d < minOutScene) minOutScene = d;
+                        if (d < this.statMinOutScene) this.statMinOutScene = d;
+                    }
+                    this.moveActiveIndexToStationary(a, k, user);
+                    continue;
+                }
+            }
+            if (inSceneBit !== 0) {
+                if (d > maxInScene) maxInScene = d;
+                if ((flags & FLAG_FULL_RATE) !== 0) {
+                    if (d > maxInFull) maxInFull = d;
+                    if ((allFullCooled || now - sFullChangedAts[k] >= cooldownMs) && d > maxCooledInFull) {
+                        maxCooledInFull = d;
+                    }
+                } else {
+                    if (d < minOutFull) minOutFull = d;
+                    if ((allFullCooled || now - sFullChangedAts[k] >= cooldownMs) && d < minCooledOutFull) {
+                        minCooledOutFull = d;
+                    }
+                    if (flush && sSentVers[k] !== mv) conflatedMoved.push(k);
+                }
+            } else if (d < minOutScene) {
+                minOutScene = d;
+            }
+            a++;
+        }
 
-        // The last position of each user that moved since it was sent. A user that stayed at full rate was sent every
-        // move as it came, and a user that just came to it may have moved while it was not.
+        const memberCount = this.memberCount;
+        const sceneCutOk =
+            (count <= this.sceneEnter && memberCount === count) ||
+            (memberCount === this.sceneEnter && maxInScene < minOutScene);
+        const canSkipFull =
+            sceneCutOk &&
+            ((count <= this.fullRateEnter && this.fullRateCount === count) ||
+                (this.fullRateCount === this.fullRateEnter && maxInFull < minOutFull) ||
+                this.canSkipFullDeadband(memberCount, maxCooledInFull, minOutFull, minCooledOutFull));
+
+        if (canSkipFull) {
+            if (flush) {
+                this.ranksSinceFlush = 0;
+                for (let i = 0; i < conflatedMoved.length; i++) {
+                    const s = conflatedMoved[i];
+                    const user = sUsers[s];
+                    const mv = user.moveVersion;
+                    if (sSentVers[s] !== mv) {
+                        const reachedByStop = user.directStopVersion === mv;
+                        sSentVers[s] = mv;
+                        if (!reachedByStop) {
+                            this.viewer.emitInBatch(user.toUserMovedSubMessage());
+                        }
+                    }
+                }
+                conflatedMoved.length = 0;
+            }
+            this.ranking = false;
+            this.updateAttention();
+            if (this.hasNothingToRank()) {
+                this.stopTimers();
+            }
+            return;
+        }
+        if (flush) {
+            conflatedMoved.length = 0;
+        }
+
+        const base = (stampBase += 8);
+        sortDistances = sDists;
+        sortUserIds = this.slotUserIds;
+
+        if (sceneCutOk) {
+            this.rankMembersSlow(memberCount, base, now);
+        } else {
+            this.rankAllSlow(count, base, flush, now);
+        }
+
         if (flush) {
             this.ranksSinceFlush = 0;
-            for (const peer of this.members) {
-                if (!peer.fullRate) this.sendIfMoved(peer);
+            const mSlots = this.memberSlots;
+            const currentMembers = this.memberCount;
+            for (let m = 0; m < currentMembers; m++) {
+                const s = mSlots[m];
+                if ((sFlags[s] & FLAG_FULL_RATE) === 0) {
+                    this.sendIfMoved(s);
+                }
             }
         }
-        for (const peer of this.promoted) {
-            if (peer.fullRate) {
-                this.sendIfMoved(peer);
+        for (let k = 0; k < this.promoted.length; k++) {
+            const s = this.promoted[k];
+            if ((sFlags[s] & FLAG_FULL_RATE) !== 0) {
+                this.sendIfMoved(s);
             }
         }
         this.promoted.length = 0;
         this.ranking = false;
-        slotPeers.fill(undefined as never, 0, count);
 
         this.updateAttention();
         if (this.hasNothingToRank()) {
@@ -608,30 +779,174 @@ export class ViewerBudget {
         }
     }
 
-    /**
-     * Puts the users that wait within the enter rank into the scene: first into the seats that are free, the nearest
-     * first when there are more of them than seats, then, for each one still waiting, into the seat of the farthest member
-     * of the band between the enter rank and the exit rank. Without the second step a newcomer ranked 1 in a full scene
-     * would push a member to rank 401, inside the exit rank, and nobody would be dropped and no seat would open: the
-     * nearest user would never be told of (MEASURED before, 20 s of virtual time over 1000 static users at 150 / 400, a
-     * user that appears 5 px from the viewer: no event). The deadband still holds: only a member that ranks beyond
-     * the enter rank is given up, and it ranks the seat margin closer than it is, so the newcomer is nearer than it by
-     * more than SEAT_MARGIN_PX. A member is given up only after its cooldown, as ever.
-     */
-    private admitNearest(sceneEnterK: number, sceneExitK: number, base: number, flush: boolean, now: number): void {
+    private canSkipFullDeadband(
+        memberCount: number,
+        maxCooledInFull: number,
+        minOutFull: number,
+        minCooledOutFull: number,
+    ): boolean {
+        const fullExitK = Math.min(this.fullRateExit, memberCount);
+        const fullEnterK = Math.min(this.fullRateEnter, fullExitK);
+        const fullClaimK = Math.max(0, fullEnterK - (fullExitK - fullEnterK));
+        if (this.fullRateCount === fullEnterK && (maxCooledInFull === -Infinity || maxCooledInFull < minOutFull)) {
+            return true;
+        }
+        const mSlots = this.memberSlots;
+        const sDists = this.slotDists;
+        let leMaxCooledFull = 0;
+        let ltMinCooledNonFull = 0;
+        for (let m = 0; m < memberCount; m++) {
+            const d = sDists[mSlots[m]];
+            if (d <= maxCooledInFull) leMaxCooledFull++;
+            if (d < minCooledOutFull) ltMinCooledNonFull++;
+        }
+        if (this.fullRateCount === fullEnterK) {
+            return leMaxCooledFull <= fullExitK && (leMaxCooledFull <= fullEnterK || ltMinCooledNonFull >= fullClaimK);
+        }
+        if (this.fullRateCount < fullEnterK) {
+            return leMaxCooledFull <= fullExitK && ltMinCooledNonFull >= fullEnterK;
+        }
+        return false;
+    }
+
+    private rankMembersSlow(memberCount: number, base: number, now: number): void {
+        const mSlots = this.memberSlots;
+        const sDists = this.slotDists;
+        const sUserIds = this.slotUserIds;
+        const sFlags = this.slotFlags;
+        const sFullChangedAts = this.slotFullChangedAts;
+        const o = reserveOrder(memberCount);
+        const sStamps = stamps;
+        for (let m = 0; m < memberCount; m++) {
+            o[m] = mSlots[m];
+        }
+        const fullExitK = Math.min(this.fullRateExit, memberCount);
+        const fullEnterK = Math.min(this.fullRateEnter, fullExitK);
+        const fullClaimK = Math.max(0, fullEnterK - (fullExitK - fullEnterK));
+        moveNearestFirst(0, memberCount, fullExitK, sDists, sUserIds, o);
+        moveNearestFirst(0, fullExitK, fullEnterK, sDists, sUserIds, o);
+        for (let index = 0; index < fullExitK; index++) {
+            sStamps[o[index]] = base + (index < fullEnterK ? BAND_FULL_ENTER : BAND_FULL_EXIT);
+        }
+        for (let m = 0; m < memberCount; m++) {
+            const s = mSlots[m];
+            if (
+                (sFlags[s] & FLAG_FULL_RATE) !== 0 &&
+                sStamps[s] - base < BAND_FULL_EXIT &&
+                this.isCooledDown(sFullChangedAts[s], now)
+            ) {
+                this.setFullRate(s, false, now);
+            }
+        }
+        this.promoteNearest(fullEnterK, fullExitK, fullClaimK, base, now);
+    }
+
+    private rankAllSlow(count: number, base: number, flush: boolean, now: number): void {
+        const mSlots = this.memberSlots;
+        const sDists = this.slotDists;
+        const sUserIds = this.slotUserIds;
+        const sFlags = this.slotFlags;
+        const sFullChangedAts = this.slotFullChangedAts;
+        const o = reserveOrder(count);
+        const sStamps = stamps;
+        for (let k = 0; k < count; k++) {
+            o[k] = k;
+        }
+        const sceneExitK = Math.min(this.sceneExit, count);
+        const sceneEnterK = Math.min(this.sceneEnter, sceneExitK);
+        const fullExitK = Math.min(this.fullRateExit, sceneEnterK);
+        const sceneClaimK = Math.max(fullExitK, sceneEnterK - (sceneExitK - sceneEnterK));
+        const fullEnterK = Math.min(this.fullRateEnter, fullExitK);
+        const fullClaimK = Math.max(0, fullEnterK - (fullExitK - fullEnterK));
+        if (flush) {
+            moveNearestFirst(0, count, sceneExitK, sDists, sUserIds, o);
+            moveNearestFirst(0, sceneExitK, sceneEnterK, sDists, sUserIds, o);
+        } else {
+            moveNearestFirst(0, count, sceneEnterK, sDists, sUserIds, o);
+        }
+        moveNearestFirst(0, sceneEnterK, fullExitK, sDists, sUserIds, o);
+        moveNearestFirst(0, fullExitK, fullEnterK, sDists, sUserIds, o);
+        const stampedLimit = flush ? sceneExitK : sceneEnterK;
+        for (let index = 0; index < stampedLimit; index++) {
+            const band =
+                index < fullEnterK
+                    ? BAND_FULL_ENTER
+                    : index < fullExitK
+                      ? BAND_FULL_EXIT
+                      : index < sceneEnterK
+                        ? BAND_SCENE_ENTER
+                        : BAND_SCENE_EXIT;
+            sStamps[o[index]] = base + band;
+        }
+
+        const sChangedAts = this.slotChangedAts;
+        for (let m = 0; m < this.memberCount;) {
+            const s = mSlots[m];
+            const band = sStamps[s] - base;
+            if (band < 1 && flush && this.isCooledDown(sChangedAts[s], now)) {
+                this.drop(s, now);
+                continue;
+            }
+            if (
+                (sFlags[s] & FLAG_FULL_RATE) !== 0 &&
+                band < BAND_FULL_EXIT &&
+                this.isCooledDown(sFullChangedAts[s], now)
+            ) {
+                this.setFullRate(s, false, now);
+            }
+            m++;
+        }
+
+        this.admitNearest(count, sceneEnterK, sceneExitK, sceneClaimK, fullExitK, base, flush, now);
+        this.promoteNearest(fullEnterK, fullExitK, fullClaimK, base, now);
+    }
+
+    private addMemberSlot(slot: number): void {
+        const pos = this.memberCount;
+        this.memberSlots[pos] = slot;
+        this.slotMemberPos[slot] = pos;
+        this.memberCount = pos + 1;
+    }
+
+    private removeMemberSlot(slot: number): void {
+        const lastPos = this.memberCount - 1;
+        const pos = this.slotMemberPos[slot];
+        if (pos < lastPos) {
+            const displacedSlot = this.memberSlots[lastPos];
+            this.memberSlots[pos] = displacedSlot;
+            this.slotMemberPos[displacedSlot] = pos;
+        }
+        this.slotMemberPos[slot] = -1;
+        this.memberCount = lastPos;
+    }
+
+    private admitNearest(
+        count: number,
+        sceneEnterK: number,
+        sceneExitK: number,
+        sceneClaimK: number,
+        fullExitK: number,
+        base: number,
+        flush: boolean,
+        now: number,
+    ): void {
+        const sFlags = this.slotFlags;
+        const sChangedAts = this.slotChangedAts;
+        const sUsers = this.slotUsers;
+        const sStamps = stamps;
+        const sDists = this.slotDists;
+        const sUserIds = this.slotUserIds;
         waiting.length = 0;
         for (let index = 0; index < sceneEnterK; index++) {
             const slot = order[index];
-            const peer = slotPeers[slot] as Peer;
-            if (!peer.inScene && this.isCooledDown(peer.changedAt, now)) {
+            if ((sFlags[slot] & FLAG_IN_SCENE) === 0 && this.isCooledDown(sChangedAts[slot], now)) {
                 waiting.push(slot);
             }
         }
         if (waiting.length === 0) {
             return;
         }
-        const seats = Math.max(0, this.sceneEnter - this.members.size);
-        // Only a crowd that contends for the seats is put in order.
+        const seats = Math.max(0, this.sceneEnter - this.memberCount);
         if (waiting.length > seats) {
             waiting.sort(compareDistance);
         }
@@ -639,83 +954,125 @@ export class ViewerBudget {
         let admitted = 0;
         let next = 0;
         for (; next < candidates && admitted < seats; next++) {
-            const peer = slotPeers[waiting[next]] as Peer;
-            const full = this.wouldBeFullRate(peer, base, now, 0);
-            // Start a walking 1 Hz stream on its flush boundary. A half-interval between the join sample and its next
-            // move misleads the interpolator.
-            if (full || flush || !peer.user.getPosition().moving) {
-                this.join(peer, now, full);
+            const slot = waiting[next];
+            const full = this.wouldBeFullRate(slot, base, now, 0);
+            if (full || flush || !sUsers[slot].getPosition().moving) {
+                this.join(slot, now, full);
                 admitted++;
             }
         }
         if (next >= candidates) {
             return;
         }
-        // The farthest members of the band between the enter rank and the exit rank, that have been in for a cooldown.
+        if (!flush && sceneExitK > sceneEnterK) {
+            moveNearestFirst(sceneEnterK, count, sceneExitK - sceneEnterK, sDists, sUserIds, order);
+        }
         evictable.length = 0;
         for (let index = sceneEnterK; index < sceneExitK; index++) {
             const slot = order[index];
-            const member = slotPeers[slot] as Peer;
-            if (member.inScene && this.isCooledDown(member.changedAt, now)) {
+            if ((sFlags[slot] & FLAG_IN_SCENE) !== 0 && this.isCooledDown(sChangedAts[slot], now)) {
                 evictable.push(slot);
             }
         }
         if (evictable.length === 0) {
             return;
         }
+        if (sceneClaimK > fullExitK) {
+            moveNearestFirst(fullExitK, sceneEnterK, sceneClaimK - fullExitK, sDists, sUserIds, order);
+            for (let index = fullExitK; index < sceneClaimK; index++) {
+                sStamps[order[index]] = base + BAND_SCENE_CLAIM;
+            }
+        }
         evictable.sort(compareDistanceFarthestFirst);
         let victim = 0;
         for (; next < candidates && victim < evictable.length; next++) {
-            const peer = slotPeers[waiting[next]] as Peer;
-            if (peer.stamp - base < BAND_SCENE_CLAIM) {
-                // Sorted, so the rest are farther still: inside the enter rank, but not by the width of the deadband.
+            const slot = waiting[next];
+            if (sStamps[slot] - base < BAND_SCENE_CLAIM) {
                 break;
             }
-            const member = slotPeers[evictable[victim]] as Peer;
-            const full = this.wouldBeFullRate(peer, base, now, member.fullRate ? 1 : 0);
-            if (full || flush || !peer.user.getPosition().moving) {
-                this.drop(member, now);
-                this.join(peer, now, full);
+            const memberSlot = evictable[victim];
+            const full = this.wouldBeFullRate(slot, base, now, (sFlags[memberSlot] & FLAG_FULL_RATE) !== 0 ? 1 : 0);
+            if (full || flush || !sUsers[slot].getPosition().moving) {
+                this.drop(memberSlot, now);
+                this.join(slot, now, full);
                 victim++;
             }
         }
     }
 
-    /** Whether a user that joins now is at full rate: within the full-rate enter rank, and a slot is free or about to be. */
-    private wouldBeFullRate(peer: Peer, base: number, now: number, slotsFreed: number): boolean {
+    private wouldBeFullRate(slot: number, base: number, now: number, slotsFreed: number): boolean {
         return (
-            peer.stamp - base >= BAND_FULL_ENTER &&
+            stamps[slot] - base >= BAND_FULL_ENTER &&
             this.fullRateCount - slotsFreed < this.fullRateEnter &&
-            this.isCooledDown(peer.fullRateChangedAt, now)
+            this.isCooledDown(this.slotFullChangedAts[slot], now)
         );
     }
 
-    /**
-     * Puts the members within the full-rate enter rank that are not at full rate there: into the free slots (the nearest
-     * first when there are more of them), then into the slot of the farthest full-rate member of the band between the
-     * enter rank and the exit rank, that has been there for a cooldown. Without the second step a walker that comes to
-     * rank 1 stays at 1 Hz while ranks 151 to 180 hold the 150 slots (MEASURED before: a member at rank 300 that walked
-     * beside the viewer was sent 10 of 50 moves in 10 s).
-     */
-    private promoteNearest(fullEnterK: number, fullExitK: number, base: number, now: number): void {
+    private promoteNearest(fullEnterK: number, fullExitK: number, fullClaimK: number, base: number, now: number): void {
+        const sFlags = this.slotFlags;
+        const sFullChangedAts = this.slotFullChangedAts;
+        const sDists = this.slotDists;
+        const sUserIds = this.slotUserIds;
+        const sStamps = stamps;
+        const free = Math.max(0, this.fullRateEnter - this.fullRateCount);
+        if (free === 0) {
+            evictable.length = 0;
+            for (let index = fullEnterK; index < fullExitK; index++) {
+                const slot = order[index];
+                if ((sFlags[slot] & FLAG_FULL_RATE) !== 0 && this.isCooledDown(sFullChangedAts[slot], now)) {
+                    evictable.push(slot);
+                }
+            }
+            if (evictable.length === 0 || fullClaimK === 0) {
+                return;
+            }
+            moveNearestFirst(0, fullEnterK, fullClaimK, sDists, sUserIds, order);
+            waiting.length = 0;
+            for (let index = 0; index < fullClaimK; index++) {
+                const slot = order[index];
+                if (
+                    (sFlags[slot] & (FLAG_IN_SCENE | FLAG_FULL_RATE)) === FLAG_IN_SCENE &&
+                    this.isCooledDown(sFullChangedAts[slot], now)
+                ) {
+                    waiting.push(slot);
+                }
+            }
+            if (waiting.length === 0) {
+                return;
+            }
+            if (waiting.length > 1) {
+                waiting.sort(compareDistance);
+            }
+            if (evictable.length > 1) {
+                evictable.sort(compareDistanceFarthestFirst);
+            }
+            const swaps = Math.min(waiting.length, evictable.length);
+            for (let k = 0; k < swaps; k++) {
+                this.setFullRate(evictable[k], false, now);
+                this.setFullRate(waiting[k], true, now);
+            }
+            return;
+        }
+
         waiting.length = 0;
         for (let index = 0; index < fullEnterK; index++) {
             const slot = order[index];
-            const peer = slotPeers[slot] as Peer;
-            if (peer.inScene && !peer.fullRate && this.isCooledDown(peer.fullRateChangedAt, now)) {
+            if (
+                (sFlags[slot] & (FLAG_IN_SCENE | FLAG_FULL_RATE)) === FLAG_IN_SCENE &&
+                this.isCooledDown(sFullChangedAts[slot], now)
+            ) {
                 waiting.push(slot);
             }
         }
         if (waiting.length === 0) {
             return;
         }
-        const free = Math.max(0, this.fullRateEnter - this.fullRateCount);
         if (waiting.length > free) {
             waiting.sort(compareDistance);
         }
         let next = 0;
         for (; next < waiting.length && next < free; next++) {
-            this.setFullRate(slotPeers[waiting[next]] as Peer, true, now);
+            this.setFullRate(waiting[next], true, now);
         }
         if (next >= waiting.length) {
             return;
@@ -723,20 +1080,27 @@ export class ViewerBudget {
         evictable.length = 0;
         for (let index = fullEnterK; index < fullExitK; index++) {
             const slot = order[index];
-            const member = slotPeers[slot] as Peer;
-            if (member.fullRate && this.isCooledDown(member.fullRateChangedAt, now)) {
+            if ((sFlags[slot] & FLAG_FULL_RATE) !== 0 && this.isCooledDown(sFullChangedAts[slot], now)) {
                 evictable.push(slot);
+            }
+        }
+        if (evictable.length === 0) {
+            return;
+        }
+        if (fullClaimK > 0) {
+            moveNearestFirst(0, fullEnterK, fullClaimK, sDists, sUserIds, order);
+            for (let index = 0; index < fullClaimK; index++) {
+                sStamps[order[index]] = base + BAND_FULL_CLAIM;
             }
         }
         evictable.sort(compareDistanceFarthestFirst);
         for (let victim = 0; next < waiting.length && victim < evictable.length; next++, victim++) {
-            const entrant = slotPeers[waiting[next]] as Peer;
-            if (entrant.stamp - base < BAND_FULL_CLAIM) {
-                // Sorted, so the rest are farther still: inside the enter rank, but not by the width of the deadband.
+            const entrantSlot = waiting[next];
+            if (sStamps[entrantSlot] - base < BAND_FULL_CLAIM) {
                 break;
             }
-            this.setFullRate(slotPeers[evictable[victim]] as Peer, false, now);
-            this.setFullRate(entrant, true, now);
+            this.setFullRate(evictable[victim], false, now);
+            this.setFullRate(entrantSlot, true, now);
         }
     }
 
@@ -752,9 +1116,9 @@ export class ViewerBudget {
     public dispose(): void {
         this.stopTimers();
         const now = this.now();
-        for (const peer of this.peers.values()) {
-            this.setFullRate(peer, false, now);
-            peer.user.sceneWatchers?.delete(this.viewer);
+        for (let k = 0; k < this.peerCount; k++) {
+            this.setFullRate(k, false, now);
+            this.slotUsers[k].sceneWatchers?.delete(this.viewer);
         }
         this.attentiveBudgets?.delete(this);
         this.attentive = false;
@@ -763,6 +1127,8 @@ export class ViewerBudget {
     private stopTimers(): void {
         clearTimeout(this.tickTimer);
         this.tickTimer = undefined;
+        clearInterval(this.tickInterval);
+        this.tickInterval = undefined;
         clearTimeout(this.admissionTimeout);
         this.admissionTimeout = undefined;
     }
@@ -782,42 +1148,247 @@ export class ViewerBudget {
         return true;
     }
 
-    private track(user: UserDescriptor): Peer {
-        let peer = this.peers.get(user.userId);
-        if (peer === undefined) {
-            peer = new Peer(user);
-            this.peers.set(user.userId, peer);
-        } else if (peer.user !== user) {
-            // The user crossed into another zone this socket watches, which has its own descriptor of it.
-            if (peer.fullRate) {
-                peer.user.fullRateWatchers?.delete(this.viewer);
+    private addActiveSlot(slot: number): void {
+        const pos = this.activeCount;
+        this.activeSlots[pos] = slot;
+        this.slotListPos[slot] = pos;
+        this.activeCount = pos + 1;
+        this.slotFlags[slot] &= ~FLAG_STATIONARY;
+    }
+
+    private removePartitionSlot(slot: number): void {
+        const pos = this.slotListPos[slot];
+        if ((this.slotFlags[slot] & FLAG_STATIONARY) !== 0) {
+            const lastPos = this.stationaryCount - 1;
+            if (pos < lastPos) {
+                const displaced = this.stationarySlots[lastPos];
+                this.stationarySlots[pos] = displaced;
+                this.slotListPos[displaced] = pos;
+            }
+            this.stationaryCount = lastPos;
+        } else {
+            const lastPos = this.activeCount - 1;
+            if (pos < lastPos) {
+                const displaced = this.activeSlots[lastPos];
+                this.activeSlots[pos] = displaced;
+                this.slotListPos[displaced] = pos;
+            }
+            this.activeCount = lastPos;
+        }
+    }
+
+    private moveActiveIndexToStationary(activeIdx: number, slot: number, user: UserDescriptor): void {
+        const lastActive = this.activeCount - 1;
+        if (activeIdx < lastActive) {
+            const displaced = this.activeSlots[lastActive];
+            this.activeSlots[activeIdx] = displaced;
+            this.slotListPos[displaced] = activeIdx;
+        }
+        this.activeCount = lastActive;
+        const sPos = this.stationaryCount;
+        this.stationarySlots[sPos] = slot;
+        this.slotListPos[slot] = sPos;
+        this.stationaryCount = sPos + 1;
+        this.slotFlags[slot] |= FLAG_STATIONARY;
+        user.watchedStationary = true;
+    }
+
+    private moveStationaryIndexToActive(statIdx: number, slot: number): void {
+        const lastStat = this.stationaryCount - 1;
+        if (statIdx < lastStat) {
+            const displaced = this.stationarySlots[lastStat];
+            this.stationarySlots[statIdx] = displaced;
+            this.slotListPos[displaced] = statIdx;
+        }
+        this.stationaryCount = lastStat;
+        this.slotUnchanged[slot] = 0;
+        this.addActiveSlot(slot);
+    }
+
+    private rescanStationary(
+        ox: number,
+        oy: number,
+        originMoved: boolean,
+        seatMarginPx: number,
+        now: number,
+        cooldownMs: number,
+    ): void {
+        this.lastWakeupSeq = UserDescriptor.stationaryWakeupSeq;
+        this.statDirty = false;
+        let maxInScene = -Infinity;
+        let minOutScene = Infinity;
+        let maxInFull = -Infinity;
+        let minOutFull = Infinity;
+        const sSlots = this.stationarySlots;
+        const sUsers = this.slotUsers;
+        const sDists = this.slotDists;
+        const sMoveVers = this.slotMoveVers;
+        const sSentVers = this.slotSentVers;
+        const sFullChangedAts = this.slotFullChangedAts;
+        const sFlags = this.slotFlags;
+
+        for (let i = 0; i < this.stationaryCount;) {
+            const s = sSlots[i];
+            const user = sUsers[s];
+            const mv = user.moveVersion;
+            const flags = sFlags[s];
+            const inSceneBit = flags & FLAG_IN_SCENE;
+            if (
+                sMoveVers[s] !== mv ||
+                (inSceneBit !== 0 && (sSentVers[s] !== mv || now - sFullChangedAts[s] < cooldownMs))
+            ) {
+                this.moveStationaryIndexToActive(i, s);
+                continue;
+            }
+            const seatedBit = flags & FLAG_LAST_SEATED;
+            let d: number;
+            if (originMoved || (inSceneBit !== 0) !== (seatedBit !== 0)) {
+                const position = user.getPosition();
+                const dx = position.x - ox;
+                const dy = position.y - oy;
+                d = Math.sqrt(dx * dx + dy * dy) - (inSceneBit !== 0 ? seatMarginPx : 0);
+                sDists[s] = d;
+                if ((inSceneBit !== 0) !== (seatedBit !== 0)) {
+                    sFlags[s] = inSceneBit !== 0 ? flags | FLAG_LAST_SEATED : flags & ~FLAG_LAST_SEATED;
+                }
+            } else {
+                d = sDists[s];
+            }
+            if (inSceneBit !== 0) {
+                if (d > maxInScene) maxInScene = d;
+                if ((flags & FLAG_FULL_RATE) !== 0) {
+                    if (d > maxInFull) maxInFull = d;
+                } else if (d < minOutFull) {
+                    minOutFull = d;
+                }
+            } else if (d < minOutScene) {
+                minOutScene = d;
+            }
+            i++;
+        }
+        this.statMaxInScene = maxInScene;
+        this.statMinOutScene = minOutScene;
+        this.statMaxInFull = maxInFull;
+        this.statMinOutFull = minOutFull;
+    }
+
+    private ensureSlotCapacity(needed: number): void {
+        if (needed <= this.slotCapacity) {
+            return;
+        }
+        const nextCap = Math.max(needed, this.slotCapacity === 0 ? 16 : this.slotCapacity * 2);
+        const nextUserIds = new Float64Array(nextCap);
+        const nextDists = new Float64Array(nextCap);
+        const nextMoveVers = new Int32Array(nextCap);
+        const nextSentVers = new Int32Array(nextCap);
+        const nextChangedAts = new Int32Array(nextCap);
+        const nextFullChangedAts = new Int32Array(nextCap);
+        const nextFlags = new Uint8Array(nextCap);
+        const nextUnchanged = new Uint8Array(nextCap);
+        const nextMemberPos = new Int32Array(nextCap);
+        const nextMemberSlots = new Int32Array(nextCap);
+        const nextListPos = new Int32Array(nextCap);
+        const nextActiveSlots = new Int32Array(nextCap);
+        const nextStationarySlots = new Int32Array(nextCap);
+
+        nextUserIds.set(this.slotUserIds);
+        nextDists.set(this.slotDists);
+        nextMoveVers.set(this.slotMoveVers);
+        nextSentVers.set(this.slotSentVers);
+        nextChangedAts.set(this.slotChangedAts);
+        nextFullChangedAts.set(this.slotFullChangedAts);
+        nextFlags.set(this.slotFlags);
+        nextUnchanged.set(this.slotUnchanged);
+        nextMemberPos.set(this.slotMemberPos);
+        nextMemberSlots.set(this.memberSlots);
+        nextListPos.set(this.slotListPos);
+        nextActiveSlots.set(this.activeSlots);
+        nextStationarySlots.set(this.stationarySlots);
+
+        this.slotUserIds = nextUserIds;
+        this.slotDists = nextDists;
+        this.slotMoveVers = nextMoveVers;
+        this.slotSentVers = nextSentVers;
+        this.slotChangedAts = nextChangedAts;
+        this.slotFullChangedAts = nextFullChangedAts;
+        this.slotFlags = nextFlags;
+        this.slotUnchanged = nextUnchanged;
+        this.slotMemberPos = nextMemberPos;
+        this.memberSlots = nextMemberSlots;
+        this.slotListPos = nextListPos;
+        this.activeSlots = nextActiveSlots;
+        this.stationarySlots = nextStationarySlots;
+        this.slotCapacity = nextCap;
+    }
+
+    private track(user: UserDescriptor): number {
+        let slot = this.peers.get(user.userId);
+        if (slot === undefined) {
+            slot = this.peerCount;
+            this.ensureSlotCapacity(slot + 1);
+            this.peerCount = slot + 1;
+            this.slotUsers[slot] = user;
+            this.slotUserIds[slot] = user.userId;
+            this.slotDists[slot] = 0;
+            this.slotMoveVers[slot] = -1;
+            this.slotSentVers[slot] = 0;
+            this.slotChangedAts[slot] = NEVER;
+            this.slotFullChangedAts[slot] = NEVER;
+            this.slotFlags[slot] = 0;
+            this.slotUnchanged[slot] = 0;
+            this.slotMemberPos[slot] = -1;
+            this.addActiveSlot(slot);
+            this.peers.set(user.userId, slot);
+        } else if (this.slotUsers[slot] !== user) {
+            const oldUser = this.slotUsers[slot];
+            const flags = this.slotFlags[slot];
+            if ((flags & FLAG_FULL_RATE) !== 0) {
+                oldUser.fullRateWatchers?.delete(this.viewer);
                 (user.fullRateWatchers ??= new Set()).add(this.viewer);
             }
-            if (peer.inScene) {
-                peer.user.sceneWatchers?.delete(this.viewer);
+            if ((flags & FLAG_IN_SCENE) !== 0) {
+                oldUser.sceneWatchers?.delete(this.viewer);
                 (user.sceneWatchers ??= new Set()).add(this.viewer);
             }
-            peer.user = user;
-            // This socket has not been sent the new descriptor. A user at full rate is sent now, by move(); one that
-            // is not waits for the flush; for a stop, move() sends it now too.
-            peer.sentVersion = -1;
+            this.slotUsers[slot] = user;
+            this.slotSentVers[slot] = -1;
+            this.slotMoveVers[slot] = -1;
+            if ((flags & FLAG_STATIONARY) !== 0) {
+                this.moveStationaryIndexToActive(this.slotListPos[slot], slot);
+                this.statDirty = true;
+            } else {
+                this.slotUnchanged[slot] = 0;
+            }
         }
-        if (this.tickTimer === undefined && this.peers.size > this.limits.fullRatePeers) {
+        if (
+            this.tickTimer === undefined &&
+            this.tickInterval === undefined &&
+            this.peers.size > this.limits.fullRatePeers
+        ) {
             this.armTimer(
                 this.limits.staggerTicks === false ? this.rerankIntervalMs : nextTickOffsetMs(this.rerankIntervalMs),
             );
         }
-        return peer;
+        return slot;
     }
 
-    /** The timer of the ranks. Each rank re-arms it, so a socket has one timer; the first is staggered by `delayMs`. */
+    private readonly onRankTick = (): void => {
+        this.ranksSinceFlush++;
+        this.tick(this.ranksSinceFlush >= this.flushEvery);
+    };
+
+    /** The timer of the ranks. Starts with one staggered `setTimeout`, then uses `setInterval` with no per-tick closure. */
     private armTimer(delayMs: number): void {
         this.tickTimer = setTimeout(() => {
             this.tickTimer = undefined;
-            this.ranksSinceFlush++;
-            this.tick(this.ranksSinceFlush >= this.flushEvery);
-            if (this.tickTimer === undefined && !this.hasNothingToRank() && !this.viewer.isDisconnecting()) {
-                this.armTimer(this.rerankIntervalMs);
+            this.onRankTick();
+            if (
+                this.tickTimer === undefined &&
+                this.tickInterval === undefined &&
+                !this.hasNothingToRank() &&
+                !this.viewer.isDisconnecting()
+            ) {
+                this.tickInterval = setInterval(this.onRankTick, this.rerankIntervalMs);
             }
         }, delayMs);
     }
@@ -827,11 +1398,11 @@ export class ViewerBudget {
      * them is in the scene and at full rate. A user that is not at full rate yet, held by its cooldown, is not nothing.
      */
     private hasNothingToRank(): boolean {
-        return this.peers.size <= this.limits.fullRatePeers && this.fullRateCount === this.peers.size;
+        return this.peerCount <= this.limits.fullRatePeers && this.fullRateCount === this.peerCount;
     }
 
     private hasRoom(): boolean {
-        return this.members.size < this.sceneEnter;
+        return this.memberCount < this.sceneEnter;
     }
 
     private now(): number {
@@ -843,74 +1414,99 @@ export class ViewerBudget {
         return now - changedAt >= this.cooldownMs;
     }
 
-    private sendIfMoved(peer: Peer): void {
-        const user = peer.user;
-        if (peer.sentVersion !== user.moveVersion) {
-            // A stop that went straight to every socket in the scene reached this one too: a peer in the scene is in
-            // the descriptor's sceneWatchers from the moment it joined, or from the moment its descriptor was replaced
-            // (sentVersion -1), and both come before any stop of the descriptor. One that joins after the stop has the
-            // position in its join, and sentVersion equal to the version, so it does not get here.
+    private sendIfMoved(slot: number): void {
+        const user = this.slotUsers[slot];
+        if (this.slotSentVers[slot] !== user.moveVersion) {
             const reachedByStop = user.directStopVersion === user.moveVersion;
-            peer.sentVersion = user.moveVersion;
+            this.slotSentVers[slot] = user.moveVersion;
             if (!reachedByStop) {
                 this.viewer.emitInBatch(user.toUserMovedSubMessage());
             }
         }
     }
 
-    private setFullRate(peer: Peer, fullRate: boolean, now: number): void {
-        if (peer.fullRate === fullRate) {
+    private setFullRate(slot: number, fullRate: boolean, now: number): void {
+        const flags = this.slotFlags[slot];
+        const currentlyFull = (flags & FLAG_FULL_RATE) !== 0;
+        if (currentlyFull === fullRate) {
             return;
         }
-        peer.fullRate = fullRate;
-        peer.fullRateChangedAt = now;
+        const user = this.slotUsers[slot];
+        this.slotFullChangedAts[slot] = now;
+        if ((flags & FLAG_STATIONARY) !== 0) {
+            this.statDirty = true;
+        }
+        if (this.cooldownMs > 0) {
+            const until = now + this.cooldownMs;
+            if (until > this.fullCooldownUntil) {
+                this.fullCooldownUntil = until;
+            }
+        }
         if (fullRate) {
+            this.slotFlags[slot] = flags | FLAG_FULL_RATE;
             if (this.ranking) {
-                this.promoted.push(peer);
+                this.promoted.push(slot);
             }
             this.fullRateCount++;
-            (peer.user.fullRateWatchers ??= new Set()).add(this.viewer);
+            (user.fullRateWatchers ??= new Set()).add(this.viewer);
         } else {
+            this.slotFlags[slot] = flags & ~FLAG_FULL_RATE;
             this.fullRateCount--;
-            peer.user.fullRateWatchers?.delete(this.viewer);
-            // What the socket was sent while the user was at full rate is the latest it has.
-            peer.sentVersion = peer.user.moveVersion;
+            user.fullRateWatchers?.delete(this.viewer);
+            this.slotSentVers[slot] = user.moveVersion;
         }
     }
 
-    private drop(peer: Peer, now: number): void {
-        this.setFullRate(peer, false, now);
-        peer.inScene = false;
-        peer.changedAt = now;
-        this.members.delete(peer);
-        peer.user.sceneWatchers?.delete(this.viewer);
-        this.viewer.emitInBatch(userLeftSubMessage(peer.userId));
+    private drop(slot: number, now: number): void {
+        this.setFullRate(slot, false, now);
+        const flags = this.slotFlags[slot];
+        this.slotFlags[slot] = flags & ~(FLAG_IN_SCENE | FLAG_LAST_SEATED);
+        this.slotChangedAts[slot] = now;
+        if ((flags & FLAG_STATIONARY) !== 0) {
+            this.statDirty = true;
+        }
+        if (this.slotMoveVers[slot] !== -1 && (flags & FLAG_LAST_SEATED) !== 0) {
+            this.slotDists[slot] += this.seatMarginPx;
+        }
+        this.removeMemberSlot(slot);
+        this.slotUsers[slot].sceneWatchers?.delete(this.viewer);
+        this.viewer.emitInBatch(userLeftSubMessage(this.slotUserIds[slot]));
     }
 
-    private join(peer: Peer, now: number, fullRate: boolean): void {
-        if (!peer.inScene) {
-            peer.inScene = true;
-            peer.changedAt = now;
-            this.members.add(peer);
-            (peer.user.sceneWatchers ??= new Set()).add(this.viewer);
+    private join(slot: number, now: number, fullRate: boolean): void {
+        let flags = this.slotFlags[slot];
+        if ((flags & FLAG_IN_SCENE) === 0) {
+            flags |= FLAG_IN_SCENE;
+            this.slotChangedAts[slot] = now;
+            if ((flags & FLAG_STATIONARY) !== 0) {
+                this.statDirty = true;
+            }
+            if (this.slotMoveVers[slot] !== -1 && (flags & FLAG_LAST_SEATED) === 0) {
+                this.slotDists[slot] -= this.seatMarginPx;
+                flags |= FLAG_LAST_SEATED;
+            }
+            this.slotFlags[slot] = flags;
+            this.addMemberSlot(slot);
+            (this.slotUsers[slot].sceneWatchers ??= new Set()).add(this.viewer);
         }
         if (fullRate) {
-            this.setFullRate(peer, true, now);
+            this.setFullRate(slot, true, now);
         }
-        const user = peer.user;
-        peer.sentVersion = user.moveVersion;
+        const user = this.slotUsers[slot];
+        this.slotSentVers[slot] = user.moveVersion;
         this.viewer.emitInBatch(user.toUserJoinedSubMessage());
-        if (!peer.fullRate && user.getPosition().moving) {
-            // A client times a remote user's stream from its moves, not from its join: without this move it would
-            // draw the first move a second from now in the time of a full-rate move, then hold the user still.
+        if ((this.slotFlags[slot] & FLAG_FULL_RATE) === 0 && user.getPosition().moving) {
             this.viewer.emitInBatch(user.toUserMovedSubMessage());
         }
     }
 
     /** Whether the zones must keep telling this budget every move: it has room, and users to put in it. */
     private updateAttention(): void {
-        const attentive = this.members.size < this.sceneEnter && this.peers.size > this.members.size;
-        if (attentive === this.attentive || this.attentiveBudgets === undefined) {
+        if (this.attentiveBudgets === undefined) {
+            return;
+        }
+        const attentive = this.memberCount < this.sceneEnter && this.peerCount > this.memberCount;
+        if (attentive === this.attentive) {
             return;
         }
         this.attentive = attentive;

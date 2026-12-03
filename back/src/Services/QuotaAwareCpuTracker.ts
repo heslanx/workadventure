@@ -297,6 +297,10 @@ export function readOptionalFile(path: string): string | undefined {
     }
 }
 
+const CPU_SAMPLE_WINDOW = 5;
+const OVERHEAT_CONSECUTIVE_TICKS = 5;
+const ROLLING_OVERHEAT_CONSECUTIVE_TICKS = 10;
+
 export class CpuTracker {
     private cpuPercent = 0;
     private overHeating = false;
@@ -311,6 +315,16 @@ export class CpuTracker {
 
         let time = process.hrtime.bigint();
         let usage = process.cpuUsage();
+        const sampleCpuMs = new Float64Array(CPU_SAMPLE_WINDOW);
+        const sampleTimeMs = new Float64Array(CPU_SAMPLE_WINDOW);
+        let sampleIndex = 0;
+        let sampleCount = 0;
+        let rollingCpuMs = 0;
+        let rollingTimeMs = 0;
+        let consecutiveSampleOverheat = 0;
+        let consecutiveRollingOverheat = 0;
+        let consecutiveNormal = 0;
+
         setInterval(() => {
             const elapTime = process.hrtime.bigint();
             const elapUsage = process.cpuUsage(usage);
@@ -319,16 +333,49 @@ export class CpuTracker {
             const elapTimeMS = Number(elapTime - time) / 1000000;
             const elapUserMS = secNSec2ms(elapUsage.user);
             const elapSystMS = secNSec2ms(elapUsage.system);
-            this.cpuPercent = Math.round((100 * (elapUserMS + elapSystMS)) / (elapTimeMS * this.capacityCores));
-
+            const curCpuMS = elapUserMS + elapSystMS;
             time = elapTime;
 
-            if (!this.overHeating && this.cpuPercent > CPU_OVERHEAT_THRESHOLD) {
-                this.overHeating = true;
-                console.warn('CPU high threshold alert. Going in "overheat" mode');
-            } else if (this.overHeating && this.cpuPercent <= CPU_OVERHEAT_THRESHOLD) {
-                this.overHeating = false;
-                console.info('CPU is back to normal. Canceling "overheat" mode');
+            if (sampleCount === CPU_SAMPLE_WINDOW) {
+                rollingCpuMs -= sampleCpuMs[sampleIndex];
+                rollingTimeMs -= sampleTimeMs[sampleIndex];
+            } else {
+                sampleCount++;
+            }
+            sampleCpuMs[sampleIndex] = curCpuMS;
+            sampleTimeMs[sampleIndex] = elapTimeMS;
+            rollingCpuMs += curCpuMS;
+            rollingTimeMs += elapTimeMS;
+            sampleIndex = (sampleIndex + 1) % CPU_SAMPLE_WINDOW;
+
+            const samplePercent = elapTimeMS > 0 ? Math.round((100 * curCpuMS) / (elapTimeMS * this.capacityCores)) : 0;
+            this.cpuPercent =
+                rollingTimeMs > 0 ? Math.round((100 * rollingCpuMs) / (rollingTimeMs * this.capacityCores)) : 0;
+
+            if (samplePercent > CPU_OVERHEAT_THRESHOLD) {
+                consecutiveSampleOverheat++;
+            } else {
+                consecutiveSampleOverheat = 0;
+            }
+
+            if (this.cpuPercent > CPU_OVERHEAT_THRESHOLD) {
+                consecutiveRollingOverheat++;
+                consecutiveNormal = 0;
+                if (
+                    !this.overHeating &&
+                    (consecutiveSampleOverheat >= OVERHEAT_CONSECUTIVE_TICKS ||
+                        consecutiveRollingOverheat >= ROLLING_OVERHEAT_CONSECUTIVE_TICKS)
+                ) {
+                    this.overHeating = true;
+                    console.warn('CPU high threshold alert. Going in "overheat" mode');
+                }
+            } else {
+                consecutiveRollingOverheat = 0;
+                consecutiveNormal++;
+                if (this.overHeating && consecutiveNormal >= OVERHEAT_CONSECUTIVE_TICKS) {
+                    this.overHeating = false;
+                    console.info('CPU is back to normal. Canceling "overheat" mode');
+                }
             }
         }, 100);
     }

@@ -109,6 +109,8 @@ export interface FrameBenchReading {
     readonly p99GpuMs: number | null;
     readonly maxGpuMs: number | null;
     readonly avgFrameMs: number | null;
+    readonly p50FrameMs: number | null;
+    readonly p95FrameMs: number | null;
     readonly p99FrameMs: number | null;
     readonly maxFrameMs: number | null;
     readonly mirrorUploadBytesPerSec: number | null;
@@ -201,6 +203,7 @@ function shadingOf(bench: Record<string, unknown>, name: string, path: string): 
 /** Checks the object the page returned for one 300-frame window. A bench that changed shape fails here, by name. */
 export function parseFrameBench(value: unknown, path = "bench"): FrameBenchReading {
     const bench = asRecord(value, path);
+    const intervals = bench.frameMs == null ? null : asRecord(bench.frameMs, `${path}.frameMs`);
     const timer = bench.gpuTimer;
     if (timer !== "webgl2" && timer !== "webgl1-ext" && timer !== "none") {
         throw new Error(`gate 1: ${path}.gpuTimer is not webgl2, webgl1-ext or none`);
@@ -213,6 +216,8 @@ export function parseFrameBench(value: unknown, path = "bench"): FrameBenchReadi
         p99GpuMs: finiteOrNull(bench, "p99GpuMs", path),
         maxGpuMs: finiteOrNull(bench, "maxGpuMs", path),
         avgFrameMs: finiteOrNull(bench, "avgFrameMs", path),
+        p50FrameMs: intervals && finite(intervals, "p50", `${path}.frameMs`),
+        p95FrameMs: intervals && finite(intervals, "p95", `${path}.frameMs`),
         p99FrameMs: finiteOrNull(bench, "p99FrameMs", path),
         maxFrameMs: finiteOrNull(bench, "maxFrameMs", path),
         mirrorUploadBytesPerSec: finiteOrNull(bench, "mirrorUploadBytesPerSec", path),
@@ -1053,7 +1058,7 @@ export function renderGate1Markdown(measurement: Gate1Measurement | undefined, v
                 `| ${c.mode} | ${c.name} | <= ${c.limit} | ${figure(c.actual)} | ${c.pass ? "pass" : "FAIL"}${resultNote(c)} |`,
         ),
         "",
-        "| Mode | Level | Hour | Night-only lights | Post pass share | Context | Timer | Frames | GPU samples | Dropped | GPU p95 ms |",
+        "| Mode | Level | Hour | Night-only lights | Post pass share | Context | Timer | Frames | GPU samples | Missing GPU samples | GPU p95 ms |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
         ...measurement.captures.map(
             ({ mode, nightLevel, night, renderer, bench: b }) =>
@@ -1063,11 +1068,12 @@ export function renderGate1Markdown(measurement: Gate1Measurement | undefined, v
                 `${b.gpuTimer} | ${b.frames} | ${b.gpuSamples} | ${b.gpuDroppedFrames} | ${figure(b.p95GpuMs)} |`,
         ),
         "",
-        "| Mode | Frame avg ms | Frame p99 ms | Frame max ms | Draw calls avg | Draw calls max | Upload B/s | Largest upload B | Allocations | Full / dot / culled | Baked |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Mode | Frame avg ms | Frame p50 ms | Frame p95 ms | Frame p99 ms | Frame max ms | Draw calls avg | Draw calls max | Upload B/s | Largest upload B | Allocations | Full / dot / culled | Baked |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
         ...measurement.captures.map(
             ({ mode, bench: b }) =>
-                `| ${mode} | ${figure(b.avgFrameMs)} | ${figure(b.p99FrameMs)} | ${figure(b.maxFrameMs)} | ` +
+                `| ${mode} | ${figure(b.avgFrameMs)} | ${figure(b.p50FrameMs ?? null)} | ${figure(b.p95FrameMs ?? null)} | ` +
+                `${figure(b.p99FrameMs)} | ${figure(b.maxFrameMs)} | ` +
                 `${figure(b.drawCalls?.avg ?? null, 1)} | ${figure(b.drawCalls?.max ?? null, 0)} | ` +
                 `${figure(b.mirrorUploadBytesPerSec, 0)} | ${b.largestUploadBytes} | ${b.allocations} | ` +
                 `${b.activeFullAvatars} / ${b.activeDotAvatars} / ${b.culledAvatars} | ${b.bakedAvatarTextures} |`,

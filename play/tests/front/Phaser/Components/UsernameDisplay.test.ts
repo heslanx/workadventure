@@ -62,7 +62,7 @@ function countStyleWrites(): { count: () => number; stop: () => void } {
     return { count: () => writes, stop: () => restore.forEach((undo) => undo()) };
 }
 
-function setup(tagCount: number, startZoom = 1) {
+function setup(tagCount: number, startZoom = 1, hideBelowZoom?: number) {
     let zoom = startZoom;
     vi.spyOn(waScaleManager, "zoomModifier", "get").mockImplementation(() => zoom);
 
@@ -92,7 +92,7 @@ function setup(tagCount: number, startZoom = 1) {
         const width = this === layerElement.firstElementChild ? zoom * PROBE_SIZE : 0;
         return { width } as DOMRect;
     });
-    const usernameDomLayer = new UsernameDomLayer(scene);
+    const usernameDomLayer = new UsernameDomLayer(scene, hideBelowZoom);
     Object.assign(scene, { usernameDomLayer });
 
     const render = () => scene.events.emit(Phaser.Scenes.Events.RENDER);
@@ -278,6 +278,44 @@ describe("a name tag that is hidden, moved and destroyed", () => {
         expect(shown[2].style.display).toBe("");
     });
 
+    it("uses one render listener for 80 visible walkers and places every name at its latest position", () => {
+        const { scene, tags, render, layerElement } = setup(80);
+        const elements = Array.from(layerElement.querySelectorAll<HTMLElement>(".username-display"));
+        let peakListeners = 0;
+        for (let frame = 1; frame <= 24; frame++) {
+            for (const [index, tag] of tags.entries()) {
+                tag.setPosition(index, frame);
+                tag.setPosition(index + 1, frame + 1);
+            }
+            peakListeners = Math.max(peakListeners, renderListeners(scene));
+            render();
+            expect(renderListeners(scene)).toBe(0);
+            for (const [index, element] of elements.entries()) {
+                expect(element.style.transform).toContain(`translate3d(${index + 1}px, ${frame + 1}px,`);
+            }
+        }
+        expect(peakListeners).toBe(1);
+    });
+
+    it("cancels only the departing names and clears pending moves when the scene layer is destroyed", () => {
+        const { scene, tags, render, layerElement, usernameDomLayer } = setup(3);
+        const elements = Array.from(layerElement.querySelectorAll<HTMLElement>(".username-display"));
+        const original = elements.map((element) => element.style.transform);
+        tags.forEach((tag) => tag.setPosition(100, 120));
+        tags[0].setHidden(true);
+        tags[1].destroy();
+        expect(renderListeners(scene)).toBe(1);
+        render();
+        expect(elements[0].style.transform).toBe(original[0]);
+        expect(elements[1].style.transform).toBe(original[1]);
+        expect(elements[2].style.transform).toContain("translate3d(100px, 120px,");
+        tags[2].setPosition(200, 250);
+        usernameDomLayer.destroy();
+        expect(renderListeners(scene)).toBe(0);
+        render();
+        expect(elements[2].style.transform).toContain("translate3d(100px, 120px,");
+    });
+
     it("places a tag once per frame, however many times its avatar moved in that frame", () => {
         const { scene, tags, render } = setup(1);
         render();
@@ -296,6 +334,35 @@ describe("a name tag that is hidden, moved and destroyed", () => {
         } finally {
             counter.stop();
         }
+    });
+
+    it("restores the latest position and depth when the zoom reveals the layer", () => {
+        const { tags, layerElement, zoomFrame, render } = setup(3, 1, 0.65);
+        const [moving, culled, removed] = tags;
+        const [element] = layerElement.querySelectorAll<HTMLElement>(".username-display");
+        moving.setPosition(10, 15);
+        zoomFrame(0.3);
+        const oldTransform = element.style.transform;
+        const oldDepth = element.style.zIndex;
+
+        moving.setPosition(120, 100);
+        moving.setPosition(140, 150);
+        moving.setPlayerDepth(150);
+        culled.setPosition(20, 25);
+        culled.setHidden(true);
+        removed.setPosition(50, 55);
+        removed.destroy();
+        render();
+        expect(element.style.transform).toBe(oldTransform);
+        expect(element.style.zIndex).toBe(oldDepth);
+
+        zoomFrame(0.65);
+        expect(element.style.transform).toContain("translate3d(140px, 150px");
+        expect(element.style.zIndex).toBe("150");
+        expect(layerElement.querySelectorAll(".username-display")).toHaveLength(1);
+        culled.setHidden(false);
+        render();
+        expect(layerElement.lastElementChild?.getAttribute("style")).toContain("translate3d(20px, 25px");
     });
 
     it("places a tag that moved again in the next frame", () => {

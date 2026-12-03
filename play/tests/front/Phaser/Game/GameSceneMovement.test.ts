@@ -8,6 +8,7 @@ import { PositionMessage_Direction } from "@workadventure/messages";
 import type { PositionMessage } from "@workadventure/messages";
 import type { Movable, SpatialMap } from "@workadventure/shared-utils";
 import { GameScene } from "../../../../src/front/Phaser/Game/GameScene";
+import { PlayersPositionInterpolator } from "../../../../src/front/Phaser/Game/PlayersPositionInterpolator";
 import type { HasPlayerMovedInterface } from "../../../../src/front/Api/Events/HasPlayerMovedInterface";
 import { registerSceneExtension } from "../../../../src/front/ExternalModule/ClientExtensionPoints";
 import type { SceneFrameContext } from "../../../../src/front/ExternalModule/ClientExtensionPoints";
@@ -88,7 +89,7 @@ function fakeRemotePlayer(userId: number, x: number, y: number): FakeRemotePlaye
         companion: undefined,
         positions: [],
         updatePosition(position) {
-            player.positions.push(position);
+            player.positions.push({ ...position });
             player.x = position.x;
             player.y = position.y;
         },
@@ -573,8 +574,8 @@ describe("GameScene extensions, once per frame (update)", () => {
 });
 
 describe("GameScene local move (handleCurrentPlayerHasMovedEvent)", () => {
-    it("measures the distance to every remote player, actionable item and entity on each move event", () => {
-        const { scene, internals, shared } = createScene();
+    it("queries only nearby remote players via spatial index instead of copying all players on each move", () => {
+        const { internals, shared } = createScene();
         const updateActivatableObjectsDistances = vi.fn<(objects: unknown[]) => void>();
         internals.activatablesManager = {
             updateActivatableObjectsDistances,
@@ -585,19 +586,25 @@ describe("GameScene local move (handleCurrentPlayerHasMovedEvent)", () => {
         const item = { name: "item" };
         internals.gameMapFrontWrapper = { setPosition, getActivatableEntities: () => [entity] };
         internals.actionableItems.set(1, item);
-        for (let userId = 1; userId <= 3; userId++) {
-            scene.MapPlayersByKey.set(userId, fakeRemotePlayer(userId, 0, 0) as unknown as RemotePlayer);
-        }
+        // Players 1 and 2 are within activation radius of (5, 100); players 3 and 4 are far away.
+        internals.doAddPlayer(joined(1, 0, 100));
+        internals.doAddPlayer(joined(2, 80, 100));
+        internals.doAddPlayer(joined(3, 500, 500));
+        internals.doAddPlayer(joined(4, 2000, 2000));
         internals.currentTick = 10_000;
         internals.handleCurrentPlayerHasMovedEvent(move(5, PositionMessage_Direction.LEFT));
         internals.currentTick = 10_016;
         internals.handleCurrentPlayerHasMovedEvent(move(6, PositionMessage_Direction.LEFT));
 
-        // Every move event lists all remote players again: the cost grows with the room, not with the neighbours.
-        const measured = updateActivatableObjectsDistances.mock.calls.map(([objects]) => objects);
-        expect(measured.map((objects) => objects.length)).toEqual([5, 5]);
+        const measured = updateActivatableObjectsDistances.mock.calls.map(([objects]) => [...objects]);
+        expect(measured.map((objects) => objects.length)).toEqual([4, 4]);
         for (const objects of measured) {
             expect(objects).toContain(item);
+            expect(objects).toContain(entity);
+            const userIds = objects
+                .map((obj) => (obj as { userId?: number }).userId)
+                .filter((id): id is number => id !== undefined);
+            expect(userIds.sort((a, b) => a - b)).toEqual([1, 2]);
         }
         expect(setPosition.mock.calls).toEqual([
             [5, 100],
@@ -851,12 +858,10 @@ describe("GameScene remote-player drift", () => {
 
         const sizes = { scenePlayers: 0, spatialIndexPlayers: 11, interpolatedPlayers: 0 };
         expectDriftReports([
-            ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(
-                (userId): DriftReport => [
-                    "Cannot move a remote player that is not in the scene",
-                    { userId, repositoryPlayers: 11, ...sizes },
-                ],
-            ),
+            ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((userId): DriftReport => [
+                "Cannot move a remote player that is not in the scene",
+                { userId, repositoryPlayers: 11, ...sizes },
+            ]),
             [
                 "The scene and the repository have a different number of remote players",
                 { userId: undefined, repositoryPlayers: 11, ...sizes },
@@ -1001,5 +1006,108 @@ describe("GameScene thin walls (script-driven tile and layer changes)", () => {
         streams._hideLayerStream.next({ name: "walls" });
         expect(setLayerVisibility).toHaveBeenLastCalledWith("walls", false);
         expect(rebuildThinWalls).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("PlayersPositionInterpolator.forEachUpdatedPosition", () => {
+    it("matches getUpdatedPositions across interpolation, extrapolation, stop, and outdated cleanup with 0 Map allocations", () => {
+        const reference = new PlayersPositionInterpolator();
+        const zeroAlloc = new PlayersPositionInterpolator();
+
+        reference.receiveSample(1, { x: 0, y: 0 }, 1_000, {
+            x: 100,
+            y: 50,
+            direction: PositionMessage_Direction.RIGHT,
+            moving: true,
+        });
+        zeroAlloc.receiveSample(1, { x: 0, y: 0 }, 1_000, {
+            x: 100,
+            y: 50,
+            direction: PositionMessage_Direction.RIGHT,
+            moving: true,
+        });
+        reference.receiveSample(2, { x: 200, y: 200 }, 1_000, {
+            x: 240,
+            y: 200,
+            direction: PositionMessage_Direction.LEFT,
+            moving: false,
+        });
+        zeroAlloc.receiveSample(2, { x: 200, y: 200 }, 1_000, {
+            x: 240,
+            y: 200,
+            direction: PositionMessage_Direction.LEFT,
+            moving: false,
+        });
+
+        const OriginalMap = globalThis.Map;
+        let mapConstructions = 0;
+        const CountingMap: MapConstructor = new Proxy(OriginalMap, {
+            construct(target, args, newTarget): Map<unknown, unknown> {
+                mapConstructions += 1;
+                return Reflect.construct(target, args, newTarget === CountingMap ? target : newTarget) as Map<
+                    unknown,
+                    unknown
+                >;
+            },
+        });
+
+        for (const tick of [1_050, 1_100, 1_200, 1_250, 1_400]) {
+            const expected = reference.getUpdatedPositions(tick);
+            const actual = new OriginalMap<number, HasPlayerMovedInterface>();
+            globalThis.Map = CountingMap;
+            try {
+                zeroAlloc.forEachUpdatedPosition(tick, (pos, userId) => {
+                    actual.set(userId, { ...pos });
+                });
+            } finally {
+                globalThis.Map = OriginalMap;
+            }
+            expect(mapConstructions).toBe(0);
+            expect(actual.size).toBe(expected.size);
+            for (const [userId, exp] of expected) {
+                expect(actual.get(userId)).toEqual(exp);
+            }
+        }
+        expect(zeroAlloc.playerMovements.size).toBe(reference.playerMovements.size);
+    });
+});
+
+describe("GameScene conversation bubble lookup optimization", () => {
+    it("skips distant movers outside bubble bounds and steps bubbles only for members or nearby movers", () => {
+        const { scene, internals } = createScene();
+        internals.CurrentPlayer = { x: 0, y: 0 };
+        const repository = scene.getRemotePlayersRepository();
+        repository.addPlayer(joined(10, 500, 500)); // bubble member
+        repository.addPlayer(joined(11, 2000, 2000)); // far outside bubble
+        scene.update(1_000, 16);
+
+        const step = vi.fn();
+        const mockGroup = {
+            x: 500,
+            y: 500,
+            needsStep: false,
+            isAnimating: false,
+            getInfluenceRadius: () => 150,
+            getUserIds: () => [10],
+            containsUserId: (id: number) => id === 10,
+            turnInAvatar: (p: { x: number; y: number }) => ({ x: p.x, y: p.y, inside: true }),
+            step,
+        };
+        const internalsWithGroups = internals as unknown as {
+            groups: Map<number, unknown>;
+            userGroupByUserId: Map<number, unknown>;
+        };
+        internalsWithGroups.groups.set(1, mockGroup);
+        internalsWithGroups.userGroupByUserId.set(10, mockGroup);
+
+        // Distant mover does not trigger group.step()
+        repository.movePlayer(moved(11, 2050, 2000));
+        scene.update(2_000, 16);
+        expect(step).not.toHaveBeenCalled();
+
+        // Member move triggers group.step()
+        repository.movePlayer(moved(10, 520, 500));
+        scene.update(2_100, 16);
+        expect(step).toHaveBeenCalledTimes(1);
     });
 });

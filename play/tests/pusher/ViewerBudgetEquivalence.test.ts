@@ -422,4 +422,68 @@ describe("a SocketManager with the budget on against one ReferenceViewerBudget p
         },
         120_000,
     );
+
+    it.each([400, 1000])(
+        "matches ReferenceViewerBudget in a seeded 80% stationary / 20% walking crowd of N=%i peers",
+        (crowdSize) => {
+            const random = mulberry32(2026 + crowdSize);
+            const limits: ViewerBudgetLimits = {
+                fullRatePeers: 150,
+                maxPeers: 400,
+                ...SAME_POLICY,
+            };
+            const users = Array.from({ length: crowdSize }, (_, i) => {
+                const col = i % 32;
+                const row = Math.floor(i / 32);
+                return descriptor(i + 1, col * 16, row * 16);
+            });
+            const currentOut = recordingViewer();
+            const referenceOut = recordingViewer();
+            const current = new ViewerBudget(currentOut.viewer, limits);
+            const reference = new ReferenceViewerBudget(referenceOut.viewer, limits);
+            current.setOrigin(250, 250);
+            reference.setOrigin(250, 250);
+            for (const u of users) {
+                current.enter(u);
+                reference.enter(u);
+            }
+            expect(currentOut.log).toEqual(referenceOut.log);
+            currentOut.log.length = 0;
+            referenceOut.log.length = 0;
+
+            const walkerCount = Math.floor(crowdSize * 0.2);
+            for (let tickIdx = 0; tickIdx < 20; tickIdx++) {
+                // Move 20% walkers and occasionally pause/resume or move origin.
+                for (let w = 0; w < walkerCount; w++) {
+                    const u = users[w];
+                    const pos = u.getPosition();
+                    const moving = random() >= 0.2;
+                    step(
+                        u,
+                        pos.x + Math.floor((random() - 0.5) * 40),
+                        pos.y + Math.floor((random() - 0.5) * 40),
+                        moving,
+                    );
+                    current.move(u);
+                    reference.move(u);
+                    expect(currentOut.log).toEqual(referenceOut.log);
+                    currentOut.log.length = 0;
+                    referenceOut.log.length = 0;
+                }
+                if (tickIdx % 5 === 4) {
+                    const ox = 250 + Math.floor((random() - 0.5) * 60);
+                    const oy = 250 + Math.floor((random() - 0.5) * 60);
+                    current.setOrigin(ox, oy);
+                    reference.setOrigin(ox, oy);
+                }
+                vi.advanceTimersByTime(1000);
+                expect(sortedForTick(currentOut.log, true)).toEqual(sortedForTick(referenceOut.log, true));
+                currentOut.log.length = 0;
+                referenceOut.log.length = 0;
+            }
+            current.stop();
+            reference.stop();
+        },
+        120_000,
+    );
 });
