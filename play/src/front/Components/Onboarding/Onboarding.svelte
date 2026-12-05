@@ -163,10 +163,10 @@
         // A step that is already satisfied when it opens moves on, except when the user came back to it on purpose.
         if (reachedByBack) return;
         let timeout: ReturnType<typeof setTimeout> | undefined;
-        if (step === "screenSharing" && get(requestedScreenSharingState)) {
+        if (step === "screenSharing" && $requestedScreenSharingState) {
             timeout = setTimeout(() => changeStep(() => onboardingStore.next()), 1000);
         }
-        if (step === "pictureInPicture" && get(activePictureInPictureStore)) {
+        if (step === "pictureInPicture" && $activePictureInPictureStore) {
             timeout = setTimeout(() => changeStep(() => onboardingStore.next()), 1000);
         }
         return () => {
