@@ -62,8 +62,12 @@
     function onChangeFilterHandle() {
         entitiesListFiltered.set(new Map());
         for (let [key, entity] of $mapExplorationEntitiesStore) {
-            // Check filter by name
-            if (filter && filter != "" && entity.getPrefab().name.toLowerCase().indexOf(filter.toLowerCase()) == -1)
+            // Check filter by display name (custom entity name when set, otherwise prefab name)
+            if (
+                filter &&
+                filter != "" &&
+                getEntityDisplayName(entity).toLowerCase().indexOf(filter.toLowerCase()) == -1
+            )
                 continue;
 
             // Check filter by properties
