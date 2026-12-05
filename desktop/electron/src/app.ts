@@ -3,7 +3,7 @@ import { app, globalShortcut } from "electron";
 import ElectronLog from "electron-log";
 
 import { createWindow, getWindow, openDeepLinkTarget } from "./window";
-import { getTabs } from "./tab-manager";
+import { activateTabByIndex, getTabs } from "./tab-manager";
 import { createTray } from "./tray";
 import { startIdleMonitor } from "./idle-monitor";
 import { openMiniWindow, startMiniWindowController } from "./mini-window-controller";
@@ -128,10 +128,19 @@ async function init() {
     // the floating windows are pages of their own, which the world's DevTools cannot inspect.
     app.on("web-contents-created", (_event, contents) => {
         contents.on("before-input-event", (event, input) => {
+            if (input.type !== "keyDown") {
+                return;
+            }
+            const primaryModifier = process.platform === "darwin" ? input.meta : input.control;
+            if (primaryModifier && !input.alt && !input.shift && /^Digit[1-9]$/.test(input.code)) {
+                event.preventDefault();
+                activateTabByIndex(Number(input.code.slice(5)) - 1);
+                return;
+            }
             const devToolsKey =
                 input.key === "F12" ||
                 (input.code === "KeyI" && ((input.control && input.shift) || (input.meta && input.alt)));
-            if (input.type !== "keyDown" || !devToolsKey) {
+            if (!devToolsKey) {
                 return;
             }
             event.preventDefault();
