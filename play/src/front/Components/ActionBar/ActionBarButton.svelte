@@ -199,8 +199,14 @@
                 handleClick(event);
             }}
             {onkeydown}
-            onfocus={() => (reasonRequested = explained)}
-            onblur={() => (reasonRequested = false)}
+            onfocus={() => {
+                helpActive = true;
+                reasonRequested = explained;
+            }}
+            onblur={() => {
+                helpActive = false;
+                reasonRequested = false;
+            }}
             onmouseenter={(event) => {
                 helpActive = true;
                 reasonRequested = explained;

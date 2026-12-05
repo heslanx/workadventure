@@ -141,7 +141,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         mic: {
             title: "เปิด/ปิดไมโครโฟนของคุณ",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Mute or unmute your microphone anytime during conversations.",
         },
         micDisabledByStatus: {
             title: "ไมโครโฟนถูกปิดใช้งาน",
@@ -149,7 +149,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         cam: {
             title: "เปิด/ปิดกล้องของคุณ",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Turn your camera on or off to share video or keep privacy.",
         },
         camDisabledByStatus: {
             title: "กล้องถูกปิดใช้งาน",
@@ -173,7 +173,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         roomList: {
             title: "รายการห้อง",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Browse and jump to other rooms in this world.",
         },
         pictureInPicture: {
             title: "ภาพซ้อนภาพ",

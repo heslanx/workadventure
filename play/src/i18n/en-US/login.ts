@@ -14,7 +14,7 @@ const login: BaseTranslation = {
         },
     },
     genericError: "Your name was not saved. You cannot enter yet. Try again.",
-    terms: "By continuing, you are agreeing our {links}.",
+    terms: "By continuing, you are agreeing to our {links}.",
     termsOfUse: "terms of use",
     privacyPolicy: "privacy policy",
     cookiePolicy: "cookie policy",

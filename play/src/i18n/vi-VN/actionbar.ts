@@ -141,7 +141,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         mic: {
             title: "Bật/tắt micrô của bạn",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Mute or unmute your microphone anytime during conversations.",
         },
         micDisabledByStatus: {
             title: "Micrô đã tắt",
@@ -149,7 +149,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         cam: {
             title: "Bật/tắt camera của bạn",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Turn your camera on or off to share video or keep privacy.",
         },
         camDisabledByStatus: {
             title: "Camera đã tắt",
@@ -173,7 +173,7 @@ const actionbar: DeepPartial<Translation["actionbar"]> = {
         },
         roomList: {
             title: "Danh sách phòng",
-            desc: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+            desc: "Browse and jump to other rooms in this world.",
         },
         pictureInPicture: {
             title: "Hình trong hình",
