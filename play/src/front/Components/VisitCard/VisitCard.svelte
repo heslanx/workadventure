@@ -67,7 +67,11 @@
     });
 </script>
 
-<section class="visitCard {isEmbedded ? 'w-full' : 'max-w-[320px]'}">
+<section
+    class="visitCard {isEmbedded ? 'w-full' : 'max-w-[320px]'}"
+    role={isEmbedded ? undefined : "dialog"}
+    aria-label={isEmbedded ? undefined : $LL.woka.menu.businessCard()}
+>
     <div class="{isEmbedded ? '' : 'bg-contrast/95 rounded-lg'} relative backdrop-blur">
         {#if !isEmbedded}
             <div class="absolute top-2 {h > maxHeigth ? 'right-5' : ' right-2'}">
@@ -123,7 +127,15 @@
     </div>
 </section>
 
-<svelte:window onmessage={handleIframeMessage} />
+<svelte:window
+    onmessage={handleIframeMessage}
+    onkeydown={(event) => {
+        if (!isEmbedded && event.key === "Escape") {
+            event.preventDefault();
+            closeCard();
+        }
+    }}
+/>
 
 <style>
     .visitCard {

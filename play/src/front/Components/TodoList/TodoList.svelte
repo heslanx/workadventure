@@ -60,11 +60,20 @@
         isTodoListVisibleStore.set(false);
     }
 
+    function handleKeydown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            closeTodoList();
+        }
+    }
+
     function goToLoginPage() {
         analyticsClient.trackAdminEvent("auth.login_clicked");
         window.location.href = "/login";
     }
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 <div class="todolist select-text flex">
     <div
