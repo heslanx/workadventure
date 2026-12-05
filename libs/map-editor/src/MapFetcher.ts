@@ -1,7 +1,7 @@
 import dnsPromises from "dns/promises";
 import path from "path";
 import ipaddr from "ipaddr.js";
-import axios from "axios";
+import axios, { type AxiosResponse } from "axios";
 import { ITiledMap } from "@workadventure/tiled-map-type-guard";
 import { LocalUrlError } from "./LocalUrlError";
 import { WAMFileFormat } from "./types";
@@ -84,14 +84,7 @@ class MapFetcher {
         // We can deem this problem not that important because:
         // - We make sure we are only passing "GET" requests
         // - The result of the query is never displayed to the end user
-        if (
-            internalUrl === undefined &&
-            (await this.isLocalUrl(url)) &&
-            !storeVariableForLocalMaps &&
-            !canLoadLocalUrl
-        ) {
-            throw new LocalUrlError('URL for map "' + url + '" targets a local map');
-        }
+        const enforcePublicUrl = internalUrl === undefined && !storeVariableForLocalMaps && !canLoadLocalUrl;
 
         const headers: Record<string, string> = {};
         if (internalUrl) {
@@ -112,11 +105,52 @@ class MapFetcher {
             url = internalUrl + path + urlObj.search;
         }
 
-        return await axios.get<unknown>(url, {
+        if (!enforcePublicUrl) {
+            return await axios.get<unknown>(url, {
+                maxContentLength: 50 * 1024 * 1024, // Max content length: 50MB. Maps should not be bigger
+                timeout: 10000, // Timeout after 10 seconds
+                headers,
+            });
+        }
+
+        // Re-validate every hop before following redirects so a public URL cannot 302 into an internal host.
+        return await this.fetchPublicWithRedirects(url, headers, 5);
+    }
+
+    private async fetchPublicWithRedirects(
+        currentUrl: string,
+        headers: Record<string, string>,
+        remainingRedirects: number,
+    ): Promise<AxiosResponse<unknown>> {
+        const parsed = new URL(currentUrl);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            throw new LocalUrlError('URL for map "' + currentUrl + '" uses an unsupported protocol');
+        }
+        if (await this.isLocalUrl(currentUrl)) {
+            throw new LocalUrlError('URL for map "' + currentUrl + '" targets a local map');
+        }
+
+        const response = await axios.get<unknown>(currentUrl, {
             maxContentLength: 50 * 1024 * 1024, // Max content length: 50MB. Maps should not be bigger
             timeout: 10000, // Timeout after 10 seconds
             headers,
+            maxRedirects: 0,
+            validateStatus: (status) => status >= 200 && status < 400,
         });
+
+        if (response.status >= 300 && response.status < 400) {
+            if (remainingRedirects <= 0) {
+                throw new Error(`Too many redirects while fetching "${currentUrl}"`);
+            }
+            const locationHeader: unknown = response.headers?.location;
+            if (typeof locationHeader !== "string" || locationHeader.length === 0) {
+                throw new Error(`Redirect without Location header while fetching "${currentUrl}"`);
+            }
+            const nextUrl = new URL(locationHeader, currentUrl).toString();
+            return await this.fetchPublicWithRedirects(nextUrl, headers, remainingRedirects - 1);
+        }
+
+        return response;
     }
 
     /**
