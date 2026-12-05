@@ -27,9 +27,6 @@ _The little plus? The platform is **GDPR** and **open source**!_
 [![LinkedIn Logo](https://workadventu.re/wp-content/uploads/2024/02/Icon-LinkedIn.png)](https://www.linkedin.com/company/workadventu-re/)
 
 
-![Stats repo](https://github-readme-stats.vercel.app/api?username={username}&theme=transparent)
-
-
 
 ## Contributors
 
