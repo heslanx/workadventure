@@ -1,8 +1,10 @@
 import type { LookupAddress, LookupAllOptions } from "dns";
 import dnsPromises from "dns/promises";
+import axios from "axios";
 import type { MockInstance } from "vitest";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LocalUrlError } from "../src/LocalUrlError";
 import { mapFetcher } from "../src/MapFetcher";
 
 type LookupWithAll = (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
@@ -54,5 +56,17 @@ describe("MapFetcher", () => {
         await expect(
             mapFetcher.isLocalUrl("https://this.domain.name.doesnotexistfoobgjkgfdjkgldf.com"),
         ).rejects.toThrowError();
+    });
+
+    it("should reject HTTP redirects pointing to a local or metadata address", async () => {
+        mockLookup().mockResolvedValueOnce([{ address: "51.12.42.42", family: 4 }]);
+        const getSpy = vi.spyOn(axios, "get").mockResolvedValueOnce({
+            status: 302,
+            headers: { location: "http://169.254.169.254/latest/meta-data/" },
+            data: "",
+        });
+
+        await expect(mapFetcher.fetchFile("https://maps.workadventu.re/redirect.tmj")).rejects.toThrow(LocalUrlError);
+        expect(getSpy).toHaveBeenCalledTimes(1);
     });
 });
