@@ -9,6 +9,8 @@ import settings from "./settings";
 import { t } from "./i18n";
 import { getTrustedServers, onTrustedServersChange, removeTrustedServerOrigin } from "./origin-verification";
 import { openSettingsWindow, removeSettingsWindowMenu } from "./settings-window";
+import { manualRequestUpdateCheck } from "./auto-updater";
+import { openLog } from "./log";
 
 /**
  * Turn the tab bar on or off, from the menu or the settings window. Turning it off while several tabs
@@ -231,7 +233,25 @@ export function createNativeApplicationMenu(): void {
             ],
         },
         { role: "editMenu" },
+        { role: "viewMenu" },
         { role: "windowMenu" },
+        {
+            role: "help",
+            submenu: [
+                {
+                    label: t("settings.checkForUpdates"),
+                    click: () => {
+                        void manualRequestUpdateCheck();
+                    },
+                },
+                {
+                    label: t("settings.openLogs"),
+                    click: () => {
+                        void openLog();
+                    },
+                },
+            ],
+        },
     ];
 
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
