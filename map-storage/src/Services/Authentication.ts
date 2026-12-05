@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import type { VerifyFunctionWithRequest } from "passport-http-bearer";
 import { Strategy as BearerStrategy } from "passport-http-bearer";
 import { BasicStrategy, DigestStrategy } from "passport-http";
@@ -38,6 +39,12 @@ if (ENV_VARS.AUTHENTICATION_STRATEGY) {
     }
 }
 
+function constantTimeEquals(a: string, b: string): boolean {
+    const hashA = crypto.createHash("sha256").update(a).digest();
+    const hashB = crypto.createHash("sha256").update(b).digest();
+    return crypto.timingSafeEqual(hashA, hashB);
+}
+
 if (ENV_VARS.ENABLE_BEARER_AUTHENTICATION) {
     if (!ENV_VARS.AUTHENTICATION_TOKEN && !ENV_VARS.AUTHENTICATION_VALIDATOR_URL) {
         throw new Error("Missing AUTHENTICATION_TOKEN or AUTHENTICATION_VALIDATOR_URL environment variables");
@@ -49,8 +56,8 @@ if (ENV_VARS.ENABLE_BEARER_AUTHENTICATION) {
         //eslint-disable-next-line @typescript-eslint/no-explicit-any
         done: (error: any, user?: any, options?: any) => void,
     ) => {
-        console.info(`[${new Date().toISOString()}] Bearer authentication received:`, token);
-        if (authToken && token === authToken) {
+        console.info(`[${new Date().toISOString()}] Bearer authentication attempt`);
+        if (authToken && constantTimeEquals(token, authToken)) {
             return done(null, {}, { scope: "all" });
         }
         const domain = getRequestDomain(request);
@@ -92,7 +99,7 @@ if (ENV_VARS.ENABLE_BASIC_AUTHENTICATION) {
     }
     strategies.push(
         new BasicStrategy((userid, password, done) => {
-            if (userid !== configuredUser || password !== configuredPassword) {
+            if (!constantTimeEquals(userid, configuredUser) || !constantTimeEquals(password, configuredPassword)) {
                 return done(null, false);
             } else {
                 return done(null, {
