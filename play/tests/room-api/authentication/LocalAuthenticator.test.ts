@@ -51,6 +51,12 @@ describe("LocalAuthenticator", () => {
         }
     });
 
+    test("rejects spoofed prefix domains that only start with FRONT_URL", async () => {
+        await expect(
+            authenticator(apiKey, "http://play.workadventure.localhost.evil.com/_/test/myroom"),
+        ).rejects.toThrow(GuardError);
+    });
+
     it("should be authenticated", async () => {
         await expect(authenticator(apiKey, roomUrl)).resolves.not.toThrow();
     });
