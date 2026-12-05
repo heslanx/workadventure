@@ -120,7 +120,7 @@ function createOnboardingStore() {
         }
         const cameraManager = scene?.getCameraManager();
         // Stop camera following for onboarding completion
-        if (cameraManager && isMobileOnboarding) {
+        if (cameraManager) {
             cameraManager.stopFollowRemotePlayer();
         }
         set(null);
