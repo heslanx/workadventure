@@ -1,0 +1,5 @@
+# Protect verification oracles, CI pipelines, and canonical agent instructions
+/tests/ @heslanx
+/.github/ @heslanx
+/AGENTS.md @heslanx
+/*/AGENTS.md @heslanx
