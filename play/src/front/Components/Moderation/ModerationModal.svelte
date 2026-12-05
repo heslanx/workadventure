@@ -208,7 +208,7 @@
                     appearance="ghost"
                     square={true}
                     icon={backIcon}
-                    aria-label={$LL.recording.back()}
+                    aria-label={$LL.onboarding.back()}
                     dataTestId="moderation-back"
                     onclick={() => (step = undefined)}
                 />

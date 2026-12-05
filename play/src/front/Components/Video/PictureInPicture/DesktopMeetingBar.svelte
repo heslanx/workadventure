@@ -19,7 +19,7 @@
         myMicrophoneStore,
         proximityMeetingStore,
     } from "../../../Stores/MyMediaStore";
-    import { startScreenShareWithSource } from "../../../Stores/ScreenSharingStore";
+    import { activeScreenShareSourceStore, startScreenShareWithSource } from "../../../Stores/ScreenSharingStore";
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import { LL } from "../../../../i18n/i18n-svelte";
     import MicrophoneMenuItem from "../../ActionBar/MenuIcons/MicrophoneMenuItem.svelte";
@@ -58,11 +58,18 @@
 
     // Read the id on each store update: the bar can open before the share's space is known.
     let othersAllowed = $derived($screenAnnotationEnabledStore.get(screenAnnotationManager.localUserId ?? "") ?? false);
+    // Annotations are drawn over a display: a shared window has none, so the pen is greyed and explains why
+    // on hover. Drawing that is already on can still be turned off.
+    let annotateUnavailable = $derived(
+        ($activeScreenShareSourceStore?.id.startsWith("window:") ?? false) && !$localAnnotationActiveStore,
+    );
 
     // The desktop app opens the window this high (the pill is pinned to its bottom): a page cannot make a
     // window less than 100 high.
     const COLLAPSED_HEIGHT = 100;
     const EXPANDED_HEIGHT = 420;
+    // The width the desktop app opens the window at: the panels fill it.
+    const EXPANDED_WIDTH = 680;
 
     let menuOpen = $state(false);
     let pickerOpen = $state(false);
@@ -80,18 +87,25 @@
 
     let shownSources = $derived(sources?.filter((source) => source.kind === pickerKind));
 
-    // Bottom-anchored: the window grows upwards, the pill staying where the user left it. Not before the
-    // window shows: until then it has no size yet (the desktop app opens it at the pill's size).
-    $effect(() => {
-        const height = menuOpen || pickerOpen || devicesOpen ? EXPANDED_HEIGHT : COLLAPSED_HEIGHT;
+    // Bottom-anchored: the window grows upwards, the pill staying where the user left it. Collapsed, the
+    // window is only as wide as the pill: macOS gives a transparent window's empty pixels the clicks too, so
+    // a wider window would swallow the clicks meant for the app around the pill. Not before the window
+    // shows: until then it has no size yet (the resize listener below fits it once it has one).
+    let pillElement: HTMLDivElement | undefined = $state();
+    function fitWindow() {
+        const expanded = menuOpen || pickerOpen || devicesOpen;
         const win = ownerDocument.defaultView;
-        if (!win || win.outerWidth === 0) return;
-        if (win.outerHeight === height) return;
-        const left = win.screenX;
+        if (!win || win.outerWidth === 0 || !pillElement) return;
+        const height = expanded ? EXPANDED_HEIGHT : COLLAPSED_HEIGHT;
+        // + the 4px padding on each side of the pill's row.
+        const width = expanded ? EXPANDED_WIDTH : pillElement.offsetWidth + 8;
+        if (win.outerHeight === height && win.outerWidth === width) return;
+        const left = Math.round(win.screenX + (win.outerWidth - width) / 2);
         const bottom = win.screenY + win.outerHeight;
-        win.resizeTo(win.outerWidth, height);
+        win.resizeTo(width, height);
         win.moveTo(left, bottom - height);
-    });
+    }
+    $effect(fitWindow);
 
     onMount(() => {
         const onKeydown = (event: KeyboardEvent) => {
@@ -106,11 +120,20 @@
             if (menuOpen && !moreButton?.contains(target) && !menuElement?.contains(target)) menuOpen = false;
             if (devicesOpen && !devicesElement?.contains(target)) devicesOpen = false;
         };
+        // The window gets its size once shown, and the desktop app puts it back to 680 wide when the share
+        // moves to another screen: fit it again. The menu, positioned from the pill, follows the resize.
+        const onResize = () => {
+            fitWindow();
+            positionMenu();
+        };
+        const win = ownerDocument.defaultView;
         ownerDocument.addEventListener("keydown", onKeydown);
         ownerDocument.addEventListener("mousedown", onMousedown, true);
+        win?.addEventListener("resize", onResize);
         return () => {
             ownerDocument.removeEventListener("keydown", onKeydown);
             ownerDocument.removeEventListener("mousedown", onMousedown, true);
+            win?.removeEventListener("resize", onResize);
         };
     });
 
@@ -127,8 +150,12 @@
             .catch(() => {});
         menuOpen = true;
         await tick();
+        positionMenu();
+    }
+
+    function positionMenu() {
         // Right-aligned to the "…", the caret pointing at it.
-        if (!moreButton || !menuElement) return;
+        if (!menuOpen || !moreButton || !menuElement) return;
         const rect = moreButton.getBoundingClientRect();
         menuLeft = Math.max(6, Math.round(rect.right - menuElement.offsetWidth));
         caretLeft = Math.round((rect.left + rect.right) / 2 - menuLeft);
@@ -395,17 +422,26 @@
 
     <div class="flex shrink-0 justify-center px-1 pt-1 pb-2" data-testid="desktop-meeting-bar">
         <!-- Drags the window; the buttons opt out. -->
-        <div class="{surface} inline-flex items-center px-2 py-1 [-webkit-app-region:drag]">
+        <div class="{surface} inline-flex items-center px-2 py-1 [-webkit-app-region:drag]" bind:this={pillElement}>
             <IconGripVertical class="me-1.5 size-5 cursor-grab text-white/60" aria-hidden="true" />
             <div class="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
                 <button
                     type="button"
-                    class="{barButton} {$localAnnotationActiveStore ? activeButton : 'hover:bg-white/10'}"
+                    class="{barButton} {$localAnnotationActiveStore
+                        ? activeButton
+                        : annotateUnavailable
+                          ? 'cursor-not-allowed opacity-40'
+                          : 'hover:bg-white/10'}"
                     data-testid="desktop-annotate"
-                    title={$LL.desktop.meetingBar.annotate()}
+                    title={annotateUnavailable
+                        ? $LL.desktop.meetingBar.annotateScreenOnly()
+                        : $LL.desktop.meetingBar.annotate()}
                     aria-label={$LL.desktop.meetingBar.annotate()}
+                    aria-disabled={annotateUnavailable}
                     aria-pressed={$localAnnotationActiveStore}
-                    onclick={() => screenAnnotationManager.toggleDrawingOnMyShare()}
+                    onclick={() => {
+                        if (!annotateUnavailable) screenAnnotationManager.toggleDrawingOnMyShare();
+                    }}
                 >
                     <IconPencil aria-hidden="true" />
                 </button>

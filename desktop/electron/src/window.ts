@@ -17,9 +17,10 @@ import {
     desktopBrowserFlowReturnUrl,
     createRoomUrlWithAuthToken,
     isAllowedNavigationUrl,
+    isDesktopBrowserFlowUrl,
     isDesktopLoginUrl,
-    isDesktopLogoutUrl,
     isRoomUrl,
+    isWorldSignOutUrl,
     isSameRoomUrl,
     opensInApp,
     stripSensitiveQueryParams,
@@ -62,6 +63,7 @@ export {
     isControllingWorldContents,
 } from "./tab-manager";
 import { closeAllHudWindows } from "./hud-windows";
+import { keepRunningOnClose } from "./close-to-tray";
 import { adoptChildWindow, childWindowOptions } from "./child-windows";
 import { forgetPage } from "./page-contract";
 import { landingPageUrl } from "./landing-page";
@@ -88,6 +90,8 @@ type DesktopCallbackFlow = {
     secret: string;
     expiresAt: number;
     kind: "auth" | "logout";
+    // The sign-in or sign-out page's: its pusher, the only server the code is exchanged with.
+    origin: string;
 };
 
 let mainWindow: BrowserWindow | undefined;
@@ -102,6 +106,11 @@ let stopWatchingPresence: (() => void) | undefined;
 // The view and the navigation the watchdog judges: its front must have reported presence since then.
 let reachWorldContentsId: number | undefined;
 let reachWorldNavigationStartedAt = 0;
+// A background start (the app started with the computer): the window stays hidden until the user opens it,
+// from the tray, the Dock or a second launch. Nothing reveals it by itself meanwhile.
+let backgroundStart = false;
+// A sign-in the world asked for while nobody was looking: the browser opens once the user opens the window.
+let deferredBrowserFlowUrl: string | undefined;
 const desktopCallbackFlows = new Map<string, DesktopCallbackFlow>();
 
 function randomToken(bytes: number) {
@@ -141,13 +150,14 @@ function consumeDesktopCallbackFlow(secret: string, state: string | null): Deskt
     return flow;
 }
 
-function registerDesktopCallbackFlow(kind: "auth" | "logout"): DesktopCallbackFlow {
+function registerDesktopCallbackFlow(kind: "auth" | "logout", pageUrl: string): DesktopCallbackFlow {
     purgeExpiredDesktopCallbackFlows();
     const flow: DesktopCallbackFlow = {
         state: randomToken(DESKTOP_CALLBACK_STATE_BYTES),
         secret: randomToken(DESKTOP_CALLBACK_SECRET_BYTES),
         expiresAt: Date.now() + DESKTOP_CALLBACK_FLOW_TTL_MS,
         kind,
+        origin: new URL(pageUrl).origin,
     };
     desktopCallbackFlows.set(flow.secret, flow);
     return flow;
@@ -282,6 +292,26 @@ function showWindow() {
     mainWindow.show();
     mainWindow.focus();
     refreshRendererViewport("show");
+}
+
+/** A load settled: show the window, unless the app started in the background. Then only the user opens it. */
+function revealWindow() {
+    if (!backgroundStart) {
+        showWindow();
+    }
+}
+
+/** The user opened the window: the app is in the foreground from now on. */
+function endBackgroundStart() {
+    if (!backgroundStart) {
+        return;
+    }
+    backgroundStart = false;
+    const url = deferredBrowserFlowUrl;
+    deferredBrowserFlowUrl = undefined;
+    if (url) {
+        openDesktopBrowserFlow(url).catch((error) => ElectronLog.error("Could not open the deferred sign-in.", error));
+    }
 }
 
 function refreshRendererViewport(reason: string) {
@@ -420,7 +450,7 @@ async function showDesktopBrowserFlowPendingScreen(title: string, message: strin
 
 async function openDesktopLogin(url: string) {
     const callbackOrigin = await ensureDesktopCallbackServer();
-    const flow = registerDesktopCallbackFlow("auth");
+    const flow = registerDesktopCallbackFlow("auth", url);
     const desktopLoginUrl = createDesktopLoginUrl(url, buildLoopbackCallbackUrl(callbackOrigin, flow));
     await openExternal(desktopLoginUrl);
     await showDesktopBrowserFlowPendingScreen(t("auth.signingInTitle"), t("auth.signingInMessage"), desktopLoginUrl);
@@ -428,17 +458,18 @@ async function openDesktopLogin(url: string) {
 
 async function openDesktopLogout(url: string) {
     const callbackOrigin = await ensureDesktopCallbackServer();
-    const flow = registerDesktopCallbackFlow("logout");
+    const flow = registerDesktopCallbackFlow("logout", url);
     const desktopLogoutUrl = createDesktopLogoutUrl(url, buildLoopbackCallbackUrl(callbackOrigin, flow));
     await openExternal(desktopLogoutUrl);
     await showDesktopBrowserFlowPendingScreen(t("auth.signingOutTitle"), t("auth.signingOutMessage"), desktopLogoutUrl);
 }
 
-function isAllowedDesktopBrowserFlowUrl(url: string, config: DesktopConfig) {
-    return isAllowedNavigationUrl(url, config) && (isDesktopLoginUrl(url) || isDesktopLogoutUrl(url));
-}
-
 async function openDesktopBrowserFlow(url: string) {
+    // Nobody looks at a window that started in the background: the browser opens when the user opens it.
+    if (backgroundStart) {
+        deferredBrowserFlowUrl = url;
+        return;
+    }
     if (isDesktopLoginUrl(url)) {
         await openDesktopLogin(url);
         return;
@@ -453,7 +484,7 @@ async function openDesktopBrowserFlow(url: string) {
  * a sign-in page the app may open.
  */
 export async function signInFromLanding(loginUrl: string): Promise<boolean> {
-    if (!isDesktopLoginUrl(loginUrl) || !isAllowedNavigationUrl(loginUrl, getDesktopConfig())) {
+    if (!isDesktopLoginUrl(loginUrl) || !isDesktopBrowserFlowUrl(loginUrl, getDesktopConfig())) {
         return false;
     }
     await openDesktopLogin(loginUrl);
@@ -572,7 +603,9 @@ function ensureDesktopCallbackServer(): Promise<string> {
 
         const callbackOrigin = requestUrl.searchParams.get("origin");
         const code = requestUrl.searchParams.get("code");
-        if (!callbackOrigin || !code) {
+        // The pusher of the sign-in page, which the trusted world sent the user to: never another server.
+        if (callbackOrigin !== flow.origin || !code) {
+            ElectronLog.warn(`Rejected desktop sign-in callback from "${callbackOrigin}", expected "${flow.origin}".`);
             response.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
             response.end("Missing desktop auth callback parameters");
             maybeStopDesktopCallbackServer();
@@ -653,7 +686,7 @@ function configureSession() {
 /** A link that leaves its page: the browser sign-in, a world, or the system browser for anything else. */
 function openLink(url: string) {
     let opening: Promise<void>;
-    if (isAllowedDesktopBrowserFlowUrl(url, getDesktopConfig())) {
+    if (isDesktopBrowserFlowUrl(url, getDesktopConfig())) {
         opening = openDesktopBrowserFlow(url);
     } else if (opensInApp(url, getDesktopConfig())) {
         // A new tab, not loadDesktopTarget: that loads into the ACTIVE tab, so a link from a background
@@ -702,19 +735,26 @@ function configureNavigationSecurity(webContents: Electron.WebContents) {
         adoptChildWindow(childWindow, frameName);
     });
 
-    // A world tab may move within its own server or to another world. Anything else goes where a link would.
+    // A world tab may move within its own server, to another world, or to its sign-out page, which comes back to
+    // it. Anything else goes where a link would.
     window.webContents.on("will-navigate", (event, url) => {
         const config = getDesktopConfig();
-        if (isAllowedDesktopBrowserFlowUrl(url, config) || !opensInApp(url, config, webContents.getURL())) {
+        const staysInApp = opensInApp(url, config, webContents.getURL()) || isWorldSignOutUrl(url, config);
+        if (isDesktopBrowserFlowUrl(url, config) || !staysInApp) {
             event.preventDefault();
             openLink(url);
         }
     });
 
     // A server's redirect may go to any page of a trusted server (a sign-in redirect is not a world).
+    // Only the world's own: unlike will-navigate, this fires for iframes too, and an iframe redirected
+    // elsewhere (the Profile menu's /profile-callback to the administration) stays in its iframe.
     window.webContents.on("will-redirect", (event, url) => {
+        if (!event.isMainFrame) {
+            return;
+        }
         const config = getDesktopConfig();
-        if (isAllowedDesktopBrowserFlowUrl(url, config) || shouldOpenExternally(url, config)) {
+        if (isDesktopBrowserFlowUrl(url, config) || shouldOpenExternally(url, config)) {
             event.preventDefault();
             openLink(url);
         }
@@ -781,7 +821,8 @@ function configureNavigationSecurity(webContents: Electron.WebContents) {
     });
 }
 
-export async function createWindow(initialUrl?: string) {
+/** `inBackground`: the app started with the computer, so the window stays hidden until the user opens it. */
+export async function createWindow(initialUrl?: string, inBackground = false) {
     // do not re-create window if still existing
     if (mainWindow) {
         if (initialUrl) {
@@ -791,6 +832,7 @@ export async function createWindow(initialUrl?: string) {
         return;
     }
 
+    backgroundStart = inBackground;
     configureSession();
 
     // Load the previous state with fallback to defaults
@@ -856,9 +898,18 @@ export async function createWindow(initialUrl?: string) {
     // Let us register listeners on the window, so we can update the state
     // automatically (the listeners will be removed when the window is closed)
     // and restore the maximized or full screen state
-    windowState.manage(mainWindow);
-    if (maximizeBeforeLoad && !mainWindow.isMaximized() && !mainWindow.isFullScreen()) {
-        mainWindow.maximize();
+    const win = mainWindow;
+    const restoreWindowState = () => {
+        windowState.manage(win);
+        if (maximizeBeforeLoad && !win.isMaximized() && !win.isFullScreen()) {
+            win.maximize();
+        }
+    };
+    if (backgroundStart) {
+        // Maximizing or going full screen shows the window: a background start waits for the user to open it.
+        win.once("show", restoreWindowState);
+    } else {
+        restoreWindowState();
     }
 
     mainWindow.on("closed", () => {
@@ -883,33 +934,19 @@ export async function createWindow(initialUrl?: string) {
     // Any of these can change whether the main window shows, which the mini window controller decides
     // on (mini-window-visibility-policy). Losing the focus alone is not leaving: WA keeps showing.
     mainWindow.on("focus", onMainWindowFocus);
+    mainWindow.on("show", endBackgroundStart);
     mainWindow.on("show", updateMiniWindow);
     mainWindow.on("hide", onMainWindowHidden);
     mainWindow.on("minimize", onMainWindowHidden);
     mainWindow.on("restore", updateMiniWindow);
-
-    // mainWindow.on('close', async (event) => {
-    //   if (!app.confirmedExitPrompt) {
-    //     event.preventDefault(); // Prevents the window from closing
-    //     const choice = await dialog.showMessageBox(getMainWindow(), {
-    //       type: 'question',
-    //       buttons: ['Yes', 'Abort'],
-    //       title: 'Confirm',
-    //       message: 'Are you sure you want to quit?',
-    //     });
-    //     if (choice.response === 0) {
-    //       app.confirmedExitPrompt = true;
-    //       mainWindow.close();
-    //     }
-    //   } else {
-    //     app.confirmedExitPrompt = false;
-    //   }
-    // });
+    keepRunningOnClose(mainWindow);
 
     // The shell has no content of its own, so rely on loadDesktopTarget → showWindow to reveal it
     // once the first world view has something to paint (avoids a blank flash). The fallback timer
-    // guarantees that reveal happens even if the load never settles.
-    armInitialRevealFallback();
+    // guarantees that reveal happens even if the load never settles. A background start reveals nothing.
+    if (!backgroundStart) {
+        armInitialRevealFallback();
+    }
 
     await loadDesktopTarget(initialUrl);
 }
@@ -936,7 +973,7 @@ export async function loadLandingPage(query?: { error: string } | { trust: strin
         // leave it hidden forever.
         ElectronLog.error(`Failed to load Landing page at ${landingUrl}`, error);
     }
-    showWindow();
+    revealWindow();
 }
 
 /**
@@ -984,7 +1021,7 @@ export async function loadDesktopTarget(requestedUrl?: string): Promise<boolean>
         const navigationStartedAt = Date.now();
         await contents.loadURL(target);
         armReachWorldWatchdog(target, contents.id, navigationStartedAt);
-        showWindow();
+        revealWindow();
         return true;
     } catch (error) {
         ElectronLog.warn(`Failed to load desktop target "${target}".`, error);
@@ -1096,13 +1133,6 @@ function requestDesktopAuthExchange(origin: string, code: string): Promise<{ tok
 }
 
 async function openDesktopAuthCallback(callback: DesktopAuthCallback) {
-    const config = getDesktopConfig();
-    if (!isAllowedNavigationUrl(callback.origin, config)) {
-        ElectronLog.warn(`Blocked desktop auth callback from disallowed origin "${callback.origin}".`);
-        await createWindow();
-        return;
-    }
-
     if (!mainWindow) {
         await createWindow();
     }

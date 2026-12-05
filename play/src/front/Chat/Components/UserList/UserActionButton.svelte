@@ -237,12 +237,12 @@
     {#if chatMenuActive}
         <div
             bind:this={popoversElement}
-            class="wa-dropdown-menu z-10 mr-1 fixed bg-contrast/95 backdrop-blur-md rounded-md p-1"
+            class="wa-dropdown-menu z-10 mr-1 fixed bg-contrast/95 backdrop-blur-md rounded-2xl p-1.5"
         >
             {#if isInTheSameMap}
                 <button
                     type="button"
-                    class="walk-to wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="walk-to wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     onclick={(event) => {
                         event.stopPropagation();
                         goTo("user", user.playUri ?? "", user.uuid ?? "");
@@ -255,7 +255,7 @@
                 <button
                     type="button"
                     disabled={userToLocate == undefined}
-                    class={`follow wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded ${
+                    class={`follow wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px] ${
                         userToLocate == undefined ? "opacity-50 cursor-not-allowed" : ""
                     }`}
                     onclick={(event) => {
@@ -268,7 +268,7 @@
                 </button>
                 <button
                     type="button"
-                    class="invite wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="invite wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     data-testid="user-list-invite"
                     onclick={(event) => {
                         event.stopPropagation();
@@ -293,7 +293,7 @@
             {:else if user.playUri}
                 <button
                     type="button"
-                    class="teleport wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="teleport wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     onclick={(event) => {
                         event.stopPropagation();
                         goTo("room", user.playUri ?? "", user.uuid ?? "");
@@ -304,7 +304,7 @@
                 >
                 <button
                     type="button"
-                    class="invite wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="invite wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     data-testid="user-list-invite"
                     onclick={(event) => {
                         event.stopPropagation();
@@ -330,7 +330,7 @@
             {#if user.visitCardUrl}
                 <button
                     type="button"
-                    class="businessCard wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="businessCard wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     onclick={(event) => {
                         event.stopPropagation();
                         showBusinessCard(user.visitCardUrl);
@@ -343,7 +343,7 @@
             {#if user.username && user.uuid}
                 <button
                     type="button"
-                    class="ban wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded"
+                    class="ban wa-dropdown-item text-nowrap flex gap-2 items-center hover:bg-white/10 m-0 p-2 w-full text-sm rounded-[10px]"
                     onclick={(event) => {
                         event.stopPropagation();
                         openModerationModal(user.uuid ?? "", user.username ?? "");
