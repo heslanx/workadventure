@@ -32,7 +32,10 @@ function onError(e: Error) {
     try {
         log.error(e);
 
-        dialog.showErrorBox("WorkAdventure - A JavaScript error occurred", e.stack || "");
+        dialog.showErrorBox(
+            "WorkAdventure - Unexpected error",
+            "WorkAdventure encountered an unexpected error. Diagnostic details were written to the log file (Settings -> Troubleshooting -> Open logs)."
+        );
     } catch {
         console.error(e);
     }
