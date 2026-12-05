@@ -120,6 +120,7 @@ const externalModule: BaseTranslation = {
         overlapping: "{count} reuniões se sobrepõem",
         meetingCount: "{count} {{reunião|reuniões}}",
         noMeetings: "Nenhuma reunião nos próximos 7 dias. Os eventos que você adiciona à sua agenda aparecem aqui.",
+        scope: "Próximos 7 dias · somente leitura",
         days: "Dias",
         meetingsInProgress: "{count} reuniões em andamento",
         inProgressCount: "{count} em andamento",

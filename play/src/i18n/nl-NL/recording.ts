@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "Kaartweergave",
     back: "Terug",
     actions: "Acties",
+    noRecordingsHint: "Opnames die je start verschijnen hier zodra ze klaar zijn.",
+    play: "Opname van {date} afspelen",
     contextMenu: {
         openInNewTab: "Openen in nieuw tabblad",
         delete: "Verwijderen",

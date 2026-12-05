@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "卡片视图",
     back: "返回",
     actions: "操作",
+    noRecordingsHint: "你开始的录制完成后会显示在这里。",
+    play: "播放 {date} 的录制",
     contextMenu: {
         openInNewTab: "在新标签页中打开",
         delete: "删除",

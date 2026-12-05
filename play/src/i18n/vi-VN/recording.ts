@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "Xem dạng thẻ",
     back: "Quay lại",
     actions: "Thao tác",
+    noRecordingsHint: "Các bản ghi bạn bắt đầu sẽ xuất hiện ở đây khi hoàn tất.",
+    play: "Phát bản ghi lúc {date}",
     contextMenu: {
         openInNewTab: "Mở trong thẻ mới",
         delete: "Xóa",

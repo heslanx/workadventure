@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "Kartowy naglěd",
     back: "Slědk",
     actions: "Akcije",
+    noRecordingsHint: "Nagraśa, kótarež startujośo, se how pokazuju, gaž su dokóńcone.",
+    play: "Nagraśe wót {date} wótgraś",
     contextMenu: {
         openInNewTab: "W nowem rejtariku wócyniś",
         delete: "Lašowaś",

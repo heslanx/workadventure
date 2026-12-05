@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "カード表示",
     back: "戻る",
     actions: "操作",
+    noRecordingsHint: "開始した録画は、終了後にここに表示されます。",
+    play: "{date} の録画を再生",
     contextMenu: {
         openInNewTab: "新しいタブで開く",
         delete: "削除",

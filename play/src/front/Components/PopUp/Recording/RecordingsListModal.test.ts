@@ -10,7 +10,7 @@ const { connectionMock, notificationMock } = vi.hoisted(() => ({
         queryRecordings: vi.fn(),
         deleteRecording: vi.fn(),
         getSignedUrl: vi.fn(),
-        queryRecordingThumbnails: vi.fn(),
+        queryRecordingThumbnails: vi.fn(() => Promise.resolve([])),
     },
     notificationMock: {
         playNotification: vi.fn(),
@@ -41,23 +41,34 @@ vi.mock("../../../Connection/LocalUserStore", () => ({
     },
 }));
 
-const sampleRecording = {
-    baseFilename: "recording-2026-12-01T10:00:00",
-    posterUrl: "",
-    videoFile: {
-        filename: "recording-2026-12-01T10:00:00.mp4",
-        key: "recordings/recording-2026-12-01T10:00:00.mp4",
-    },
-};
+function timestamp(daysAgo: number): string {
+    const date = new Date(Date.now() - daysAgo * 86_400_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00`;
+}
 
-describe("RecordingsListModal delete confirmation", () => {
+function makeRecording(daysAgo: number, size = 312_000_000) {
+    const ts = timestamp(daysAgo);
+    return {
+        timestamp: ts,
+        baseFilename: `recording-${ts}`,
+        posterUrl: "",
+        videoFile: {
+            filename: `recording-${ts}.mp4`,
+            key: `recordings/recording-${ts}.mp4`,
+            size,
+        },
+    };
+}
+
+describe("RecordingsListModal", () => {
     const target = document.createElement("div");
     let component: ReturnType<typeof mount> | undefined;
 
     beforeEach(() => {
         loadLocale("en-US");
         setLocale("en-US");
-        connectionMock.queryRecordings.mockResolvedValue([sampleRecording]);
+        connectionMock.queryRecordings.mockResolvedValue([makeRecording(1), makeRecording(85, 1_200_000_000)]);
         connectionMock.deleteRecording.mockResolvedValue({ success: true });
         document.body.appendChild(target);
     });
@@ -71,7 +82,23 @@ describe("RecordingsListModal delete confirmation", () => {
         vi.clearAllMocks();
     });
 
+    it("only flags the recording that is about to expire", async () => {
+        component = mount(RecordingsListModal, { target });
+        await Promise.resolve();
+        await Promise.resolve();
+        await tick();
+        flushSync();
+
+        const items = target.querySelectorAll("li");
+        expect(items).toHaveLength(2);
+        expect(items[0].textContent).not.toContain("Expires in");
+        expect(items[1].textContent).toContain("Expires in");
+    });
+
     it("requires explicit confirmation with Cancel default-focused before deleting a recording", async () => {
+        const first = makeRecording(1);
+        connectionMock.queryRecordings.mockResolvedValue([first]);
+
         component = mount(RecordingsListModal, { target });
         await Promise.resolve();
         await Promise.resolve();
@@ -110,6 +137,6 @@ describe("RecordingsListModal delete confirmation", () => {
         await tick();
         flushSync();
 
-        expect(connectionMock.deleteRecording).toHaveBeenCalledWith(sampleRecording.videoFile.filename);
+        expect(connectionMock.deleteRecording).toHaveBeenCalledWith(first.videoFile.filename);
     });
 });

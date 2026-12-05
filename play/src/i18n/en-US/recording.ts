@@ -14,6 +14,8 @@ const recording: BaseTranslation = {
     viewCards: "Card view",
     back: "Back",
     actions: "Actions",
+    noRecordingsHint: "Recordings you start will appear here once they are finished.",
+    play: "Play the recording of {date}",
     contextMenu: {
         openInNewTab: "Open in new tab",
         delete: "Delete",

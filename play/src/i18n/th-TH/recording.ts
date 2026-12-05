@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "มุมมองการ์ด",
     back: "กลับ",
     actions: "การดำเนินการ",
+    noRecordingsHint: "การบันทึกที่คุณเริ่มจะแสดงที่นี่เมื่อเสร็จสิ้น",
+    play: "เล่นการบันทึกเมื่อ {date}",
     contextMenu: {
         openInNewTab: "เปิดในแท็บใหม่",
         delete: "ลบ",

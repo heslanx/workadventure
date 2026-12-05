@@ -7,9 +7,11 @@
     interface Props {
         /** At least two meetings running at the same time. */
         events: CalendarEventInterface[];
+        /** Shows the name of each meeting's calendar: useful once the agenda mixes several calendars. */
+        showCalendar?: boolean;
     }
 
-    let { events }: Props = $props();
+    let { events, showCalendar = false }: Props = $props();
 </script>
 
 <section
@@ -25,15 +27,15 @@
                 class="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-0 border-t border-solid border-white/10 first:border-t-0"
             >
                 <span class="flex min-w-0 flex-col">
-                    <span class="line-clamp-2 break-words font-title text-lg leading-tight" title={event.title}
-                        >{event.title}</span
-                    >
-                    <span class="text-sm text-contrast-200"
-                        >{$LL.externalModule.calendar.timeRange({
+                    <span class="line-clamp-2 break-words font-title text-lg leading-tight" title={event.title}>
+                        {event.title}
+                    </span>
+                    <span class="text-sm text-contrast-200">
+                        {$LL.externalModule.calendar.timeRange({
                             start: formatTime(event.start),
                             end: formatTime(event.end),
-                        })}</span
-                    >
+                        })}{#if showCalendar && event.calendarName}&nbsp;· {event.calendarName}{/if}
+                    </span>
                 </span>
                 <CalendarJoinButton {event} labelled />
             </li>

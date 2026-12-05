@@ -15,6 +15,8 @@ const recording: DeepPartial<Translation["recording"]> = {
     viewCards: "Vista schede",
     back: "Indietro",
     actions: "Azioni",
+    noRecordingsHint: "Le registrazioni che avvii appariranno qui una volta terminate.",
+    play: "Riproduci la registrazione del {date}",
     contextMenu: {
         openInNewTab: "Apri in una nuova scheda",
         delete: "Elimina",

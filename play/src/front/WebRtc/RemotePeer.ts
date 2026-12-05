@@ -135,8 +135,11 @@ export class RemotePeer extends Peer implements Streamable {
         const ZodCandidate = z.object({
             type: z.literal("candidate"),
         });
+        // Only for the first connection: after it, an ICE outage also shows "connecting" and its ICE restart sends new
+        // candidates, but nothing would clear this timer once ICE recovers, and the "error" status it sets would keep
+        // the video tile on the avatar for good. ICE recovery has its own timeouts.
         if (!this._connected && ZodCandidate.safeParse(data).success && get(this._statusStore) === "connecting") {
-            // Established peers use the ICE recovery timers, even when their status is temporarily "connecting".
+            // If the signal is a candidate, we set a connection timer
             if (this.connectTimeout) {
                 clearTimeout(this.connectTimeout);
             }

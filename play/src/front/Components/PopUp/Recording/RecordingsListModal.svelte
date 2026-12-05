@@ -2,7 +2,6 @@
     import { onDestroy, onMount, tick } from "svelte";
     import type { NonUndefinedFields, Recording } from "@workadventure/messages";
     import type { GameScene } from "../../../Phaser/Game/GameScene";
-    import PopUpContainer from "../PopUpContainer.svelte";
     import { gameManager } from "../../../Phaser/Game/GameManager";
     import { showRecordingList } from "../../../Stores/RecordingStore";
     import ButtonClose from "../../Input/ButtonClose.svelte";
@@ -13,6 +12,7 @@
     import DownloadIcon from "../../Icons/DownloadIcon.svelte";
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import { focusTrap } from "../../../Utils/focusTrap";
+    import PopUpContainer from "../PopUpContainer.svelte";
     import Button from "../../UI/Button.svelte";
     import {
         IconAlertTriangle,
@@ -23,19 +23,38 @@
         IconList,
         IconPlayFilled,
         IconDots,
+        IconClock,
     } from "@wa-icons";
+
+    type Rec = NonUndefinedFields<Recording>;
+    type ViewMode = "list" | "card";
+
+    /** Recordings are deleted from the bucket this long after they were made. */
+    const RETENTION_MONTHS = 3;
+    /** The expiry is only worth showing once it gets close. */
+    const EXPIRY_WARNING_DAYS = 14;
 
     const connection: GameScene["connection"] = gameManager.getCurrentGameScene().connection;
 
-    type ViewMode = "list" | "card";
-
-    let viewMode = $state<ViewMode>("card");
-    let recordings = $state<NonUndefinedFields<Recording>[]>([]);
-    let isLoading = $state(false);
+    let viewMode: ViewMode = $state("card");
+    let recordings: Rec[] = $state([]);
+    /** True until the first answer: later refreshes keep the list on screen. */
+    let isFirstLoad = $state(true);
+    let isRefreshing = $state(false);
     let isError = $state(false);
+
+    let hoveredRecordIndex = $state(-1);
+    let thumbnailIndex = $state(0);
+    let thumbnailInterval: number | null = null;
+    /** Signed thumbnail URLs of the recording being hovered, empty while they load. */
+    let hoveredThumbnails: string[] = $state([]);
+    /** Thumbnails are fetched per recording, on hover: keep them for as long as the modal is open. */
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity
+    const thumbnailsRequests = new Map<string, Promise<string[]>>();
 
     function setViewMode(mode: ViewMode): void {
         viewMode = mode;
+        actionsCardFilename = null;
         try {
             localUserStore.setRecordingsViewMode(mode);
         } catch {
@@ -43,20 +62,11 @@
         }
     }
 
-    let hoveredRecordIndex = $state(-1);
-    let thumbnailIndex = $state(0);
-    let thumbnailInterval: number | null = null;
-    /** Signed thumbnail URLs of the recording being hovered, empty while they load. */
-    let hoveredThumbnails = $state<string[]>([]);
-    /** Thumbnails are fetched per recording, on hover: keep them for as long as the modal is open. */
-    // eslint-disable-next-line svelte/prefer-svelte-reactivity
-    const thumbnailsRequests = new Map<string, Promise<string[]>>();
-
     /** Card mode: filename of the card showing the actions panel (download/delete), or null */
     let actionsCardFilename = $state<string | null>(null);
 
     /** Recording awaiting explicit delete confirmation, or null */
-    let confirmDeleteRecord = $state<NonUndefinedFields<Recording> | null>(null);
+    let confirmDeleteRecord = $state<Rec | null>(null);
     let isDeleting = $state(false);
     let cancelDeleteButton = $state<HTMLButtonElement | undefined>(undefined);
     let lastDeleteTrigger: HTMLElement | null = null;
@@ -69,7 +79,7 @@
         $showRecordingList = false;
     }
 
-    function requestDelete(record: NonUndefinedFields<Recording>, trigger: HTMLElement | null): void {
+    function requestDelete(record: Rec, trigger: HTMLElement | null): void {
         lastDeleteTrigger = trigger;
         confirmDeleteRecord = record;
         tick()
@@ -121,13 +131,34 @@
         }
     }
 
-    async function downloadRecording(record: NonUndefinedFields<Recording>): Promise<void> {
-        const videoFile = record?.videoFile;
-        if (!videoFile?.key) {
-            notificationPlayingStore.playNotification($LL.recording.notification.downloadFailedNotification());
-            return;
+    /** Extract recording date from record.timestamp or fallback to the filename pattern. */
+    function resolveRecordingDate(record: Rec): Date | null {
+        if (record.timestamp) {
+            const parsed = new Date(record.timestamp);
+            if (!isNaN(parsed.getTime())) return parsed;
         }
-        if (!connection) {
+        const match = record.videoFile.filename.match(/recording-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
+        if (!match) return null;
+        const fromName = new Date(match[1]);
+        return isNaN(fromName.getTime()) ? null : fromName;
+    }
+
+    function formatExpirationDate(record: Rec): string {
+        const d = resolveRecordingDate(record);
+        if (!d) return "";
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity
+        const expiry = new Date(d);
+        expiry.setMonth(expiry.getMonth() + RETENTION_MONTHS);
+        return expiry.toLocaleDateString(undefined, {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+        });
+    }
+
+    async function downloadRecording(record: Rec): Promise<void> {
+        const videoFile = record?.videoFile;
+        if (!videoFile?.key || !connection) {
             notificationPlayingStore.playNotification($LL.recording.notification.downloadFailedNotification());
             return;
         }
@@ -143,7 +174,6 @@
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-            actionsCardFilename = null;
         } catch {
             notificationPlayingStore.playNotification($LL.recording.notification.downloadFailedNotification());
         }
@@ -156,40 +186,27 @@
         }
         try {
             const signedUrl = await connection.getSignedUrl(videoKey);
-            const videoCoWebsite = new VideoCoWebsite(
-                new URL(signedUrl),
-                filename,
-                50, // 50% width
-                true, // closable
-            );
-            coWebsites.add(videoCoWebsite);
+            coWebsites.add(new VideoCoWebsite(new URL(signedUrl), filename, 50, true));
         } catch (error) {
             console.error("Failed to get signed URL for video:", error);
             notificationPlayingStore.playNotification($LL.recording.notification.downloadFailedNotification());
         }
     }
 
-    async function handleDelete(record: NonUndefinedFields<Recording>): Promise<void> {
-        const videoFile = record?.videoFile;
-        if (!videoFile?.filename) {
+    async function handleDelete(record: Rec): Promise<void> {
+        const filename = record?.videoFile?.filename;
+        if (!filename || !connection) {
             notificationPlayingStore.playNotification($LL.recording.notification.deleteFailedNotification());
             return;
         }
-
         try {
-            if (!connection) {
-                console.error("Connection is not available");
-                return;
-            }
-            const { success } = await connection.deleteRecording(videoFile.filename);
+            const { success } = await connection.deleteRecording(filename);
             if (!success) {
                 notificationPlayingStore.playNotification($LL.recording.notification.deleteFailedNotification());
                 return;
             }
-
-            actionsCardFilename = actionsCardFilename === videoFile.filename ? null : actionsCardFilename;
-            recordings = recordings.filter((r) => r.videoFile?.filename !== videoFile.filename);
-
+            actionsCardFilename = actionsCardFilename === filename ? null : actionsCardFilename;
+            recordings = recordings.filter((r) => r.videoFile?.filename !== filename);
             notificationPlayingStore.playNotification($LL.recording.notification.deleteNotification());
         } catch (error) {
             console.error("Failed to delete recording:", error);
@@ -198,19 +215,19 @@
     }
 
     async function queryRecordings(): Promise<void> {
-        isLoading = true;
+        if (!connection) return;
+        isRefreshing = true;
         // The signed URLs these hold expire after an hour.
         thumbnailsRequests.clear();
-        if (!connection) return;
         try {
-            const recordingsAnswer = await connection.queryRecordings();
-            isLoading = false;
+            recordings = await connection.queryRecordings();
             isError = false;
-            recordings = recordingsAnswer;
         } catch (error) {
             console.error("Failed to query recordings:", error);
-            isLoading = false;
             isError = true;
+        } finally {
+            isRefreshing = false;
+            isFirstLoad = false;
         }
     }
 
@@ -232,7 +249,7 @@
         return request;
     }
 
-    async function startThumbnailCycle(recordIndex: number, record: NonUndefinedFields<Recording>): Promise<void> {
+    async function startThumbnailCycle(recordIndex: number, record: Rec): Promise<void> {
         hoveredRecordIndex = recordIndex;
         thumbnailIndex = 0;
         hoveredThumbnails = [];
@@ -262,66 +279,53 @@
         hoveredThumbnails = [];
     }
 
-    function thumbnailSrc(
-        record: NonUndefinedFields<Recording>,
-        isHovered: boolean,
-        index: number,
-        thumbnails: string[],
-    ): string | undefined {
-        if (isHovered && thumbnails.length > 0) {
-            return thumbnails[index];
+    function thumbnailSrc(record: Rec, index: number): string | undefined {
+        if (hoveredRecordIndex === index && hoveredThumbnails.length > 0) {
+            return hoveredThumbnails[thumbnailIndex];
         }
         // Recordings whose thumbnails failed to generate have no poster.
         return record.posterUrl || undefined;
     }
 
-    function getDaysUntilExpiration(filename: string): number | null {
-        const dateMatch = filename.match(/recording-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
-
-        if (!dateMatch) {
-            return null;
-        }
-
-        const recordingDate = new Date(dateMatch[1]);
-        // eslint-disable-next-line svelte/prefer-svelte-reactivity
-        const expirationDate = new Date(recordingDate);
-        expirationDate.setMonth(expirationDate.getMonth() + 3);
-
-        const today = new Date();
-        const diffInMs = expirationDate.getTime() - today.getTime();
-        const daysRemaining = Math.ceil(diffInMs / (1000 * 60 * 60 * 24));
-
-        return daysRemaining;
+    /** The timestamp is "YYYY-MM-DDTHH:MM:SS", taken from the file name by the pusher. */
+    function recordingDate(record: Rec): Date | null {
+        const date = new Date(record.timestamp);
+        return isNaN(date.getTime()) ? null : date;
     }
 
-    function formatExpirationDate(filename: string): string {
-        const dateMatch = filename.match(/recording-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
-        if (!dateMatch) return "";
-
-        // eslint-disable-next-line svelte/prefer-svelte-reactivity
-        const d = new Date(dateMatch[1]);
-        d.setMonth(d.getMonth() + 3);
-
-        if (!d) return "";
-        return d.toLocaleDateString(undefined, {
+    function formatRecordingDate(record: Rec): string {
+        const date = recordingDate(record);
+        if (!date) return record.videoFile.filename;
+        return date.toLocaleString(undefined, {
+            weekday: "short",
             day: "numeric",
             month: "short",
-            year: "numeric",
-        });
-    }
-
-    /** Format filename timestamp as a readable date (e.g. "25 Feb 2025, 14:30") */
-    function formatRecordingDate(filename: string): string {
-        const dateMatch = filename.match(/recording-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
-        if (!dateMatch) return filename;
-        const d = new Date(dateMatch[1]);
-        return d.toLocaleDateString(undefined, {
-            day: "numeric",
-            month: "short",
-            year: "numeric",
+            year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
             hour: "2-digit",
             minute: "2-digit",
         });
+    }
+
+    function formatSize(bytes: number | undefined): string {
+        if (typeof bytes !== "number" || bytes <= 0) return "";
+        const inGigabytes = bytes >= 1e9;
+        return new Intl.NumberFormat(undefined, {
+            style: "unit",
+            unit: inGigabytes ? "gigabyte" : "megabyte",
+            unitDisplay: "short",
+            maximumFractionDigits: inGigabytes ? 1 : 0,
+        }).format(inGigabytes ? bytes / 1e9 : Math.max(1, Math.round(bytes / 1e6)));
+    }
+
+    /** Days left before the recording is deleted, or null when it is not close yet. */
+    function daysBeforeExpiry(record: Rec): number | null {
+        const date = recordingDate(record);
+        if (!date) return null;
+        // eslint-disable-next-line svelte/prefer-svelte-reactivity
+        const expiry = new Date(date);
+        expiry.setMonth(expiry.getMonth() + RETENTION_MONTHS);
+        const days = Math.max(0, Math.ceil((expiry.getTime() - Date.now()) / 86_400_000));
+        return days <= EXPIRY_WARNING_DAYS ? days : null;
     }
 
     // The modal can be closed while a thumbnail cycle is running.
@@ -347,7 +351,7 @@
     onkeydown={onModalKeydown}
 >
     <div
-        class="relative h-fit w-full max-w-[42rem]"
+        class="relative h-fit w-full max-w-[42rem] xl:max-w-[65rem]"
         role="dialog"
         aria-modal="true"
         aria-labelledby="recording-list-title"
@@ -356,8 +360,14 @@
     >
         <PopUpContainer fullContent={true}>
             <div class="mb-4 flex items-center justify-between gap-3">
-                <h2 id="recording-list-title" class="flex-1 text-xl font-bold text-(--k-fg) m-0 text-left">
-                    {$LL.recording.title()}
+                <h2
+                    id="recording-list-title"
+                    class="flex-1 flex items-baseline gap-2.5 text-xl font-bold text-(--k-fg) m-0 text-left"
+                >
+                    <span>{$LL.recording.title()}</span>
+                    {#if recordings.length > 0}
+                        <span class="text-sm font-medium text-(--k-fg-muted)">{recordings.length}</span>
+                    {/if}
                 </h2>
                 <div class="flex items-center gap-1 md:gap-6">
                     <div class="flex items-center gap-1 md:gap-2">
@@ -377,11 +387,17 @@
                         <button
                             type="button"
                             class="k-focus-ring inline-flex cursor-pointer items-center justify-center rounded-(--k-radius-control) border border-(--k-border) bg-(--k-elevated) h-11 w-11 text-(--k-fg) transition-colors hover:bg-(--k-hover)"
+                            disabled={isRefreshing}
                             onclick={() => queryRecordings()}
                             title={$LL.recording.refresh()}
                             aria-label={$LL.recording.refresh()}
                         >
-                            <IconRefresh aria-hidden="true" />
+                            <IconRefresh
+                                class="h-[18px] w-[18px] {isRefreshing
+                                    ? 'animate-spin motion-reduce:animate-none'
+                                    : ''}"
+                                aria-hidden="true"
+                            />
                             <span class="sr-only">{$LL.recording.refresh()}</span>
                         </button>
                     </div>
@@ -390,7 +406,7 @@
             </div>
 
             <div class="min-h-32">
-                {#if isLoading}
+                {#if isFirstLoad}
                     <div
                         class={viewMode === "list"
                             ? "flex flex-col gap-2 py-2"
@@ -424,7 +440,7 @@
                             {/if}
                         {/each}
                     </div>
-                {:else if isError}
+                {:else if isError && recordings.length === 0}
                     <div class="flex flex-col items-center justify-center gap-3 py-8 px-4 text-center" role="alert">
                         <div
                             class="flex h-10 w-10 items-center justify-center rounded-(--k-radius-inner) bg-(--k-danger)/20 text-(--k-danger-text)"
@@ -445,15 +461,19 @@
                             <IconCamera />
                         </div>
                         <p class="m-0 text-[0.9375rem] text-(--k-fg-2)">{$LL.recording.noRecordings()}</p>
+                        <p class="m-0 max-w-xs text-sm text-(--k-fg-muted)">{$LL.recording.noRecordingsHint()}</p>
                     </div>
                 {:else if viewMode === "list"}
                     <ul
-                        class="k-scroll-y flex max-h-[50vh] list-none flex-col justify-start gap-1 overflow-y-auto overscroll-contain p-0 pe-0.5 m-0"
+                        class="k-scroll-y flex max-h-[50vh] list-none flex-col justify-start gap-1 overflow-y-auto overscroll-contain p-0 pe-0.5 m-0 transition-opacity {isRefreshing
+                            ? 'opacity-60'
+                            : ''}"
                         role="list"
                     >
                         {#each recordings as record, index (record.videoFile.filename)}
-                            {@const days = getDaysUntilExpiration(record.videoFile.filename)}
-                            {@const expiryDateStr = formatExpirationDate(record.videoFile.filename)}
+                            {@const days = daysBeforeExpiry(record)}
+                            {@const expiryDateStr = formatExpirationDate(record)}
+                            {@const date = formatRecordingDate(record)}
                             <li class="flex min-h-20 items-stretch gap-2 my-1">
                                 <div
                                     role="presentation"
@@ -466,21 +486,19 @@
                                         class="k-focus-ring k-focus-inset flex min-w-0 flex-1 cursor-pointer items-stretch gap-3 border-none bg-transparent p-0 m-0 text-left text-inherit"
                                         onclick={() =>
                                             openVideoInCoWebsite(record.videoFile.key, record.videoFile.filename)}
+                                        aria-label={$LL.recording.play({ date })}
                                         data-testid="recording-item-{index}"
                                     >
                                         <span
                                             class="relative block w-32 sm:w-40 min-w-32 sm:min-w-40 shrink-0 self-center overflow-hidden rounded-(--k-radius-row) bg-(--k-page) aspect-video"
                                         >
-                                            <img
-                                                class="absolute inset-0 h-full w-full object-cover"
-                                                src={thumbnailSrc(
-                                                    record,
-                                                    hoveredRecordIndex === index,
-                                                    thumbnailIndex,
-                                                    hoveredThumbnails,
-                                                )}
-                                                alt=""
-                                            />
+                                            {#if thumbnailSrc(record, index)}
+                                                <img
+                                                    class="absolute inset-0 h-full w-full object-cover"
+                                                    src={thumbnailSrc(record, index)}
+                                                    alt=""
+                                                />
+                                            {/if}
                                             <span
                                                 class="absolute inset-0 flex items-center justify-center bg-black/35 text-white opacity-0 transition-opacity motion-reduce:transition-none group-hover:opacity-100"
                                                 aria-hidden="true"
@@ -490,17 +508,26 @@
                                         </span>
                                         <span class="flex min-w-0 flex-1 flex-col justify-center gap-1 py-3 pr-2 pl-0">
                                             <span class="text-[0.9375rem] font-semibold leading-tight text-(--k-fg)">
-                                                {formatRecordingDate(record.videoFile.filename)}
+                                                {date}
                                             </span>
-                                            {#if days !== null && expiryDateStr}
-                                                <span class="text-xs text-(--k-fg-muted)">
-                                                    {$LL.recording.expireIn({
-                                                        days,
-                                                        s: days !== 1 ? "s" : "",
-                                                    })}
-                                                    · {$LL.recording.expiresOn({ date: expiryDateStr })}
-                                                </span>
-                                            {/if}
+                                            <span
+                                                class="flex flex-wrap items-center gap-x-2 text-xs text-(--k-fg-muted)"
+                                            >
+                                                {#if formatSize(record.videoFile.size)}
+                                                    <span>{formatSize(record.videoFile.size)}</span>
+                                                {/if}
+                                                {#if days !== null}
+                                                    <span
+                                                        class="inline-flex items-center gap-1 font-medium text-[#FFB547]"
+                                                    >
+                                                        <IconClock class="h-3 w-3" aria-hidden="true" />
+                                                        {$LL.recording.expireIn({ days, s: days !== 1 ? "s" : "" })}
+                                                        {#if expiryDateStr}
+                                                            · {$LL.recording.expiresOn({ date: expiryDateStr })}
+                                                        {/if}
+                                                    </span>
+                                                {/if}
+                                            </span>
                                         </span>
                                     </button>
                                     <div
@@ -545,12 +572,15 @@
                     </ul>
                 {:else}
                     <div
-                        class="k-scroll-y grid max-h-[50vh] grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto overscroll-contain pe-0.5"
+                        class="k-scroll-y grid max-h-[50vh] grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 overflow-y-auto overscroll-contain pe-0.5 transition-opacity {isRefreshing
+                            ? 'opacity-60'
+                            : ''}"
                         role="list"
                     >
                         {#each recordings as record, index (record.videoFile.filename)}
-                            {@const days = getDaysUntilExpiration(record.videoFile.filename)}
-                            {@const expiryDateStr = formatExpirationDate(record.videoFile.filename)}
+                            {@const days = daysBeforeExpiry(record)}
+                            {@const expiryDateStr = formatExpirationDate(record)}
+                            {@const date = formatRecordingDate(record)}
                             {@const showActions = actionsCardFilename === record.videoFile.filename}
                             <div
                                 class="group relative flex min-w-0 flex-col overflow-hidden rounded-(--k-radius-inner) bg-(--k-elevated) transition-colors duration-150 motion-reduce:transition-none hover:bg-(--k-hover)"
@@ -597,21 +627,19 @@
                                         onmouseleave={stopThumbnailCycle}
                                         onclick={() =>
                                             openVideoInCoWebsite(record.videoFile.key, record.videoFile.filename)}
+                                        aria-label={$LL.recording.play({ date })}
                                         data-testid="recording-item-{index}"
                                     >
                                         <span
                                             class="relative block w-full overflow-hidden rounded-t bg-(--k-page) aspect-video"
                                         >
-                                            <img
-                                                class="absolute inset-0 h-full w-full object-cover"
-                                                src={thumbnailSrc(
-                                                    record,
-                                                    hoveredRecordIndex === index,
-                                                    thumbnailIndex,
-                                                    hoveredThumbnails,
-                                                )}
-                                                alt=""
-                                            />
+                                            {#if thumbnailSrc(record, index)}
+                                                <img
+                                                    class="absolute inset-0 h-full w-full object-cover"
+                                                    src={thumbnailSrc(record, index)}
+                                                    alt=""
+                                                />
+                                            {/if}
                                             <span
                                                 class="absolute inset-0 flex items-center justify-center bg-black/35 text-white opacity-0 transition-opacity motion-reduce:transition-none group-hover:opacity-100"
                                                 aria-hidden="true"
@@ -623,17 +651,26 @@
                                             <span
                                                 class="truncate text-[0.8125rem] font-semibold leading-tight text-(--k-fg)"
                                             >
-                                                {formatRecordingDate(record.videoFile.filename)}
+                                                {date}
                                             </span>
-                                            {#if days !== null && expiryDateStr}
-                                                <span class="text-xs text-(--k-fg-muted)">
-                                                    {$LL.recording.expireIn({
-                                                        days,
-                                                        s: days !== 1 ? "s" : "",
-                                                    })}
-                                                    · {$LL.recording.expiresOn({ date: expiryDateStr })}
-                                                </span>
-                                            {/if}
+                                            <span
+                                                class="flex flex-wrap items-center gap-x-2 text-xs text-(--k-fg-muted)"
+                                            >
+                                                {#if formatSize(record.videoFile.size)}
+                                                    <span>{formatSize(record.videoFile.size)}</span>
+                                                {/if}
+                                                {#if days !== null}
+                                                    <span
+                                                        class="inline-flex items-center gap-1 font-medium text-[#FFB547]"
+                                                    >
+                                                        <IconClock class="h-3 w-3" aria-hidden="true" />
+                                                        {$LL.recording.expireIn({ days, s: days !== 1 ? "s" : "" })}
+                                                        {#if expiryDateStr}
+                                                            · {$LL.recording.expiresOn({ date: expiryDateStr })}
+                                                        {/if}
+                                                    </span>
+                                                {/if}
+                                            </span>
                                         </span>
                                     </button>
                                     <button
@@ -691,7 +728,7 @@
                             {$LL.recording.deleteConfirm.confirmDescription()}
                         </p>
                         <p class="m-0 text-xs font-medium text-(--k-fg-muted)">
-                            {formatRecordingDate(confirmDeleteRecord.videoFile.filename)}
+                            {formatRecordingDate(confirmDeleteRecord)}
                         </p>
                     </div>
                 </div>
