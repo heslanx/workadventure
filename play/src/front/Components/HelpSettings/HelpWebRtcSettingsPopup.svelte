@@ -20,6 +20,13 @@
         helpWebRtcSettingsVisibleStore.set("hidden");
     }
 
+    function handleKeydown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            close();
+        }
+    }
+
     function getBackgroundColor() {
         if (!gameManager.currentStartedRoom) return undefined;
         return gameManager.currentStartedRoom.backgroundColor;
@@ -41,7 +48,14 @@
     /* eslint-disable svelte/no-at-html-tags */
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <form
+    role="dialog"
+    aria-modal="true"
+    aria-label={$helpWebRtcSettingsVisibleStore === "error"
+        ? $LL.camera.webrtc.title()
+        : $LL.camera.webrtc.titlePending()}
     class="helpCameraSettings z-[600] bg-contrast/95 backdrop-blur rounded-lg text-white self-center pointer-events-auto flex flex-col m-auto w-full md:w-2/3 2xl:w-1/4 text-sm md:text-base"
     style={getBackgroundColor() ? `background-color: ${getBackgroundColor()};` : ""}
     onsubmit={(event) => {

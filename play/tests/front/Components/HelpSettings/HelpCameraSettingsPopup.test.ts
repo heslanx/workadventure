@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
+import { popupStore } from "../../../../src/front/Stores/PopupStore";
 import HelpCameraSettingsPopup from "../../../../src/front/Components/HelpSettings/HelpCameraSettingsPopup.svelte";
 
 vi.mock("../../../../src/i18n/i18n-svelte", async () => {
@@ -65,5 +66,18 @@ describe("camera permission help popup", () => {
         );
         // jsdom is no browser the help has a screenshot of
         expect(target.querySelector("img")).toBeNull();
+    });
+
+    it("exposes dialog semantics and closes on Escape", () => {
+        const removeSpy = vi.spyOn(popupStore, "removePopup");
+        render({ camera: true });
+
+        const form = target.querySelector("form");
+        expect(form?.getAttribute("role")).toBe("dialog");
+        expect(form?.getAttribute("aria-modal")).toBe("true");
+
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        expect(removeSpy).toHaveBeenCalledWith("cameraAccessDenied");
+        removeSpy.mockRestore();
     });
 });

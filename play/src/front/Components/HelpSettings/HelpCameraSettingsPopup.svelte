@@ -30,9 +30,25 @@
     function close() {
         popupStore.removePopup("cameraAccessDenied");
     }
+
+    function handleKeydown(event: KeyboardEvent) {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            close();
+        }
+    }
 </script>
 
+<svelte:window onkeydown={handleKeydown} />
+
 <form
+    role="dialog"
+    aria-modal="true"
+    aria-label={cameraAndMicrophoneDenied
+        ? $LL.camera.help.title()
+        : cameraDenied
+          ? $LL.camera.help.cameraTitle()
+          : $LL.camera.help.microphoneTitle()}
     class="helpCameraSettings z-[600] bg-contrast/95 backdrop-filter text-center rounded-lg text-white self-center pointer-events-auto flex flex-col w-full md:w-[380px] text-sm md:text-base overflow-hidden"
     onsubmit={(event) => {
         event.preventDefault();

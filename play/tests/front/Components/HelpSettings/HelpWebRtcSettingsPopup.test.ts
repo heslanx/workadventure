@@ -70,4 +70,16 @@ describe("video relay help popup", () => {
         expect(mocks.addWarningMessage).not.toHaveBeenCalledWith("camera.webrtc.content");
         expect(get(helpWebRtcSettingsVisibleStore)).toBe("hidden");
     });
+
+    it("exposes dialog semantics and closes on Escape", () => {
+        component = mount(HelpWebRtcSettingsPopup, { target });
+        flushSync();
+
+        const form = target.querySelector("form");
+        expect(form?.getAttribute("role")).toBe("dialog");
+        expect(form?.getAttribute("aria-modal")).toBe("true");
+
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        expect(get(helpWebRtcSettingsVisibleStore)).toBe("hidden");
+    });
 });
