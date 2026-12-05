@@ -124,10 +124,11 @@ export class SwaggerController extends BaseHttpController {
                 return;
             }
 
-            // Strip away '/assets' from the request path to get asset relative path
-            const formattedPath = request.path.replace("/swagger-ui", "");
-            const realPath = `${path.resolve("../node_modules/swagger-ui-dist")}${formattedPath}`;
-            if (!fs.existsSync(realPath)) {
+            // Strip away '/swagger-ui/' prefix and verify the resolved file stays inside swagger-ui-dist.
+            const swaggerDistRoot = path.resolve("../node_modules/swagger-ui-dist");
+            const relativePath = request.path.replace(/^\/swagger-ui\/?/, "");
+            const realPath = path.resolve(swaggerDistRoot, relativePath);
+            if (!realPath.startsWith(swaggerDistRoot + path.sep) || !fs.existsSync(realPath)) {
                 response.status(404).send("");
                 return;
             }
