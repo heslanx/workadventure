@@ -21,7 +21,7 @@
         hasImage = true,
         hasDesc = true,
         title = "Find people and navigate to them",
-        desc = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
+        desc = "",
         delayBeforeAppear = 500,
         shortcuts = [],
         children,

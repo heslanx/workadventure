@@ -14,7 +14,7 @@ const camera: BaseTranslation = {
     enable: {
         title: "Ligue sua câmera e microfone",
         join: "Entrar na sala",
-        start: "Bem-vindo à nossa página de configuração de dispositivos de áudio e vídeo! Encontre aqui as ferramentas para melhorar sua experiência online. Ajuste as configurações às suas preferências para resolver possíveis problemas. Certifique-se de que seu hardware esteja conectado corretamente e atualizado. Explore e teste diferentes configurações para encontrar o que funciona melhor para você.",
+        start: "Confira sua câmera e seu microfone antes de entrar. Você pode alterar depois.",
     },
     help: {
         title: "Necessário acesso à câmera/microfone",

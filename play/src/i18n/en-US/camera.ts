@@ -13,7 +13,7 @@ const camera: BaseTranslation = {
     enable: {
         title: "Turn on your camera and microphone",
         join: "Join the room",
-        start: "Welcome to our audio and video device configuration page! Find the tools here to enhance your online experience. Adjust settings to your preferences to address any potential issues. Ensure your hardware is properly connected and up to date. Explore and test different configurations to find what works best for you.",
+        start: "Check your camera and microphone before entering. You can change them anytime.",
     },
     help: {
         title: "Camera / Microphone access needed",
