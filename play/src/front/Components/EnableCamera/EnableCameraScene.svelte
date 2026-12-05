@@ -146,12 +146,6 @@
     }
 
     function submit() {
-        // Picking a device or "Disable" is applied at click time (see handleSelect*). Re-applying the displayed
-        // selection here would turn off a device whose track is not delivered yet, and pin the browser's default device
-        // as the preferred one. A saved preferred device is what marks this page as done (see GameManager): "" means
-        // no preference, follow the system default.
-        localUserStore.setPreferredVideoInputDevice(localUserStore.getPreferredVideoInputDevice() ?? "");
-        localUserStore.setPreferredAudioInputDevice(localUserStore.getPreferredAudioInputDevice() ?? "");
         enableCameraScene.login();
     }
 
@@ -382,6 +376,15 @@
                                     muted
                                     playsinline
                                 ></video>
+                            {:else if $localStreamStore.type === "error" || selectedCamera === undefined}
+                                <div
+                                    class="webrtcsetup flex items-center justify-center w-full aspect-video rounded-lg overflow-hidden bg-contrast text-sm text-white/80 px-4 text-center"
+                                    role="status"
+                                >
+                                    {$localStreamStore.type === "error"
+                                        ? $LL.camera.startError.camera()
+                                        : $LL.camera.disabled()}
+                                </div>
                             {:else}
                                 <div
                                     class="webrtcsetup flex items-center justify-center w-full aspect-video rounded-lg overflow-hidden bg-contrast"
@@ -435,7 +438,6 @@
                 </section>
                 {#if legalString}
                     <section class="terms-and-conditions h-fit z-40 text-center w-full">
-                        <a style="display: none;" href="traduction">Need for traduction</a>
                         <p class="text-white text-xs italic opacity-70">
                             {@html $LL.login.terms({
                                 links: legalString,
@@ -448,7 +450,10 @@
     </section>
 </form>
 <div class="fixed start-0 top-0 w-dvw h-dvh bg-cover z-10" style="background-image: url('{sceneBg}');"></div>
-<div class="fixed start-0 top-0 w-dvw h-dvh bg-contrast/80 z-20" style="background-color: '{bgColor}';"></div>
+<div
+    class="fixed start-0 top-0 w-dvw h-dvh bg-contrast/80 z-20"
+    style={bgColor ? `background-color: ${bgColor};` : ""}
+></div>
 
 <style>
     .enableCameraScene {

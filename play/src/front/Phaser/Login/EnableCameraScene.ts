@@ -1,4 +1,5 @@
 import { gameManager } from "../Game/GameManager";
+import { localUserStore } from "../../Connection/LocalUserStore";
 import { enableCameraSceneVisibilityStore } from "../../Stores/MediaStore";
 import { analyticsClient } from "../../Administration/AnalyticsClient";
 import { ResizableScene } from "./ResizableScene";
@@ -33,6 +34,8 @@ export class EnableCameraScene extends ResizableScene {
     update(time: number, delta: number): void {}
 
     public login(): void {
+        localUserStore.setPreferredVideoInputDevice(localUserStore.getPreferredVideoInputDevice() ?? "");
+        localUserStore.setPreferredAudioInputDevice(localUserStore.getPreferredAudioInputDevice() ?? "");
         analyticsClient.trackAdminEvent("onboarding.video_validated");
 
         enableCameraSceneVisibilityStore.hideEnableCameraScene();
