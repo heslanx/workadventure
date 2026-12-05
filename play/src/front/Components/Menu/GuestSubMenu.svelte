@@ -91,31 +91,32 @@
     }
 
     function getLink() {
-        return `${location.origin}${location.pathname}#${entryPoint}${
-            walkAutomatically ? `&moveTo=${playerPos.x},${playerPos.y}` : ""
-        }`;
+        const hashParts = [
+            showZoneSelect && entryPoint ? entryPoint : "",
+            walkAutomatically ? `moveTo=${playerPos.x},${playerPos.y}` : "",
+        ].filter(Boolean);
+        return hashParts.length > 0
+            ? `${location.origin}${location.pathname}#${hashParts.join("&")}`
+            : `${location.origin}${location.pathname}`;
     }
 
-    function updateInputFieldValue() {
-        const input = document.getElementById("input-share-link");
-        if (input) {
-            const value = getLink();
-            // Report the option, not the link it produces: the event records whether
-            // walk-to-me is on. The link carries the entry point and, when the option
-            // is on, the player's coordinates — none of which this event is about.
-            analyticsClient.trackAdminEvent("invite.walk_link_option_changed", { value: walkAutomatically });
+    let shareLinkValue = $derived(getLink());
 
-            (input as HTMLInputElement).value = value;
-        }
+    function updateInputFieldValue() {
+        analyticsClient.trackAdminEvent("invite.walk_link_option_changed", { value: walkAutomatically });
     }
 
     let canShare = navigator.share !== undefined;
 
     async function shareLink() {
-        const shareData = { url: getLink() };
+        const shareData = { url: shareLinkValue };
 
         try {
             await navigator.share(shareData);
+            if (!disposed) {
+                copyFailed = false;
+                changeCopyLinkButtonStatus();
+            }
             analyticsClient.trackAdminEvent("invite.sent", { inviteType: "copy_link" });
         } catch (err) {
             console.error("Error: " + err);
@@ -160,7 +161,7 @@
                 </Button>
             </div>
         {/if}
-        <div class="share-url w-full block mobile:hidden">
+        <div class="share-url w-full {canShare ? 'block mobile:hidden' : 'block'}">
             <div class="flex items-center relative">
                 <input
                     type="text"
@@ -168,7 +169,7 @@
                     id="input-share-link"
                     aria-label={$LL.menu.invite.description()}
                     class="grow h-12 text-sm border-white bg-contrast rounded-md border border-solid border-white/20"
-                    value={location.toString()}
+                    value={shareLinkValue}
                 />
                 <Button
                     variant={linkCopied ? "success" : "secondary"}
@@ -194,7 +195,7 @@
     </div>
 
     <div>
-        <label for="showZoneSelect" class="flex cursor-pointer items-center relative">
+        <div class="flex cursor-pointer items-center relative">
             <InputSwitch
                 id="showZoneSelect"
                 bind:value={showZoneSelect}
@@ -205,7 +206,7 @@
                 }}
                 label={$LL.menu.invite.selectEntryPoint()}
             />
-        </label>
+        </div>
         {#if showZoneSelect}
             <div class="flex flex-col gap-2 pt-2">
                 <div class="flex items-center text-sm italic opacity-75 justify-start gap-2">
@@ -225,7 +226,7 @@
                 </Select>
             </div>
         {/if}
-        <label for="walkto" class="flex cursor-pointer items-center relative">
+        <div class="flex cursor-pointer items-center relative">
             <InputSwitch
                 id="walkto"
                 bind:value={walkAutomatically}
@@ -235,6 +236,6 @@
                 }}
                 label={$LL.menu.invite.walkAutomaticallyToPosition()}
             />
-        </label>
+        </div>
     </div>
 </section>

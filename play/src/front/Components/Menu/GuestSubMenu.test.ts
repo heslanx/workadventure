@@ -79,4 +79,13 @@ describe("map invite copy confirmation", () => {
         expect(button.classList.contains("btn-success")).toBe(false);
         expect(trackEvent).not.toHaveBeenCalled();
     });
+    it("keeps the copy field visible when navigator.share is unavailable and avoids nested labels", async () => {
+        Reflect.deleteProperty(navigator, "share");
+        const write = vi.fn().mockResolvedValue(undefined);
+        const { input } = await show(write);
+        const shareUrlContainer = document.querySelector(".share-url");
+        expect(shareUrlContainer?.classList.contains("mobile:hidden")).toBe(false);
+        expect(input.value).not.toContain("#&");
+        expect(document.querySelectorAll("label label")).toHaveLength(0);
+    });
 });
