@@ -75,9 +75,9 @@ describe("video relay help popup", () => {
         component = mount(HelpWebRtcSettingsPopup, { target });
         flushSync();
 
-        const form = target.querySelector("form");
-        expect(form?.getAttribute("role")).toBe("dialog");
-        expect(form?.getAttribute("aria-modal")).toBe("true");
+        const dialog = target.querySelector('[role="dialog"]');
+        expect(dialog).not.toBeNull();
+        expect(dialog?.getAttribute("aria-modal")).toBe("true");
 
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         expect(get(helpWebRtcSettingsVisibleStore)).toBe("hidden");

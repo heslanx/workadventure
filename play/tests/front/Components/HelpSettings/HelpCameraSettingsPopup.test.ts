@@ -72,9 +72,9 @@ describe("camera permission help popup", () => {
         const removeSpy = vi.spyOn(popupStore, "removePopup");
         render({ camera: true });
 
-        const form = target.querySelector("form");
-        expect(form?.getAttribute("role")).toBe("dialog");
-        expect(form?.getAttribute("aria-modal")).toBe("true");
+        const dialog = target.querySelector('[role="dialog"]');
+        expect(dialog).not.toBeNull();
+        expect(dialog?.getAttribute("aria-modal")).toBe("true");
 
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         expect(removeSpy).toHaveBeenCalledWith("cameraAccessDenied");

@@ -41,7 +41,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<form
+<div
     role="dialog"
     aria-modal="true"
     aria-label={cameraAndMicrophoneDenied
@@ -50,60 +50,66 @@
           ? $LL.camera.help.cameraTitle()
           : $LL.camera.help.microphoneTitle()}
     class="helpCameraSettings z-[600] bg-contrast/95 backdrop-filter text-center rounded-lg text-white self-center pointer-events-auto flex flex-col w-full md:w-[380px] text-sm md:text-base overflow-hidden"
-    onsubmit={(event) => {
-        event.preventDefault();
-        close();
-    }}
     transition:fly={{ y: -50, duration: 500 }}
 >
-    <section class="mb-0">
-        <div class="mb-0 text-lg bold border border-solid border-transparent border-b-white/20 bg-white/10 px-4 py-3">
-            {#if cameraAndMicrophoneDenied}
-                {$LL.camera.help.title()}
-            {:else if cameraDenied}
-                {$LL.camera.help.cameraTitle()}
-            {:else}
-                {$LL.camera.help.microphoneTitle()}
-            {/if}
-        </div>
-        {#if showDetails}
-            <div id={detailsId}>
-                <PermissionHelpDetails camera={cameraDenied} microphone={microphoneDenied} />
+    <form
+        class="flex flex-col w-full"
+        onsubmit={(event) => {
+            event.preventDefault();
+            close();
+        }}
+    >
+        <section class="mb-0">
+            <div
+                class="mb-0 text-lg bold border border-solid border-transparent border-b-white/20 bg-white/10 px-4 py-3"
+            >
+                {#if cameraAndMicrophoneDenied}
+                    {$LL.camera.help.title()}
+                {:else if cameraDenied}
+                    {$LL.camera.help.cameraTitle()}
+                {:else}
+                    {$LL.camera.help.microphoneTitle()}
+                {/if}
             </div>
-        {/if}
-    </section>
-    <section class="flex flex-col gap-2 p-4 bg-contrast">
-        <Button
-            variant="secondary"
-            appearance="border"
-            size="sm"
-            class="w-full whitespace-normal"
-            aria-expanded={showDetails}
-            aria-controls={showDetails ? detailsId : undefined}
-            onclick={(event) => {
-                event.preventDefault();
-                toggleDetails();
-            }}
-        >
-            {showDetails ? $LL.camera.help.hideSteps() : $LL.camera.help.showSteps()}
-        </Button>
-        <Button
-            type="submit"
-            variant="secondary"
-            size="sm"
-            class="w-full whitespace-normal"
-            onclick={(event) => {
-                event.preventDefault();
-                close();
-            }}
-        >
-            {#if cameraAndMicrophoneDenied}
-                {$LL.camera.help.continueCameraMicrophone()}
-            {:else if cameraDenied}
-                {$LL.camera.help.continue()}
-            {:else}
-                {$LL.camera.help.continueWithoutMicrophone()}
+            {#if showDetails}
+                <div id={detailsId}>
+                    <PermissionHelpDetails camera={cameraDenied} microphone={microphoneDenied} />
+                </div>
             {/if}
-        </Button>
-    </section>
-</form>
+        </section>
+        <section class="flex flex-col gap-2 p-4 bg-contrast">
+            <Button
+                variant="secondary"
+                appearance="border"
+                size="sm"
+                class="w-full whitespace-normal"
+                aria-expanded={showDetails}
+                aria-controls={showDetails ? detailsId : undefined}
+                onclick={(event) => {
+                    event.preventDefault();
+                    toggleDetails();
+                }}
+            >
+                {showDetails ? $LL.camera.help.hideSteps() : $LL.camera.help.showSteps()}
+            </Button>
+            <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                class="w-full whitespace-normal"
+                onclick={(event) => {
+                    event.preventDefault();
+                    close();
+                }}
+            >
+                {#if cameraAndMicrophoneDenied}
+                    {$LL.camera.help.continueCameraMicrophone()}
+                {:else if cameraDenied}
+                    {$LL.camera.help.continue()}
+                {:else}
+                    {$LL.camera.help.continueWithoutMicrophone()}
+                {/if}
+            </Button>
+        </section>
+    </form>
+</div>
