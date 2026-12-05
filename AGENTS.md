@@ -21,6 +21,12 @@ WorkAdventure is a TypeScript monorepo (npm workspaces) for building collaborati
 ## Integration loop
 
 - When several sessions edit this checkout, or you commit, merge or push here: read `docs/integration/LOOP.md` and its queue `docs/integration/STATE.md`. One integrator session is the single git writer.
+- For isolated parallel work, create a `git worktree` under `.worktrees/` (see `.worktreeinclude` for untracked local env files).
+
+## Verification & boundaries
+
+- Run package checks serially from each touched package directory (`play/`, `back/`, `map-storage/`, `desktop/electron/`): `npm run typecheck`, `npm run svelte-check`, `npm run lint`, `npm run pretty-check`, and `npm test -- --run` (see `docs/integration/LOOP.md` for Node 24 path and full serial check).
+- Never mutate production databases, deploy targets, live webhooks, or external secrets from an agent session.
 
 ## Open work
 
