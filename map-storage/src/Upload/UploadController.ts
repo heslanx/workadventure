@@ -383,7 +383,7 @@ export class UploadController {
                     // Let's explicitly forbid 2 uploads from running at the same time using a p-limit of 1.
                     // Uploads will be serialized.
                     const virtualPath = mapPath(filePath, req);
-                    let limiter = this.uploadLimiter.get(filePath);
+                    let limiter = this.uploadLimiter.get(virtualPath);
                     if (limiter === undefined) {
                         limiter = pLimit(1);
                         this.uploadLimiter.set(virtualPath, limiter);
@@ -519,7 +519,7 @@ export class UploadController {
                 // Let's explicitly forbid 2 patches from running at the same time using a p-limit of 1.
                 // Uploads will be serialized.
                 const virtualPath = mapPath(filePath, req);
-                let limiter = this.uploadLimiter.get(filePath);
+                let limiter = this.uploadLimiter.get(virtualPath);
                 if (limiter === undefined) {
                     limiter = pLimit(1);
                     this.uploadLimiter.set(virtualPath, limiter);
@@ -620,19 +620,13 @@ export class UploadController {
     }
 
     /** Captures existing WAM paths and the subset this zip replaces or deletes. */
-    private async wamUploadSnapshot(
-        virtualDirectory: string,
-        filesPathsFromZip: string[],
-    ): Promise<WamUploadSnapshot> {
+    private async wamUploadSnapshot(virtualDirectory: string, filesPathsFromZip: string[]): Promise<WamUploadSnapshot> {
         const existingPaths = (await this.fileSystem.listFiles(virtualDirectory, ".wam")).filter(
             (wamPath) => !wamPath.startsWith(".."),
         );
         const deletedPaths = existingPaths.filter(
             (wamPath) =>
-                !(
-                    filesPathsFromZip.includes(wamPath.replace(".wam", ".tmj")) &&
-                    !filesPathsFromZip.includes(wamPath)
-                ),
+                !(filesPathsFromZip.includes(wamPath.replace(".wam", ".tmj")) && !filesPathsFromZip.includes(wamPath)),
         );
         return { existingPaths, deletedPaths };
     }
