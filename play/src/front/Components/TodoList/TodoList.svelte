@@ -220,6 +220,8 @@
                     </div>
                 {/if}
             </div>
+        {:else if $userIsConnected}
+            <p class="m-0 py-4 text-center text-sm text-contrast-200">{$LL.externalModule.todoList.noTasks()}</p>
         {/if}
     </div>
 </div>
