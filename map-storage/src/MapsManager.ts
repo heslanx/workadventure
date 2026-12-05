@@ -4,6 +4,7 @@ import type { EditMapCommandMessage } from "@workadventure/messages";
 import * as Sentry from "@sentry/node";
 import { wamFileMigration } from "@workadventure/map-editor/src/Migrations/WamFileMigration";
 import { LockByKey } from "@workadventure/shared-utils/src/LockByKey";
+import { registerDrainableService } from "@workadventure/shared-utils/src/ShutdownDrains";
 import { fileSystem } from "./fileSystem";
 import { MapListService } from "./Services/MapListService";
 import { WebHookService } from "./Services/WebHookService";
@@ -293,6 +294,35 @@ class MapsManager {
         }
     }
 
+    public stop(): void {
+        for (const saveState of this.mapSaveStates.values()) {
+            clearTimeout(saveState.timer);
+        }
+    }
+
+    public async drain(timeoutMs: number): Promise<void> {
+        const deadline = Date.now() + timeoutMs;
+        let ready = true;
+        while (
+            ready &&
+            Date.now() < deadline &&
+            (this.writesInFlight.size > 0 || [...this.mapSaveStates.values()].some((state) => state.status === "dirty"))
+        ) {
+            for (const [key, saveState] of this.mapSaveStates.entries()) {
+                if (saveState.status === "dirty") {
+                    clearTimeout(saveState.timer);
+                    this.startSave(key, saveState);
+                }
+            }
+            const pendingWrites = [...this.writesInFlight.values()].flatMap((writes) => [...writes]);
+            if (pendingWrites.length === 0) {
+                break;
+            }
+            // eslint-disable-next-line no-await-in-loop
+            ready = await settledBefore(pendingWrites, deadline);
+        }
+    }
+
     /**
      * Starts the save of the unsaved edits of `saveFirst` now, then waits for the writes of `keys`. Resolves
      * false at the deadline, or at once when the last write of a map of `saveFirst` failed.
@@ -558,3 +588,9 @@ function trackUntilSettled(registry: Map<string, Set<Promise<void>>>, key: strin
 }
 
 export const mapsManager = new MapsManager();
+
+registerDrainableService({
+    name: "maps-manager",
+    drain: (timeoutMs) => mapsManager.drain(timeoutMs),
+    stop: () => mapsManager.stop(),
+});
