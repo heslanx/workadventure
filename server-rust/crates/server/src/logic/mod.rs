@@ -40,6 +40,7 @@ struct Logic {
     /// Joined spaces, by the name the front uses.
     spaces: HashMap<String, SpaceHandle>,
     recent_joins: HashMap<i32, (String, Instant)>,
+    query_tasks: tokio::task::JoinSet<()>,
     /// A logged player's saved variables in this room.
     saved: crate::player_variables::Mine,
     /// The same in the room's world, when the room has one.
@@ -67,6 +68,7 @@ pub async fn run(parts: SessionParts, app: AppState) {
         availability: Availability::ONLINE,
         spaces: HashMap::new(),
         recent_joins: HashMap::new(),
+        query_tasks: tokio::task::JoinSet::new(),
         saved: Default::default(),
         saved_world: None,
         timed: Some(Default::default()),
@@ -74,8 +76,16 @@ pub async fn run(parts: SessionParts, app: AppState) {
     let mut shutdown = app.shutdown.subscribe();
     loop {
         tokio::select! {
-            // What the client sent before it went away is handled first, in order, as the pusher does.
+            // Reap completed work before a busy inbox can starve its task limit.
             biased;
+            completed = logic.query_tasks.join_next(), if !logic.query_tasks.is_empty() => {
+                if let Some(Err(error)) = completed
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error, "a query task failed");
+                }
+            }
+            // Client messages remain FIFO within the inbox; completed tasks are reaped between them.
             message = inbox.recv() => match message {
                 Some(m) => logic.handle(m).await,
                 None => break,
@@ -300,6 +310,8 @@ impl Logic {
     }
 
     async fn cleanup(&mut self) {
+        self.query_tasks.abort_all();
+        while self.query_tasks.join_next().await.is_some() {}
         self.leave_all_chat_rooms();
         let session = self.parts_session.clone();
         self.to_room(RoomCmd::Leave { session: session.clone() }).await;

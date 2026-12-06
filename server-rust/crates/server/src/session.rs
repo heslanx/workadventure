@@ -178,13 +178,13 @@ impl Session {
     pub async fn resume(self: &Arc<Self>, socket: WebSocket, last_received: u32) -> bool {
         let (sink, stream) = socket.split();
         let (reply, answer) = oneshot::channel();
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         if self.writer.send(WriterCmd::Attach { sink, last_received, reply }).await.is_err() {
             return false;
         }
         if answer.await != Ok(true) {
             return false;
         }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         tokio::spawn(reader(self.clone(), stream, generation));
         true
     }
@@ -209,12 +209,18 @@ impl Session {
     }
 }
 
-async fn send_frame(sink: &mut Option<WsSink>, frame: Bytes) {
+async fn send_frame<S>(session: &Session, sink: &mut Option<S>, frame: Bytes, send_timeout: Duration)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
     let Some(s) = sink else { return };
-    match timeout(SEND_TIMEOUT, s.send(Message::Binary(frame))).await {
+    match timeout(send_timeout, s.send(Message::Binary(frame))).await {
         Ok(Ok(())) => METRICS.ws_frames_sent.inc(),
-        // The transport is gone or stuck: the reader (or the retention timer) decides what happens next.
-        _ => *sink = None,
+        Ok(Err(_)) => *sink = None,
+        Err(_) => {
+            *sink = None;
+            session.end();
+        }
     }
 }
 
@@ -247,7 +253,7 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                         let _ = reply.send(true);
                         let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
                         for frame in missed {
-                            send_frame(&mut sink, frame).await;
+                            send_frame(&session, &mut sink, frame, SEND_TIMEOUT).await;
                         }
                     }
                     WriterCmd::Detach { generation } => {
@@ -293,12 +299,12 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                         nonce += 1;
                         let env = wire::envelope(nonce, &batch);
                         store.add(nonce, env.clone(), std::time::Instant::now());
-                        send_frame(&mut sink, env).await;
+                        send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
                     }
                     nonce += 1;
                     let env = wire::envelope(nonce, &body);
                     store.add(nonce, env.clone(), std::time::Instant::now());
-                    send_frame(&mut sink, env).await;
+                    send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
                 }
             }
         }
@@ -307,7 +313,7 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
             nonce += 1;
             let env = wire::envelope(nonce, &batch);
             store.add(nonce, env.clone(), std::time::Instant::now());
-            send_frame(&mut sink, env).await;
+            send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
         }
         if let Some(reason) = drained.closed {
             break reason;
@@ -388,4 +394,59 @@ pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Me
 pub async fn refuse(socket: WebSocket, code: u16, reason: &'static str) {
     let mut socket = socket;
     let _ = socket.send(close(code, reason)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct StuckSink;
+
+    impl futures_util::Sink<Message> for StuckSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stuck_frame_send_ends_the_session() {
+        let outboxes = Arc::new(Budget::new(usize::MAX));
+        let resume_budget = Arc::new(Budget::new(usize::MAX));
+        let (writer, _) = mpsc::channel(1);
+        let (inbox, _) = mpsc::channel(1);
+        let (ended, _) = watch::channel(false);
+        let session = Session {
+            info: SessionInfo::default(),
+            outbox: Outbox::new(Limits::default(), outboxes),
+            user_id: OnceLock::new(),
+            joined_at: OnceLock::new(),
+            last_client_nonce: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+            writer,
+            inbox,
+            ended,
+            retention: Duration::ZERO,
+            resume_budget,
+        };
+        let mut sink = Some(StuckSink);
+        send_frame(&session, &mut sink, Bytes::from_static(b"frame"), Duration::from_millis(5)).await;
+        assert!(sink.is_none());
+        assert!(session.outbox.is_closed());
+    }
 }

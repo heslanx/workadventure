@@ -1,6 +1,7 @@
 //! Single files: serving (proxyFiles), PUT, PATCH of a WAM, DELETE, move, copy, the map list, the advertised
 //! upload URL and the editor's private files.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
@@ -29,6 +30,10 @@ fn decode(raw: &str, plus_is_space: bool) -> String {
 pub(super) async fn any(State(state): State<AppState>, request: Request) -> Response {
     let raw = request.uri().path().to_owned();
     let method = request.method().clone();
+    let decoded = decode(&raw, false);
+    if decoded == "/private/files" || decoded.starts_with("/private/files/") {
+        return private_file_method(State(state), request).await;
+    }
     let rest = !matches!(method, Method::GET | Method::HEAD | Method::POST);
     let dir = match super::domain_dir(&state, request.headers(), rest) {
         Some(dir) => dir,
@@ -126,6 +131,27 @@ fn byte_range(header: &str, len: usize) -> Ranged {
     }
 }
 
+fn read_selected(
+    file: &mut (impl Read + Seek),
+    range: Ranged,
+    len: usize,
+) -> std::io::Result<(StatusCode, Vec<u8>, Option<String>)> {
+    match range {
+        Ranged::Part(start, end) => {
+            file.seek(SeekFrom::Start(u64::try_from(start).map_err(std::io::Error::other)?))?;
+            let mut bytes = vec![0; end - start + 1];
+            file.read_exact(&mut bytes)?;
+            Ok((StatusCode::PARTIAL_CONTENT, bytes, Some(format!("bytes {start}-{end}/{len}"))))
+        }
+        Ranged::Unsatisfiable => Ok((StatusCode::RANGE_NOT_SATISFIABLE, Vec::new(), Some(format!("bytes */{len}")))),
+        Ranged::Whole => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((StatusCode::OK, bytes, None))
+        }
+    }
+}
+
 async fn serve(state: &AppState, path: &str, raw: &str, headers: &HeaderMap) -> Response {
     if path.contains("..") {
         return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
@@ -136,7 +162,14 @@ async fn serve(state: &AppState, path: &str, raw: &str, headers: &HeaderMap) -> 
     if !meta.is_file() || path.ends_with(".tmp") {
         return not_found();
     }
-    let Ok(bytes) = tokio::fs::read(&full).await else { return not_found() };
+    let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map_or(Ranged::Whole, |r| byte_range(r, len));
+    let read = tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::open(full)?;
+        read_selected(&mut file, range, len)
+    })
+    .await;
+    let Ok(Ok((status, body, content_range))) = read else { return not_found() };
     let name = path.rsplit('/').next().unwrap_or(path);
     let cache = if path.ends_with(".wam") {
         "max-age=5".to_owned()
@@ -154,16 +187,6 @@ async fn serve(state: &AppState, path: &str, raw: &str, headers: &HeaderMap) -> 
     };
     let modified =
         meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis());
-    let len = bytes.len();
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map_or(Ranged::Whole, |r| byte_range(r, len));
-    let (status, body, content_range) = match range {
-        Ranged::Part(start, end) => match bytes.get(start..=end) {
-            Some(part) => (StatusCode::PARTIAL_CONTENT, part.to_vec(), Some(format!("bytes {start}-{end}/{len}"))),
-            None => (StatusCode::RANGE_NOT_SATISFIABLE, Vec::new(), Some(format!("bytes */{len}"))),
-        },
-        Ranged::Unsatisfiable => (StatusCode::RANGE_NOT_SATISFIABLE, Vec::new(), Some(format!("bytes */{len}"))),
-        Ranged::Whole => (StatusCode::OK, bytes, None),
-    };
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     let h = response.headers_mut();
@@ -199,7 +222,7 @@ fn json_limit(state: &AppState) -> usize {
 
 /// A JSON body as `bodyParser.json` takes it: only `application/json` and `application/json-patch+json` are read
 /// (anything else is an empty body), and one over the limit is a 413.
-async fn json_body(state: &AppState, request: Request) -> Result<Option<Value>, Response> {
+async fn json_body(state: &AppState, request: Request) -> Result<Option<Value>, Box<Response>> {
     let json = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| {
         let t = v.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
         t == "application/json" || t == "application/json-patch+json"
@@ -209,11 +232,11 @@ async fn json_body(state: &AppState, request: Request) -> Result<Option<Value>, 
     }
     let body = axum::body::to_bytes(request.into_body(), json_limit(state))
         .await
-        .map_err(|_| (StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").into_response())?;
+        .map_err(|_| Box::new((StatusCode::PAYLOAD_TOO_LARGE, "request entity too large").into_response()))?;
     // Strict, as body-parser: an object or an array.
     match serde_json::from_slice::<Value>(&body) {
         Ok(v @ (Value::Object(_) | Value::Array(_))) => Ok(Some(v)),
-        _ => Err((StatusCode::BAD_REQUEST, "Invalid JSON body").into_response()),
+        _ => Err(Box::new((StatusCode::BAD_REQUEST, "Invalid JSON body").into_response())),
     }
 }
 
@@ -284,40 +307,59 @@ async fn patch(state: AppState, path: String, request: Request) -> Response {
     if !path.ends_with(".wam") || path.contains("..") {
         return (StatusCode::NOT_FOUND, format!("Cannot PATCH {path}")).into_response();
     }
-    let Some(current) = state.storage.read(&path).await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "File not found").into_response();
-    };
     let body = match json_body(&state, request).await {
         Ok(body) => body,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     let Some(Value::Array(ops)) = body else {
         let refusal = json!({"patch": "Invalid patch: expected an array of operations"});
         return (StatusCode::BAD_REQUEST, axum::Json(refusal)).into_response();
     };
-    let Some(wam) = Wam::parse(&current) else {
-        return invalid_wam("The stored file is not a JSON object");
-    };
-    let mut doc: Value = serde_json::from_slice(&wam.to_json()).unwrap_or_default();
-    for key in ["vendor", "metadata"] {
-        if doc.get(key).is_none() {
-            doc[key] = json!({});
-        }
-    }
-    if let Err(e) = json_patch::apply(&mut doc, &ops) {
-        return (StatusCode::BAD_REQUEST, axum::Json(json!({ "patch": e }))).into_response();
-    }
-    let bytes = doc.to_string().into_bytes();
-    if let Err(details) = Wam::parse(&bytes).ok_or("Not a JSON object".to_owned()).and_then(|w| w.check()) {
-        return invalid_wam(&details);
-    }
     let rel = path.clone();
-    let written = state
+    let patched = state
         .storage
-        .change(&[path.as_str()], move |root| super::resolve(root, &rel).map(|full| write_atomic(&full, &bytes)))
+        .change_if(
+            &[path.as_str()],
+            move |root| -> Result<(), Box<Response>> {
+                let Some(full) = super::resolve(root, &rel) else {
+                    return Err(Box::new((StatusCode::INTERNAL_SERVER_ERROR, "File not found").into_response()));
+                };
+                let current = match std::fs::read(&full) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            tracing::warn!(%rel, error = %error, "could not read a storage file");
+                        }
+                        return Err(Box::new((StatusCode::INTERNAL_SERVER_ERROR, "File not found").into_response()));
+                    }
+                };
+                let Some(wam) = Wam::parse(&current) else {
+                    return Err(Box::new(invalid_wam("The stored file is not a JSON object")));
+                };
+                let mut doc: Value = serde_json::from_slice(&wam.to_json()).unwrap_or_default();
+                for key in ["vendor", "metadata"] {
+                    if doc.get(key).is_none() {
+                        doc[key] = json!({});
+                    }
+                }
+                if let Err(error) = json_patch::apply(&mut doc, &ops) {
+                    return Err(Box::new(
+                        (StatusCode::BAD_REQUEST, axum::Json(json!({ "patch": error }))).into_response(),
+                    ));
+                }
+                let bytes = doc.to_string().into_bytes();
+                if let Err(details) = Wam::parse(&bytes).ok_or("Not a JSON object".to_owned()).and_then(|w| w.check()) {
+                    return Err(Box::new(invalid_wam(&details)));
+                }
+                write_atomic(&full, &bytes).map_err(|_| {
+                    Box::new((StatusCode::INTERNAL_SERVER_ERROR, "Could not write the file").into_response())
+                })
+            },
+            Result::is_ok,
+        )
         .await;
-    if !matches!(written, Some(Ok(()))) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Could not write the file").into_response();
+    if let Err(refused) = patched {
+        return *refused;
     }
     notify(&state, MapChange::Replaced(path)).await;
     axum::Json(json!({"success": true})).into_response()
@@ -406,27 +448,63 @@ async fn relocate(state: AppState, headers: HeaderMap, body: axum::body::Bytes, 
     };
     let (source, destination) =
         (format!("{dir}{}", source.trim_start_matches('/')), format!("{dir}{}", destination.trim_start_matches('/')));
-    let prefixes = [source.clone(), destination.clone()];
+    let prefixes = if copy { vec![destination.clone()] } else { vec![source.clone(), destination.clone()] };
+    let prefix_refs: Vec<&str> = prefixes.iter().map(String::as_str).collect();
+    let (from_path, to_path) = (source.clone(), destination.clone());
     let done = state
         .storage
-        .change(&[prefixes[0].as_str(), prefixes[1].as_str()], move |root| -> Result<(), (StatusCode, String)> {
-            let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-            let bad = || (StatusCode::BAD_REQUEST, "Invalid directory".to_owned());
-            let from = super::resolve(root, &source).ok_or_else(bad)?;
-            let to = super::resolve(root, &destination).ok_or_else(bad)?;
-            if to.exists() {
-                return Err((StatusCode::CONFLICT, "Destination already exist!".into()));
-            }
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(io)?;
-            }
-            if copy { copy_all(&from, &to).map_err(io) } else { std::fs::rename(&from, &to).map_err(io) }
-        })
+        .change_if(
+            &prefix_refs,
+            move |root| -> Result<bool, (StatusCode, String)> {
+                let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+                let bad = || (StatusCode::BAD_REQUEST, "Invalid directory".to_owned());
+                let from = super::resolve(root, &from_path).ok_or_else(bad)?;
+                let to = super::resolve(root, &to_path).ok_or_else(bad)?;
+                if to.exists() {
+                    return Err((StatusCode::CONFLICT, "Destination already exist!".into()));
+                }
+                let has_wam = contains_wam(&from).map_err(io)? || to.extension().is_some_and(|ext| ext == "wam");
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(io)?;
+                }
+                if copy {
+                    copy_all(&from, &to).map_err(io)?;
+                } else {
+                    std::fs::rename(&from, &to).map_err(io)?;
+                }
+                Ok(has_wam)
+            },
+            Result::is_ok,
+        )
         .await;
     match done {
-        Ok(()) if copy => (StatusCode::CREATED, "Created").into_response(),
-        Ok(()) => "OK".into_response(),
+        Ok(has_wam) if copy => {
+            if has_wam {
+                notify(&state, MapChange::Replaced(destination)).await;
+            }
+            (StatusCode::CREATED, "Created").into_response()
+        }
+        Ok(has_wam) => {
+            if has_wam {
+                notify(&state, MapChange::Deleted(source)).await;
+                notify(&state, MapChange::Replaced(destination)).await;
+            }
+            "OK".into_response()
+        }
         Err((status, message)) => (status, message).into_response(),
+    }
+}
+
+fn contains_wam(path: &Path) -> std::io::Result<bool> {
+    if path.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            if contains_wam(&entry?.path())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    } else {
+        Ok(path.extension().is_some_and(|extension| extension == "wam"))
     }
 }
 
@@ -552,6 +630,13 @@ pub(super) async fn private_file(
     refused(StatusCode::FORBIDDEN, "This file is not linked from the map")
 }
 
+pub(super) async fn private_file_method(State(state): State<AppState>, request: Request) -> Response {
+    if let Some(refused) = unauthorized(&state, request.headers()).await {
+        return refused;
+    }
+    StatusCode::METHOD_NOT_ALLOWED.into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +652,35 @@ mod tests {
         assert_eq!(byte_range("bytes=-20", 10), Ranged::Unsatisfiable);
         assert_eq!(byte_range("bytes=0-1,5-6", 10), Ranged::Whole);
         assert_eq!(byte_range("items=0-1", 10), Ranged::Whole);
+    }
+
+    struct CountingReader {
+        inner: std::io::Cursor<Vec<u8>>,
+        bytes_read: usize,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.inner.read(bytes)?;
+            self.bytes_read += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for CountingReader {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(position)
+        }
+    }
+
+    #[test]
+    fn range_reads_only_the_requested_bytes() {
+        let mut reader = CountingReader { inner: std::io::Cursor::new(b"0123456789".to_vec()), bytes_read: 0 };
+        let (status, body, content_range) = read_selected(&mut reader, Ranged::Part(2, 4), 10).unwrap();
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body, b"234");
+        assert_eq!(content_range.as_deref(), Some("bytes 2-4/10"));
+        assert_eq!(reader.bytes_read, 3);
     }
 
     #[test]

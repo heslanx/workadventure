@@ -179,6 +179,11 @@ impl Room {
         self.users.get(&id).map(User::xy)
     }
 
+    pub fn position_of_tab(&self, uuid: &str, tab: &str) -> Option<(f64, f64)> {
+        let id = self.users_by_tab.get(&(uuid.to_owned(), tab.to_owned()))?;
+        self.position_of(*id)
+    }
+
     pub fn user(&self, id: UserId) -> Option<&User> {
         self.users.get(&id)
     }

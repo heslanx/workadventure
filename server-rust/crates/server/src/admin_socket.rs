@@ -26,6 +26,7 @@ async fn close(socket: &mut WebSocket, code: u16, error: &str, reason: &'static 
 
 async fn run(mut socket: WebSocket, state: AppState, secret: String) {
     let (tx, mut events) = tokio::sync::mpsc::channel::<String>(1000);
+    let (overflow, mut overflowed) = tokio::sync::watch::channel(());
     // The rooms watched, kept alive while the socket is.
     let mut rooms = Vec::new();
     loop {
@@ -62,7 +63,9 @@ async fn run(mut socket: WebSocket, state: AppState, secret: String) {
                     }
                     for room_id in asked {
                         let room = room_actor::get_or_spawn(&state, room_id);
-                        let _ = room.send(RoomCmd::AdminListen { tx: tx.clone() }).await;
+                        let _ = room
+                            .send(RoomCmd::AdminListen { tx: tx.clone(), overflow: overflow.clone() })
+                            .await;
                         rooms.push(room);
                     }
                 } else {
@@ -81,6 +84,15 @@ async fn run(mut socket: WebSocket, state: AppState, secret: String) {
                 if socket.send(Message::Text(event.into())).await.is_err() {
                     return;
                 }
+            }
+            _ = overflowed.changed() => {
+                return close(
+                    &mut socket,
+                    1013,
+                    "Admin socket fell behind and missed room updates. The connection has been closed.",
+                    "Admin socket fell behind",
+                )
+                .await;
             }
         }
     }

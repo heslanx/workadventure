@@ -25,7 +25,7 @@ pub(super) struct MapFile {
     /// The `resourceUrl`s of the area properties, told of their changes before the edit applies.
     pub(super) hooks: resource_url::ResourceUrl,
     /// The map's lock, held for the room's life; the map goes back into it when the room ends.
-    pub(super) slot: tokio::sync::OwnedMutexGuard<Option<CachedMap>>,
+    pub(super) slot: Option<tokio::sync::OwnedMutexGuard<Option<CachedMap>>>,
 }
 
 // A few at a time per map: not worth boxing the command.
@@ -43,9 +43,18 @@ pub(super) enum Pending {
 
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Done {
-    Edit { session: Arc<Session>, command: pb::EditMapCommandMessage, result: Result<(), String> },
+    Edit {
+        session: Arc<Session>,
+        command: pb::EditMapCommandMessage,
+        result: Result<(), String>,
+        claim: Option<crate::map_storage::RevisionClaim>,
+    },
     Removed,
-    Loaded { generation: u64, wam: Option<Wam> },
+    Loaded {
+        generation: u64,
+        revision: u64,
+        wam: Option<Wam>,
+    },
 }
 
 /// What the room tells its users.
@@ -62,22 +71,27 @@ pub(super) enum Outcome {
 
 impl Drop for MapFile {
     fn drop(&mut self) {
-        *self.slot = Some(CachedMap {
-            wam: self.wam.take(),
-            history: std::mem::take(&mut self.history),
-            generation: self.generation,
-            revision: self.revision,
-        });
+        if let Some(mut slot) = self.slot.take() {
+            *slot = Some(CachedMap {
+                wam: self.wam.take(),
+                history: std::mem::take(&mut self.history),
+                generation: self.generation,
+                revision: self.revision,
+            });
+            drop(slot);
+            self.storage.sweep_idle_map_slots();
+        }
     }
 }
 
 impl MapFile {
     pub(super) async fn open(
         storage: Arc<Storage>,
-        rel: String,
+        map_ref: crate::map_storage::MapRef,
         dir: String,
         hooks: resource_url::ResourceUrl,
     ) -> Self {
+        let crate::map_storage::MapRef { path: rel, lock } = map_ref;
         let (saves, mut pending) = tokio::sync::watch::channel(None::<(u64, u64, Vec<u8>)>);
         let (store, path) = (storage.clone(), rel.clone());
         // Writes the newest version only; ends after the last one once the room is gone.
@@ -87,8 +101,8 @@ impl MapFile {
                 store.save(&path, generation, revision, bytes).await;
             }
         });
-        // A room for this map that is still ending gives it back first.
-        let slot: MapSlot = storage.map_slot(&rel);
+        // A room for this URL that is still ending gives it back first.
+        let slot: MapSlot = storage.map_slot(&lock);
         let mut slot = slot.lock_owned().await;
         let cached = slot.take();
         let mut map = Self {
@@ -103,30 +117,32 @@ impl MapFile {
             queue: VecDeque::new(),
             io: JoinSet::new(),
             hooks,
-            slot,
+            slot: Some(slot),
         };
         match cached {
-            // Not changed over HTTP since: the copy in memory is the latest, with its recent edits.
-            Some(c) if c.generation == storage.generation(&map.rel) => {
+            // Reuse only a copy that still matches the current physical-file revision.
+            Some(c)
+                if c.generation == storage.generation(&map.rel) && c.revision == storage.latest_revision(&map.rel) =>
+            {
                 map.wam = c.wam;
                 map.history = c.history;
                 map.generation = c.generation;
                 map.revision = c.revision;
             }
             _ => {
-                let generation = storage.generation(&map.rel);
-                let wam = storage.read(&map.rel).await.and_then(|b| Wam::parse(&b));
-                map.loaded(generation, wam);
+                let (generation, revision, bytes) = storage.read_versioned(&map.rel).await;
+                let wam = bytes.and_then(|bytes| Wam::parse(&bytes));
+                map.loaded(generation, revision, wam);
             }
         }
         map
     }
 
-    pub(super) fn loaded(&mut self, generation: u64, wam: Option<Wam>) {
+    pub(super) fn loaded(&mut self, generation: u64, revision: u64, wam: Option<Wam>) {
         self.generation = generation;
         self.wam = wam;
         self.history.clear();
-        self.revision = self.revision.max(self.storage.revision(&self.rel));
+        self.revision = revision;
     }
 
     pub(super) fn submit(&mut self, pending: Pending) -> Vec<Outcome> {
@@ -138,10 +154,10 @@ impl MapFile {
     pub(super) fn finish(&mut self, done: Done) -> Vec<Outcome> {
         let mut out = Vec::new();
         match done {
-            Done::Edit { session, command, result } => out.push(self.complete(session, command, result)),
+            Done::Edit { session, command, result, claim } => out.push(self.complete(session, command, result, claim)),
             Done::Removed => {}
-            Done::Loaded { generation, wam } => {
-                self.loaded(generation, wam);
+            Done::Loaded { generation, revision, wam } => {
+                self.loaded(generation, revision, wam);
                 out.push(Outcome::Reloaded);
             }
         }
@@ -160,9 +176,9 @@ impl MapFile {
                 Pending::Load => {
                     let rel = self.rel.clone();
                     self.io.spawn(async move {
-                        let generation = storage.generation(&rel);
-                        let wam = storage.read(&rel).await.and_then(|b| Wam::parse(&b));
-                        Done::Loaded { generation, wam }
+                        let (generation, revision, bytes) = storage.read_versioned(&rel).await;
+                        let wam = bytes.and_then(|bytes| Wam::parse(&bytes));
+                        Done::Loaded { generation, revision, wam }
                     });
                 }
                 Pending::Remove(paths) => {
@@ -184,6 +200,16 @@ impl MapFile {
         out
     }
 
+    fn refusal(&self, command: &pb::EditMapCommandMessage, info: &SessionInfo) -> Option<String> {
+        let message = command.edit_map_message.as_ref().and_then(|m| m.message.as_ref())?;
+        let edit = wire::edit_from(message)?;
+        let editor = wa_core::wam::Editor { uuid: &info.user_uuid, tags: &info.tags, can_edit: info.can_edit };
+        let Some(wam) = self.wam.as_ref() else {
+            return Some("This map cannot be edited".into());
+        };
+        wam.authorize(&edit, editor).err()
+    }
+
     /// Starts the I/O of an editor command (MapStorageServer.handleEditMapCommandWithKeyMessage), or applies it
     /// at once when it has none.
     pub(super) fn start(
@@ -193,6 +219,41 @@ impl MapFile {
         mut command: pb::EditMapCommandMessage,
     ) -> Option<Outcome> {
         use pb::edit_map_message::Message as M;
+        if let Some(reason) = self.refusal(&command, &session.info) {
+            return Some(self.complete(session, command, Err(reason), None));
+        }
+        let missing_area_update =
+            command.edit_map_message.as_ref().and_then(|m| m.message.as_ref()).is_some_and(|message| match message {
+                M::ModifyAreaMessage(m) if m.modify_properties == Some(true) => {
+                    self.wam.as_ref().is_some_and(|wam| !wam.areas().iter().any(|area| area["id"] == m.id.as_str()))
+                }
+                _ => false,
+            });
+        if missing_area_update {
+            return Some(self.complete(session, command, Ok(()), None));
+        }
+        let changes_wam =
+            command.edit_map_message.as_ref().and_then(|message| message.message.as_ref()).is_some_and(|message| {
+                !matches!(
+                    message,
+                    M::UploadEntityMessage(_) | M::ModifyCustomEntityMessage(_) | M::UploadFileMessage(_)
+                )
+            });
+        let claim = if changes_wam {
+            match self.storage.claim(&self.rel, self.generation, self.revision) {
+                Some(claim) => Some(claim),
+                None => {
+                    return Some(self.complete(
+                        session,
+                        command,
+                        Err("The map changed while you were editing it. Try again.".into()),
+                        None,
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let io = matches!(
             command.edit_map_message.as_ref().and_then(|m| m.message.as_ref()),
             Some(
@@ -237,7 +298,7 @@ impl MapFile {
                         _ => {}
                     }
                 }
-                Done::Edit { session, command, result: Ok(()) }
+                Done::Edit { session, command, result: Ok(()), claim }
             });
             return None;
         }
@@ -301,12 +362,12 @@ impl MapFile {
                     }
                     m.properties = new.iter().map(wire::json_to).collect();
                 }
-                Done::Edit { session, command, result: Ok(()) }
+                Done::Edit { session, command, result: Ok(()), claim }
             });
             return None;
         }
         if !io || self.wam.is_none() {
-            return Some(self.complete(session, command, Ok(())));
+            return Some(self.complete(session, command, Ok(()), claim));
         }
         let uploads = matches!(
             command.edit_map_message.as_ref().and_then(|m| m.message.as_ref()),
@@ -316,7 +377,7 @@ impl MapFile {
         let editor = Editor { uuid: &info.user_uuid, tags: &info.tags, can_edit: info.can_edit };
         if uploads && !self.wam.as_ref().is_some_and(|w| w.has_editor_access(editor)) {
             let refused = Err(format!("User {} has no editor access and is not allowed to upload", info.user_uuid));
-            return Some(self.complete(session, command, refused));
+            return Some(self.complete(session, command, refused, claim));
         }
         let dir = self.dir.clone();
         self.io.spawn(async move {
@@ -336,7 +397,7 @@ impl MapFile {
                 }
                 _ => Ok(()),
             };
-            Done::Edit { session, command, result }
+            Done::Edit { session, command, result, claim }
         });
         None
     }
@@ -347,9 +408,10 @@ impl MapFile {
         session: Arc<Session>,
         command: pb::EditMapCommandMessage,
         io: Result<(), String>,
+        claim: Option<crate::map_storage::RevisionClaim>,
     ) -> Outcome {
         let id = command.id.clone();
-        let result = io.and_then(|()| self.apply(command, &session.info));
+        let result = io.and_then(|()| self.apply(command, &session.info, claim));
         Outcome::Edited { session, id, result }
     }
 
@@ -357,6 +419,7 @@ impl MapFile {
         &mut self,
         command: pb::EditMapCommandMessage,
         info: &SessionInfo,
+        claim: Option<crate::map_storage::RevisionClaim>,
     ) -> Result<pb::EditMapCommandMessage, String> {
         use pb::edit_map_message::Message as M;
         let editor = Editor { uuid: &info.user_uuid, tags: &info.tags, can_edit: info.can_edit };
@@ -381,7 +444,9 @@ impl MapFile {
         };
         self.history.push(SystemClock.now_ms(), command.id.clone(), command.clone());
         if wam_changed {
-            self.revision += 1;
+            let claim = claim.ok_or("WAM edit completed without a revision claim")?;
+            self.revision = claim.revision();
+            claim.commit();
             self.saves.send_replace(Some((self.generation, self.revision, wam.to_json())));
         }
         Ok(command)

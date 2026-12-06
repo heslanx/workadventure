@@ -1,7 +1,7 @@
 //! The owner of one space (one task, bounded mailbox), like room_actor for rooms. It answers the join and
 //! leave queries itself, so the answer and the messages it causes leave in the right order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use wa_core::space::{FilterType, JoinError, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser};
@@ -84,6 +84,8 @@ pub enum SpaceCmd {
         session_id: String,
         result: Result<String, String>,
     },
+    /// The first join's admin-provided LiveKit configuration, fetched outside the actor loop.
+    LivekitCredentialsReady(Result<crate::admin_types::LivekitCredentials, String>),
     /// An egress webhook for one of this space's recordings: started (false) or ended (true).
     /// An egress webhook for one of this space's recordings, as received (checked here).
     Egress {
@@ -96,10 +98,28 @@ pub enum SpaceCmd {
 
 pub type SpaceHandle = tokio::sync::mpsc::Sender<SpaceCmd>;
 
+#[derive(Clone)]
+pub(crate) struct PendingRecording {
+    pub recording: wa_core::space::Recording,
+    pub livekit: Livekit,
+}
+
+pub(crate) fn retain_pending_recording(
+    app: &AppState,
+    key: &str,
+    space: &wa_core::space::Space,
+    livekit: Option<&Livekit>,
+) {
+    if let (Some(recording), Some(livekit)) = (space.recording_session().cloned(), livekit.cloned()) {
+        app.recording_webhooks
+            .insert((key.to_owned(), recording.session_id.clone()), PendingRecording { recording, livekit });
+    }
+}
+
 pub fn get_or_spawn(app: &AppState, key: &str, local_name: &str) -> SpaceHandle {
     app.spaces.get_or_spawn(key, || {
         let (tx, rx) = tokio::sync::mpsc::channel(MAILBOX);
-        tokio::spawn(run(key.to_owned(), local_name.to_owned(), rx, app.clone()));
+        tokio::spawn(run(key.to_owned(), local_name.to_owned(), rx, app.clone(), tx.downgrade()));
         tx
     })
 }
@@ -158,18 +178,25 @@ struct Media {
     http: reqwest::Client,
 }
 
+async fn request_egress_stop(livekit: &Livekit, egress_id: &str) -> Result<(), String> {
+    if let Err(error) = livekit.stop_egress(egress_id).await
+        && !["EGRESS_COMPLETE", "EGRESS_FAILED", "EGRESS_ABORTED", "EGRESS_LIMIT_REACHED"]
+            .iter()
+            .any(|status| error.contains(status))
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Media {
     /// stopEgress, off the actor; a recording that already ended is not an error.
     fn stop_egress(&self, egress_id: &str) {
         let Some(lk) = self.livekit.clone() else { return };
         let egress_id = egress_id.to_owned();
         tokio::spawn(async move {
-            if let Err(e) = lk.stop_egress(&egress_id).await
-                && !["EGRESS_COMPLETE", "EGRESS_FAILED", "EGRESS_ABORTED", "EGRESS_LIMIT_REACHED"]
-                    .iter()
-                    .any(|s| e.contains(s))
-            {
-                tracing::warn!(%egress_id, error = %e, "could not stop a recording");
+            if let Err(error) = request_egress_stop(&lk, &egress_id).await {
+                tracing::warn!(%egress_id, error = %error, "could not stop a recording");
             }
         });
     }
@@ -327,7 +354,13 @@ impl SpaceSink for Out<'_> {
     }
 }
 
-async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Receiver<SpaceCmd>, app: AppState) {
+async fn run(
+    key: String,
+    local_name: String,
+    mut mailbox: tokio::sync::mpsc::Receiver<SpaceCmd>,
+    app: AppState,
+    actor: tokio::sync::mpsc::WeakSender<SpaceCmd>,
+) {
     let registry = app.spaces.clone();
     METRICS.nb_spaces.inc();
     let mut media =
@@ -342,6 +375,10 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
         switch_on_cpu: !matches!(raw("LIVEKIT_SWITCH_ON_CPU_LIMITATION").as_deref(), Some("false" | "0")),
     };
     let mut space: Option<Space> = None;
+    let mut pending_joins: VecDeque<SpaceCmd> = VecDeque::new();
+    let mut credentials_pending = false;
+    let mut credentials_loaded = false;
+    let mut credentials_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut sessions: HashMap<String, Arc<Session>> = HashMap::new();
     let instance = format!("{:x}", rand_u64());
     // The back's SessionAnalytics: the space is looked at after every change.
@@ -357,50 +394,96 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
             a.meeting_rows(&world, m.take_rows());
         }
         let deadline = space.as_ref().and_then(Space::next_deadline);
-        let cmd = tokio::select! {
-            cmd = mailbox.recv() => match cmd {
-                Some(cmd) => cmd,
-                None => break,
-            },
-            Ok(()) = shutdown.changed(), if meetings.is_some() => {
-                if let Some((a, mut m)) = meetings.take() {
-                    m.close("back_shutdown", crate::redis_store::now_ms());
-                    a.meeting_rows(&world, m.take_rows());
+        let queued = if space.is_some() { pending_joins.pop_front() } else { None };
+        let cmd = if let Some(cmd) = queued {
+            cmd
+        } else {
+            tokio::select! {
+                cmd = mailbox.recv() => match cmd {
+                    Some(cmd) => cmd,
+                    None => break,
+                },
+                Ok(()) = shutdown.changed(), if meetings.is_some() => {
+                    if let Some((a, mut m)) = meetings.take() {
+                        m.close("back_shutdown", crate::redis_store::now_ms());
+                        a.meeting_rows(&world, m.take_rows());
+                    }
+                    continue;
                 }
-                continue;
-            }
-            () = sleep_until_ms(deadline) => {
-                if let Some(s) = &mut space {
-                    s.tick(&mut Out { name: &local_name, sessions: &sessions, media: &media });
+                () = sleep_until_ms(deadline) => {
+                    if let Some(s) = &mut space {
+                        s.tick(&mut Out { name: &local_name, sessions: &sessions, media: &media });
+                    }
+                    continue;
                 }
-                continue;
             }
+        };
+        let cmd = match cmd {
+            SpaceCmd::LivekitCredentialsReady(result) => {
+                credentials_pending = false;
+                credentials_loaded = true;
+                credentials_task = None;
+                match result {
+                    Ok(credentials) => {
+                        media_config = media_config.with_world_threshold(credentials.max_users_for_webrtc);
+                        media.livekit = Some(Livekit {
+                            host: credentials.livekit_host.trim_end_matches('/').to_owned(),
+                            key: credentials.livekit_api_key,
+                            secret: credentials.livekit_api_secret,
+                        });
+                    }
+                    Err(error) => tracing::error!(%error, "the admin did not give LiveKit credentials"),
+                }
+                media_config.livekit = media.livekit.is_some();
+                let Some(first_join) = pending_joins.pop_front() else { continue };
+                let SpaceCmd::Join { filter, properties_to_sync, .. } = &first_join else { unreachable!() };
+                let mut initialized =
+                    Space::new(local_name.clone(), *filter, properties_to_sync.clone(), instance.clone());
+                initialized.configure_media(media_config, Box::new(SystemClock));
+                space = Some(initialized);
+                first_join
+            }
+            cmd => cmd,
         };
         let space = match (&mut space, &cmd) {
             (Some(s), _) => s,
-            (None, SpaceCmd::Join { filter, properties_to_sync, user, .. }) => {
-                if let Some(admin) = &admin_livekit {
-                    // ponytail: awaited once, when the space starts (the back asks at each switch).
-                    match admin.livekit_credentials(&user.play_uri).await {
-                        Ok(c) => {
-                            media_config = media_config.with_world_threshold(c.max_users_for_webrtc);
-                            media.livekit = Some(Livekit {
-                                host: c.livekit_host.trim_end_matches('/').to_owned(),
-                                key: c.livekit_api_key,
-                                secret: c.livekit_api_secret,
-                            });
+            (None, SpaceCmd::Join { session, user, filter, properties_to_sync, query_id })
+                if admin_livekit.is_some() && !credentials_loaded =>
+            {
+                pending_joins.push_back(SpaceCmd::Join {
+                    session: session.clone(),
+                    user: user.clone(),
+                    filter: *filter,
+                    properties_to_sync: properties_to_sync.clone(),
+                    query_id: *query_id,
+                });
+                if !credentials_pending {
+                    credentials_pending = true;
+                    let admin = admin_livekit.as_ref().expect("checked above").clone();
+                    let play_uri = user.play_uri.clone();
+                    let actor = actor.clone();
+                    credentials_task = Some(tokio::spawn(async move {
+                        let result = admin.livekit_credentials(&play_uri).await;
+                        if let Some(actor) = actor.upgrade() {
+                            let _ = actor.send(SpaceCmd::LivekitCredentialsReady(result)).await;
                         }
-                        Err(e) => tracing::error!(error = %e, "the admin did not give LiveKit credentials"),
-                    }
-                    media_config.livekit = media.livekit.is_some();
+                    }));
                 }
-                let mut s = Space::new(local_name.clone(), *filter, properties_to_sync.clone(), instance.clone());
-                s.configure_media(media_config, Box::new(SystemClock));
-                space.insert(s)
+                continue;
             }
-            // Nothing but a join can create the space.
-            (None, SpaceCmd::Leave { session, query_id: Some(q), .. }) => {
-                session.push(wire::answer(*q, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
+            (None, SpaceCmd::Join { filter, properties_to_sync, .. }) => {
+                let mut initialized =
+                    Space::new(local_name.clone(), *filter, properties_to_sync.clone(), instance.clone());
+                initialized.configure_media(media_config, Box::new(SystemClock));
+                space.insert(initialized)
+            }
+            (None, SpaceCmd::Leave { session, id, query_id }) => {
+                pending_joins.retain(|pending| {
+                    !matches!(pending, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
+                });
+                if let Some(query_id) = query_id {
+                    session.push(wire::answer(*query_id, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
+                }
                 continue;
             }
             (None, _) => continue,
@@ -476,6 +559,7 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                             Err(e) => refuse(&session, &e),
                             Ok(None) => ok(&session),
                             Ok(Some(plan)) => {
+                                retain_pending_recording(&app, &key, space, media.livekit.as_ref());
                                 let (lk, me) = (media.livekit.clone(), app.spaces.get(&key));
                                 let (http, room, key) = (media.http.clone(), media.room.clone(), key.clone());
                                 let s3 = livekit::s3_upload(&app.config);
@@ -561,6 +645,9 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                     tracing::error!(error = %e, "could not start a recording");
                 }
                 let failed = result.is_err();
+                if failed {
+                    app.recording_webhooks.remove(&(key.clone(), session_id.clone()));
+                }
                 space.egress_started(&session_id, result.map_err(drop), out);
                 session.push(if failed {
                     wire::answer_error(
@@ -573,7 +660,9 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
             }
             SpaceCmd::Egress { session_id, auth, body, reply } => {
                 use axum::http::StatusCode;
-                let Some(lk) = &media.livekit else {
+                let pending =
+                    app.recording_webhooks.get(&(key.clone(), session_id.clone())).map(|entry| entry.value().clone());
+                let Some(lk) = pending.as_ref().map(|p| &p.livekit).or(media.livekit.as_ref()) else {
                     let _ = reply.send(StatusCode::INTERNAL_SERVER_ERROR);
                     continue;
                 };
@@ -606,12 +695,20 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                 let out = &mut Out { name: &local_name, sessions: &sessions, media: &media };
                 if ended {
                     // A23: the admin turns it into its customers' recording.completed webhook.
-                    if let (Some(r), Some(admin)) = (space.webhook_ended(&session_id, out), app.admin.clone())
+                    let key = (key.clone(), session_id.clone());
+                    let recording = match space.webhook_ended(&session_id, out) {
+                        Some(recording) => {
+                            app.recording_webhooks.remove(&key);
+                            Some(recording)
+                        }
+                        None => app.recording_webhooks.remove(&key).map(|(_, pending)| pending.recording),
+                    };
+                    if let (Some(recording), Some(admin)) = (recording, app.admin.clone())
                         && admin.has("api/recordings/events")
                     {
-                        tokio::spawn(
-                            async move { admin.recording_ended(recording_event(&r, &egress_id, &info)).await },
-                        );
+                        tokio::spawn(async move {
+                            admin.recording_ended(recording_event(&recording, &egress_id, &info)).await;
+                        });
                     }
                 } else if let Some(stop) = space.webhook_started(&session_id, &egress_id, out) {
                     media.stop_egress(&stop);
@@ -668,6 +765,7 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                 let Some(event) = event.event else { continue };
                 Out { name: &local_name, sessions: &sessions, media: &media }.private(&receiver, sender, event);
             }
+            SpaceCmd::LivekitCredentialsReady(_) => continue,
             SpaceCmd::Restart { id, peer, connection_id } => space.restart_connection(
                 &id,
                 peer.as_deref(),
@@ -675,6 +773,10 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                 &mut Out { name: &local_name, sessions: &sessions, media: &media },
             ),
         }
+    }
+    if let Some(task) = credentials_task {
+        task.abort();
+        let _ = task.await;
     }
     if let (Some(s), Some((a, mut m))) = (&space, meetings) {
         m.observe(s, crate::redis_store::now_ms());
@@ -686,7 +788,11 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
 }
 
 /// RecordingEventPayload: the end of an egress, its files and times as LiveKit reports them (nanoseconds).
-fn recording_event(r: &wa_core::space::Recording, egress_id: &str, info: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn recording_event(
+    r: &wa_core::space::Recording,
+    egress_id: &str,
+    info: &serde_json::Value,
+) -> serde_json::Value {
     let f = |k: &str, s: &str| livekit::field(info, k, s).clone();
     let ns = |v: &serde_json::Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
     let iso = |v: serde_json::Value| -> serde_json::Value {
@@ -754,5 +860,64 @@ mod tests {
         );
         assert_eq!(metadata_json([("a".to_owned(), "1".to_owned())].into_iter()), r#"{"a":1}"#);
         assert_eq!(metadata_json(std::iter::empty()), "{}");
+    }
+
+    #[tokio::test]
+    async fn failed_egress_stop_leaves_recording_stopping() {
+        use wa_core::space::{FilterType, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser};
+        use wa_core::space_state::RecordingStatus;
+
+        struct SilentSink;
+        impl SpaceSink for SilentSink {
+            fn emit(&mut self, _: &[&str], _: SpaceEvent<'_>) {}
+        }
+        struct FixedClock;
+        impl wa_core::room::Clock for FixedClock {
+            fn now_ms(&self) -> u64 {
+                1_760_000_000_000
+            }
+        }
+
+        let mut space = Space::new("space".into(), FilterType::AllUsers, vec!["cameraState".into()], "instance".into());
+        space.configure_media(MediaConfig { max_webrtc: 4, livekit: true, switch_on_cpu: true }, Box::new(FixedClock));
+        let mut sink = SilentSink;
+        space
+            .join(
+                FilterType::AllUsers,
+                SpaceUser {
+                    space_user_id: "space-user".into(),
+                    uuid: "recorder-uuid".into(),
+                    camera_state: true,
+                    ..SpaceUser::default()
+                },
+                &mut sink,
+            )
+            .unwrap();
+        space.after_join("space-user", &mut sink);
+        space.start_recording("space-user", "session-1".into(), &mut sink).unwrap();
+        space.egress_started("session-1", Ok("EG_1".into()), &mut sink);
+        space.webhook_started("session-1", "EG_1", &mut sink);
+        let egress_id = space.stop_recording("space-user", &mut sink).unwrap().unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let livekit_url = format!("http://{}", listener.local_addr().unwrap());
+        let app =
+            axum::Router::new().fallback(|| async { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "stop failed") });
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let livekit = Livekit { host: livekit_url, key: "devkey".into(), secret: "test-secret".into() };
+        assert!(request_egress_stop(&livekit, &egress_id).await.is_err());
+        assert_eq!(space.state().recording.status, RecordingStatus::Stopping);
+
+        let _ = shutdown.send(());
+        server.await.unwrap();
     }
 }

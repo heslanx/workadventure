@@ -305,14 +305,65 @@ impl Wam {
         result
     }
 
-    fn apply_inner(&mut self, command_id: &str, edit: Edit, editor: Editor<'_>) -> Result<Applied, String> {
+    /// The rights map-storage checks for an edit, without changing the document.
+    pub fn authorize(&self, edit: &Edit, editor: Editor<'_>) -> Result<(), String> {
         let refused = || Err(format!("User {} is not allowed to edit the map", editor.uuid));
+        match edit {
+            Edit::CreateArea(_) | Edit::DeleteArea(_) | Edit::Settings { .. } | Edit::Metadata { .. } => {
+                if editor.can_edit { Ok(()) } else { refused() }
+            }
+            Edit::ModifyArea { id, fields, properties } => {
+                let Some(current) = self.areas().iter().find(|a| a["id"] == id.as_str()) else {
+                    return Ok(());
+                };
+                if editor.can_edit || is_claim(current, fields, properties.as_deref(), editor.uuid) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "User {} is not allowed to edit the map and this modification is not a valid claim or revoke",
+                        editor.uuid
+                    ))
+                }
+            }
+            Edit::CreateEntity { entity, .. } => {
+                if self.can_write_at(num(&entity["x"]), num(&entity["y"]), editor) {
+                    Ok(())
+                } else {
+                    Err(format!("User {} is not allowed to place an entity here", editor.uuid))
+                }
+            }
+            Edit::ModifyEntity { id, fields, .. } => {
+                let Some(current) = self.doc.get("entities").and_then(Value::as_object).and_then(|e| e.get(id)) else {
+                    return Ok(());
+                };
+                let x = fields.get("x").map_or_else(|| num(&current["x"]), num);
+                let y = fields.get("y").map_or_else(|| num(&current["y"]), num);
+                if self.can_write_at(num(&current["x"]), num(&current["y"]), editor) && self.can_write_at(x, y, editor)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("User {} is not allowed to edit this entity", editor.uuid))
+                }
+            }
+            Edit::DeleteEntity(id) => {
+                let Some(current) = self.doc.get("entities").and_then(Value::as_object).and_then(|e| e.get(id)) else {
+                    return Ok(());
+                };
+                if self.can_write_at(num(&current["x"]), num(&current["y"]), editor) {
+                    Ok(())
+                } else {
+                    Err(format!("User {} is not allowed to delete this entity", editor.uuid))
+                }
+            }
+            Edit::DeleteCustomEntity(_) => Ok(()),
+        }
+    }
+
+    fn apply_inner(&mut self, command_id: &str, edit: Edit, editor: Editor<'_>) -> Result<Applied, String> {
+        self.authorize(&edit, editor)?;
         let mut applied = Applied::default();
         match edit {
             Edit::CreateArea(mut area) => {
-                if !editor.can_edit {
-                    return refused();
-                }
                 let id = area.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let areas = self.areas_mut();
                 if areas.iter().any(|a| a["id"] == id.as_str()) {
@@ -322,15 +373,9 @@ impl Wam {
                 areas.push(Value::Object(area));
             }
             Edit::ModifyArea { id, fields, properties } => {
-                let Some(current) = self.areas().iter().find(|a| a["id"] == id.as_str()).cloned() else {
+                if !self.areas().iter().any(|a| a["id"] == id.as_str()) {
                     // map-storage logs it and moves on.
                     return Ok(applied);
-                };
-                if !editor.can_edit && !is_claim(&current, &fields, properties.as_deref(), editor.uuid) {
-                    return Err(format!(
-                        "User {} is not allowed to edit the map and this modification is not a valid claim or revoke",
-                        editor.uuid
-                    ));
                 }
                 let Some(Value::Object(area)) = self.areas_mut().iter_mut().find(|a| a["id"] == id.as_str()) else {
                     return Ok(applied);
@@ -353,9 +398,6 @@ impl Wam {
                 }
             }
             Edit::DeleteArea(id) => {
-                if !editor.can_edit {
-                    return refused();
-                }
                 let areas = self.areas_mut();
                 if let Some(i) = areas.iter().position(|a| a["id"] == id.as_str()) {
                     let area = areas.remove(i);
@@ -363,22 +405,11 @@ impl Wam {
                 }
             }
             Edit::CreateEntity { id, entity } => {
-                if !self.can_write_at(num(&entity["x"]), num(&entity["y"]), editor) {
-                    return Err(format!("User {} is not allowed to place an entity here", editor.uuid));
-                }
                 // An id that is already there is ignored (GameMapEntities.addEntity).
                 self.entities_mut().entry(id).or_insert(Value::Object(entity));
             }
             Edit::ModifyEntity { id, mut fields, properties } => {
                 let Some(current) = self.doc["entities"].get(&id).cloned() else { return Ok(applied) };
-                let x = fields.get("x").map_or_else(|| num(&current["x"]), num);
-                let y = fields.get("y").map_or_else(|| num(&current["y"]), num);
-                // Where it is and where it goes: a zone editor neither pulls an entity in nor pushes one out.
-                if !self.can_write_at(num(&current["x"]), num(&current["y"]), editor)
-                    || !self.can_write_at(x, y, editor)
-                {
-                    return Err(format!("User {} is not allowed to edit this entity", editor.uuid));
-                }
                 let Some(Value::Object(entity)) = self.entities_mut().get_mut(&id) else { return Ok(applied) };
                 if let Some(new) = properties {
                     applied.dropped_files = dropped(props(&current), &new);
@@ -395,10 +426,6 @@ impl Wam {
             }
             Edit::DeleteEntity(id) => {
                 let Some(current) = self.doc["entities"].get(&id).cloned() else { return Ok(applied) };
-                // Only where one could have placed it. One already gone is a no-op that still goes out (above).
-                if !self.can_write_at(num(&current["x"]), num(&current["y"]), editor) {
-                    return Err(format!("User {} is not allowed to delete this entity", editor.uuid));
-                }
                 self.entities_mut().remove(&id);
                 applied.dropped_files = dropped(props(&current), &[]);
             }
@@ -406,9 +433,6 @@ impl Wam {
                 self.entities_mut().retain(|_, e| e["prefabRef"]["id"] != prefab.as_str());
             }
             Edit::Settings { key, value } => {
-                if !editor.can_edit {
-                    return refused();
-                }
                 if value.as_ref().is_some_and(|v| !v.is_object() && !v.is_null()) {
                     return Err(format!("Invalid {key} settings"));
                 }
@@ -423,9 +447,6 @@ impl Wam {
                 };
             }
             Edit::Metadata { fields, tags } => {
-                if !editor.can_edit {
-                    return refused();
-                }
                 for (key, value) in [("metadata", None), ("vendor", Some(tags))] {
                     let block = self.doc.entry(key).or_insert_with(|| json!({}));
                     if !block.is_object() {

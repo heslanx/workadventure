@@ -26,16 +26,18 @@ impl RoomActor {
                 RoomApiCmd::ListenVariable { name, tx } => self.var_listeners.add(name, tx),
                 RoomApiCmd::ListenEvent { name, tx } => self.event_listeners.add(name, tx),
             },
-            RoomCmd::AdminListen { tx } => {
-                for s in self.sessions.values() {
+            RoomCmd::AdminListen { tx, overflow } => {
+                let snapshot = self.sessions.values().map(|s| {
                     let name = s
                         .user_id()
                         .and_then(|id| self.room.user(id))
                         .map(|u| u.profile.name.clone())
                         .unwrap_or_default();
-                    let _ = tx.try_send(member_join(&s.info, &name, &self.url));
+                    member_join(&s.info, &name, &self.url)
+                });
+                if send_admin_events(&tx, &overflow, snapshot) {
+                    self.admins.push(AdminListener { tx, overflow });
                 }
-                self.admins.push(tx);
             }
             RoomCmd::AdminBan { uuid, reason } => {
                 for id in self.room.ids_of(&uuid) {
@@ -57,15 +59,7 @@ impl RoomActor {
                     }
                 }
             }
-            RoomCmd::Refresh => {
-                self.version += 1;
-                let frame = wire::direct(Top::RefreshRoomMessage(pb::RefreshRoomMessage {
-                    room_id: self.url.clone(),
-                    version_number: self.version,
-                    time_to_refresh: None,
-                }));
-                Fanout::new(&mut self.sessions).each_all(&frame);
-            }
+            RoomCmd::Refresh => self.refresh().await,
             RoomCmd::AdminMessage(message) => {
                 let frame = wire::direct(Top::SendUserMessage(message));
                 Fanout::new(&mut self.sessions).each_all(&frame);
@@ -103,5 +97,94 @@ impl RoomActor {
             }
             _ => {}
         }
+    }
+
+    async fn refresh(&mut self) {
+        let details = room_map::details(&self.app, &self.url).await;
+        let previous = room_map::map_ref(&self.app, &self.url, &self.details);
+        let next = room_map::map_ref(&self.app, &self.url, &details);
+        let same_map = match (&previous, &next) {
+            (Some(old), Some(new)) => old.path == new.path && old.lock == new.lock,
+            (None, None) => true,
+            _ => false,
+        };
+        self.details = details;
+        self.version += 1;
+
+        if same_map {
+            if self.map.is_some() {
+                self.drain_map().await;
+                let outcomes = self.map.as_mut().map_or_else(Vec::new, |map| map.submit(Pending::Load));
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                loop {
+                    let done = MapFile::next_done(&mut self.map).await;
+                    if matches!(done, Done::Loaded { .. }) {
+                        let outcomes = self.map.as_mut().map_or_else(Vec::new, |map| map.finish(done));
+                        debug_assert!(outcomes.iter().any(|outcome| matches!(outcome, Outcome::Reloaded)));
+                        break;
+                    }
+                    let outcomes = self.map.as_mut().map_or_else(Vec::new, |map| map.finish(done));
+                    deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                }
+            }
+        } else {
+            self.drain_map().await;
+            drop(self.map.take());
+            if let Some(map_ref) = next {
+                let dir = self.details["wamUrl"]
+                    .as_str()
+                    .map(|url| crate::map_storage::world_folder(&self.app.config, url))
+                    .unwrap_or_default();
+                self.map = Some(
+                    MapFile::open(
+                        self.app.storage.clone(),
+                        map_ref,
+                        dir,
+                        resource_url::ResourceUrl::new(self.app.clone()),
+                    )
+                    .await,
+                );
+            }
+        }
+
+        self.reload_metadata().await;
+        self.fanout_refresh();
+    }
+
+    async fn drain_map(&mut self) {
+        loop {
+            let outcomes = self.map.as_mut().map_or_else(Vec::new, MapFile::pump);
+            deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+            if !self.map.as_ref().is_some_and(|map| !map.io.is_empty()) {
+                break;
+            }
+            let done = MapFile::next_done(&mut self.map).await;
+            let outcomes = self.map.as_mut().map_or_else(Vec::new, |map| map.finish(done));
+            deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+        }
+    }
+
+    async fn reload_metadata(&mut self) {
+        let defs = room_map::variable_defs_from_details(
+            &self.app,
+            &self.details,
+            self.map.as_ref().and_then(|map| Some((map.rel.as_str(), map.wam.as_ref()?))),
+        )
+        .await;
+        self.map_warning = defs.as_ref().err().copied();
+        self.room_vars.reload(defs.ok());
+        let areas = self.map.as_ref().and_then(|map| map.wam.as_ref()).map(Wam::areas).unwrap_or(&[]);
+        let changes = self.variables.track(areas, self.room.positions());
+        Fanout::new(&mut self.sessions).variables(changes);
+    }
+
+    fn fanout_refresh(&mut self) {
+        use pb::server_to_client_message::Message as Top;
+        let frame = wire::direct(Top::RefreshRoomMessage(pb::RefreshRoomMessage {
+            room_id: self.url.clone(),
+            version_number: self.version,
+            time_to_refresh: None,
+        }));
+        Fanout::new(&mut self.sessions).each_all(&frame);
     }
 }

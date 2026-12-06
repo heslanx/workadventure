@@ -28,14 +28,18 @@ pub async fn details(app: &AppState, room_url: &str) -> serde_json::Value {
     }
 }
 
-/// The storage key of the room's WAM file, if its map lives in this map-storage.
-pub fn wam_key(app: &AppState, room_url: &str, details: &serde_json::Value) -> Option<String> {
+/// The room's physical WAM path and the independent key for its room-lifetime lock.
+pub fn map_ref(app: &AppState, room_url: &str, details: &serde_json::Value) -> Option<crate::map_storage::MapRef> {
     match details["wamUrl"].as_str() {
         Some(url) if app.admin.is_some() || app.config.use_domain_name_in_path => {
-            crate::map_storage::wam_key_of_url(&app.config, url)
+            let path = crate::map_storage::wam_key_of_url(&app.config, url)?;
+            Some(crate::map_storage::MapRef { lock: crate::map_storage::MapLock::Path(path.clone()), path })
         }
-        // Without an admin: the path after `/~/`, as before.
-        _ => local_admin::wam_path(room_url),
+        // Local-admin rooms share the physical path but not the exact room URL's lock.
+        _ => {
+            let path = local_admin::wam_path(room_url)?;
+            Some(crate::map_storage::MapRef { path, lock: crate::map_storage::MapLock::Room(room_url.to_owned()) })
+        }
     }
 }
 
@@ -43,8 +47,26 @@ pub async fn variable_defs(app: &AppState, room_url: &str, wam: Option<(&str, &W
     Ok(variables::from_tmj(&tmj(app, room_url, wam).await?))
 }
 
+pub(crate) async fn variable_defs_from_details(
+    app: &AppState,
+    details: &serde_json::Value,
+    wam: Option<(&str, &Wam)>,
+) -> Defs {
+    Ok(variables::from_tmj(&tmj_from_details(app, details, wam).await?))
+}
+
 /// The room's Tiled map: from the storage for a map-storage room (its WAM given), else from its map URL.
 pub async fn tmj(app: &AppState, room_url: &str, wam: Option<(&str, &Wam)>) -> Result<serde_json::Value, &'static str> {
+    let details = if wam.is_none() { Some(details(app, room_url).await) } else { None };
+    let empty_details = serde_json::Value::Null;
+    tmj_from_details(app, details.as_ref().unwrap_or(&empty_details), wam).await
+}
+
+async fn tmj_from_details(
+    app: &AppState,
+    details: &serde_json::Value,
+    wam: Option<(&str, &Wam)>,
+) -> Result<serde_json::Value, &'static str> {
     let map = match wam {
         Some((rel, wam)) => {
             let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
@@ -52,7 +74,6 @@ pub async fn tmj(app: &AppState, room_url: &str, wam: Option<(&str, &Wam)>) -> R
             app.storage.read(&path).await.ok_or(UNREACHABLE_MAP)?
         }
         None => {
-            let details = details(app, room_url).await;
             let url = details["mapUrl"].as_str().ok_or(UNREACHABLE_MAP)?;
             if !app.config.store_variables_for_local_maps && is_local(url).await {
                 return Err(LOCAL_MAP);

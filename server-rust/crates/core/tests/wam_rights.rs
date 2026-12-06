@@ -46,6 +46,19 @@ fn claim(area: &str, prop: &str, owner: Option<&str>, x: f64) -> Edit {
 }
 
 #[test]
+fn authorize_keeps_the_apply_refusal_without_mutating_the_wam() {
+    let w = office();
+    let visitor = Editor { uuid: "vera", tags: &[], can_edit: false };
+    let edit = Edit::DeleteArea("workshop".into());
+    let before = doc(&w);
+    let refusal = Err("User vera is not allowed to edit the map".to_owned());
+
+    assert_eq!(w.authorize(&edit, visitor), refusal);
+    assert_eq!(w.clone().apply("c1", edit, visitor).map(|_| ()), refusal);
+    assert_eq!(doc(&w), before);
+}
+
+#[test]
 fn a_member_with_the_write_tag_builds_inside_the_restricted_area_only() {
     let mut w = office();
     let builder_tags = ["builder".to_owned()];

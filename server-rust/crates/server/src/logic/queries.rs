@@ -2,6 +2,20 @@
 
 use super::*;
 
+const MAX_PENDING_QUERY_TASKS: usize = 32;
+const QUERY_TASK_LIMIT_ERROR: &str = "Too many concurrent queries";
+
+fn try_spawn_query_task(
+    tasks: &mut tokio::task::JoinSet<()>,
+    task: impl std::future::Future<Output = ()> + Send + 'static,
+) -> bool {
+    if tasks.len() >= MAX_PENDING_QUERY_TASKS {
+        return false;
+    }
+    tasks.spawn(task);
+    true
+}
+
 impl Logic {
     pub(super) async fn query(&mut self, query: pb::QueryMessage) {
         use pb::answer_message::Answer as A;
@@ -13,24 +27,28 @@ impl Logic {
             return;
         };
         if let Some(admin) = self.app.admin.clone().filter(|a| crate::admin_queries::handles(&q, a)) {
-            tokio::spawn(async move {
-                session.push(match crate::admin_queries::answer(&admin, &session.info, q).await {
+            let task_session = session.clone();
+            if !try_spawn_query_task(&mut self.query_tasks, async move {
+                task_session.push(match crate::admin_queries::answer(&admin, &task_session.info, q).await {
                     Ok(a) => wire::answer(id, a),
                     Err(e) => wire::answer_error(id, e),
                 });
-            });
+            }) {
+                session.push(wire::answer_error(id, QUERY_TASK_LIMIT_ERROR));
+            }
             return;
         }
         if let Q::BanIpPreviewQuery(preview) = q {
             let app = self.app.clone();
-            tokio::spawn(async move {
-                let info = &session.info;
+            let task_session = session.clone();
+            if !try_spawn_query_task(&mut self.query_tasks, async move {
+                let info = &task_session.info;
                 if !info.tags.iter().any(|t| t == "admin") {
-                    session.push(wire::answer_error(id, "Only an admin of the world can preview a ban"));
+                    task_session.push(wire::answer_error(id, "Only an admin of the world can preview a ban"));
                     return;
                 }
                 let Some(users) = crate::room_actor::world_users(&app, &info.world).await else {
-                    session.push(wire::answer_error(id, "A room did not answer"));
+                    task_session.push(wire::answer_error(id, "A room did not answer"));
                     return;
                 };
                 let ip = users
@@ -50,8 +68,10 @@ impl Logic {
                             .collect(),
                     },
                 };
-                session.push(wire::answer(id, A::BanIpPreviewAnswer(answer)));
-            });
+                task_session.push(wire::answer(id, A::BanIpPreviewAnswer(answer)));
+            }) {
+                session.push(wire::answer_error(id, QUERY_TASK_LIMIT_ERROR));
+            }
             return;
         }
         let answer = match q {
@@ -144,8 +164,8 @@ impl Logic {
             | Q::DeleteRecordingQuery(_)
             | Q::GetSignedUrlQuery(_) => {
                 // S3 calls: off the message loop, the answer pushed when it comes.
-                let (app, session, uuid) = (self.app.clone(), session.clone(), session.info.user_uuid.clone());
-                tokio::spawn(async move {
+                let (app, task_session, uuid) = (self.app.clone(), session.clone(), session.info.user_uuid.clone());
+                if !try_spawn_query_task(&mut self.query_tasks, async move {
                     let bucket = crate::s3::Bucket::from_config(&app.config);
                     let answer: Result<A, String> = match (q, bucket) {
                         (Q::GetRecordingsQuery(_), Some(b)) => crate::recordings::list(&b, &uuid)
@@ -176,24 +196,29 @@ impl Logic {
                         })),
                         _ => Err("Recording storage is not configured".into()),
                     };
-                    session.push(match answer {
+                    task_session.push(match answer {
                         Ok(a) => wire::answer(id, a),
                         Err(e) => {
                             tracing::warn!(error = %e, "recording query failed");
                             wire::answer_error(id, e)
                         }
                     });
-                });
+                }) {
+                    session.push(wire::answer_error(id, QUERY_TASK_LIMIT_ERROR));
+                }
                 return;
             }
             // Asking the site takes up to 5 s: not on this session's message loop.
             Q::EmbeddableWebsiteQuery(q) => {
                 let config = self.app.config.clone();
-                tokio::spawn(async move {
+                let task_session = session.clone();
+                if !try_spawn_query_task(&mut self.query_tasks, async move {
                     let whitelist = config.raw.get("EMBEDDED_DOMAINS_WHITELIST").cloned().unwrap_or_default();
                     let answer = crate::embed::check(q.url, &whitelist, &config.front_url).await;
-                    session.push(wire::answer(id, A::EmbeddableWebsiteAnswer(answer)));
-                });
+                    task_session.push(wire::answer(id, A::EmbeddableWebsiteAnswer(answer)));
+                }) {
+                    session.push(wire::answer_error(id, QUERY_TASK_LIMIT_ERROR));
+                }
                 return;
             }
             // LocalAdmin.getUrlRoomsFromSameWorld: the maps of the map-storage, for a map-storage room.
@@ -255,5 +280,28 @@ impl Logic {
             }
         };
         session.push(wire::answer(id, answer));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn query_task_limit_tracks_pending_work_and_reaps_completions() {
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..MAX_PENDING_QUERY_TASKS - 1 {
+            assert!(try_spawn_query_task(&mut tasks, async { std::future::pending::<()>().await }));
+        }
+        assert!(try_spawn_query_task(&mut tasks, async {}));
+        assert_eq!(tasks.len(), MAX_PENDING_QUERY_TASKS);
+        assert!(matches!(tasks.join_next().await, Some(Ok(()))));
+
+        assert!(try_spawn_query_task(&mut tasks, async { std::future::pending::<()>().await }));
+        assert_eq!(tasks.len(), MAX_PENDING_QUERY_TASKS);
+        assert!(!try_spawn_query_task(&mut tasks, async {}));
+
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
     }
 }

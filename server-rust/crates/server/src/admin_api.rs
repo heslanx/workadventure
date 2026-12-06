@@ -37,6 +37,21 @@ pub fn error_data(code: &str, title: &str, details: &str) -> Value {
     })
 }
 
+fn error_without_access_token(mut error: reqwest::Error) -> String {
+    if let Some(url) = error.url_mut() {
+        let query = url
+            .query_pairs()
+            .filter(|(key, _)| !key.eq_ignore_ascii_case("accessToken"))
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect::<Vec<_>>();
+        url.set_query(None);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+    }
+    error.to_string()
+}
+
 /// Who asks A3 (fetchMemberDataByUuid).
 pub struct RoomAccess<'a> {
     pub user_identifier: &'a str,
@@ -101,12 +116,12 @@ impl AdminApi {
     }
 
     async fn json(builder: reqwest::RequestBuilder) -> Result<Value, String> {
-        let r = builder.send().await.map_err(|e| e.to_string())?;
+        let r = builder.send().await.map_err(error_without_access_token)?;
         let status = r.status();
         if !status.is_success() {
             return Err(format!("Request failed with status code {}", status.as_u16()));
         }
-        r.json::<Value>().await.map_err(|e| e.to_string())
+        r.json::<Value>().await.map_err(error_without_access_token)
     }
 
     /// An answer in the contract's type (`what` names it in the logs).
@@ -349,5 +364,40 @@ impl AdminApi {
             }
         }
         tracing::error!("the admin did not take a recording event");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn map_access_errors_do_not_expose_the_access_token() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new()
+            .route("/api/map", axum::routing::get(|| async { (axum::http::StatusCode::OK, "not-json") }))
+            .route("/api/room/access", axum::routing::get(|| async { (axum::http::StatusCode::OK, "not-json") }));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let admin = AdminApi::with(&base, "test", json!({}), reqwest::Client::new());
+
+        let answer = admin.map_details("http://play.test/room", Some(("alice", Some("secret-access-token"))), None).await;
+        let details = answer["details"].as_str().unwrap();
+        assert!(!details.contains("secret-access-token"), "{details}");
+
+        let access = admin
+            .room_access(RoomAccess {
+                user_identifier: "alice",
+                play_uri: "http://play.test/room",
+                ip_address: "127.0.0.1",
+                character_texture_ids: &[],
+                companion_texture_id: None,
+                access_token: Some("secret-access-token"),
+                chat_id: None,
+                locale: None,
+            })
+            .await;
+        let details = access["details"].as_str().unwrap();
+        assert!(!details.contains("secret-access-token"), "{details}");
     }
 }

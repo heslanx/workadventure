@@ -71,6 +71,7 @@ pub struct AppState {
     pub oidc_provider: Arc<parking_lot::Mutex<Option<oidc::Provider>>>,
     pub budgets: session::Budgets,
     pub storage: Arc<map_storage::Storage>,
+    pub(crate) recording_webhooks: Arc<DashMap<(String, String), space_actor::PendingRecording>>,
     pub redis: Arc<redis_store::RedisStore>,
     /// The remote admin (ADMIN_API_URL), set at startup once it answered; None: LocalAdmin.
     pub admin: Option<Arc<admin_api::AdminApi>>,
@@ -113,6 +114,7 @@ impl AppState {
                 resume: Arc::new(budget::Budget::new(config.resume_budget)),
             },
             storage: Arc::new(map_storage::Storage::new(&config.storage_directory)),
+            recording_webhooks: Arc::new(DashMap::new()),
             redis: redis_store::RedisStore::new(&config),
             admin: None,
             analytics: None,

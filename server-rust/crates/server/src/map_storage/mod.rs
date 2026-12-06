@@ -26,6 +26,7 @@ use crate::room_actor::RoomCmd;
 
 /// MAX_UNCOMPRESSED_SIZE of map-storage.
 const MAX_UPLOAD: usize = 1024 * 1024 * 1024;
+const MAX_CACHED_MAP_SLOTS: usize = 1024;
 
 pub(crate) type Refusal = (StatusCode, String);
 
@@ -38,18 +39,82 @@ pub struct CachedMap {
     pub revision: u64,
 }
 
+/// The identity a room holds exclusively while it is open.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MapLock {
+    /// Admin and domain-path rooms continue to serialize by physical file.
+    Path(String),
+    /// Local-admin rooms serialize only with the same exact room URL.
+    Room(String),
+}
+
+/// The file a room reads and writes, separate from the lock it holds.
+#[derive(Clone, Debug)]
+pub struct MapRef {
+    pub path: String,
+    pub lock: MapLock,
+}
+
 /// One map, owned by at most one room at a time: a room holds its lock for its whole life.
 pub type MapSlot = Arc<tokio::sync::Mutex<Option<CachedMap>>>;
+
+#[derive(Clone, Copy, Default)]
+struct RevisionState {
+    claimed: u64,
+    written: u64,
+}
+
+#[derive(Default)]
+struct Versions {
+    generations: HashMap<String, u64>,
+    revisions: HashMap<String, RevisionState>,
+}
+
+/// A revision reserved for one WAM edit. Dropping an uncommitted claim releases it.
+pub(crate) struct RevisionClaim {
+    storage: Arc<Storage>,
+    rel: String,
+    generation: u64,
+    base: u64,
+    revision: u64,
+    committed: bool,
+}
+
+impl RevisionClaim {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for RevisionClaim {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let key = self.rel.trim_start_matches('/');
+        let mut versions = self.storage.versions.lock();
+        if versions.generations.get(key).copied().unwrap_or(0) == self.generation
+            && let Some(state) = versions.revisions.get_mut(key)
+            && state.claimed == self.revision
+            && state.written < self.revision
+        {
+            state.claimed = self.base;
+            drop(versions);
+        }
+    }
+}
 
 pub struct Storage {
     root: PathBuf,
     /// Changes to the stored files and room saves never overlap.
     write: tokio::sync::Mutex<()>,
-    /// Per file, bumped by each change from HTTP: a room's save from before it must not overwrite what it wrote.
-    generations: parking_lot::Mutex<HashMap<String, u64>>,
-    /// Per WAM file, the newest revision written: a save that finishes late never brings back an older one.
-    saved: parking_lot::Mutex<HashMap<String, u64>>,
-    maps: DashMap<String, MapSlot>,
+    /// Per-file HTTP generations and accepted/persisted WAM revisions.
+    versions: parking_lot::Mutex<Versions>,
+    maps: DashMap<MapLock, MapSlot>,
 }
 
 impl Storage {
@@ -57,18 +122,25 @@ impl Storage {
         Self {
             root: root.into(),
             write: tokio::sync::Mutex::new(()),
-            generations: parking_lot::Mutex::new(HashMap::new()),
-            saved: parking_lot::Mutex::new(HashMap::new()),
+            versions: parking_lot::Mutex::new(Versions::default()),
             maps: DashMap::new(),
         }
     }
 
     pub fn generation(&self, rel: &str) -> u64 {
-        *self.generations.lock().entry(rel.trim_start_matches('/').to_owned()).or_insert(0)
+        *self.versions.lock().generations.entry(rel.trim_start_matches('/').to_owned()).or_insert(0)
     }
 
-    pub fn map_slot(&self, rel: &str) -> MapSlot {
-        self.maps.entry(rel.to_owned()).or_default().clone()
+    pub fn map_slot(&self, lock: &MapLock) -> MapSlot {
+        let slot = self.maps.entry(lock.clone()).or_default().clone();
+        self.sweep_idle_map_slots();
+        slot
+    }
+
+    pub(crate) fn sweep_idle_map_slots(&self) {
+        if self.maps.len() > MAX_CACHED_MAP_SLOTS {
+            self.maps.retain(|_, slot| Arc::strong_count(slot) > 1);
+        }
     }
 
     /// A storage path, or None if it climbs out of the root.
@@ -89,30 +161,78 @@ impl Storage {
         }
     }
 
-    /// The newest revision of a WAM written so far: a room's edits count up from there.
+    /// The newest revision successfully written to disk.
     pub fn revision(&self, rel: &str) -> u64 {
-        self.saved.lock().get(rel.trim_start_matches('/')).copied().unwrap_or(0)
+        self.versions.lock().revisions.get(rel.trim_start_matches('/')).map_or(0, |state| state.written)
     }
 
-    /// Writes revision `revision` of a WAM a room changed, unless the files were changed over HTTP since the room
-    /// loaded it (`generation`) or a newer revision is already written.
+    /// The newest edit accepted from any room using this physical WAM file.
+    pub fn latest_revision(&self, rel: &str) -> u64 {
+        self.versions.lock().revisions.get(rel.trim_start_matches('/')).map_or(0, |state| state.claimed)
+    }
+
+    /// Reserves the next physical-file revision if this room's copy is still current.
+    pub(crate) fn claim(self: &Arc<Self>, rel: &str, generation: u64, base: u64) -> Option<RevisionClaim> {
+        self.path(rel)?;
+        let key = rel.trim_start_matches('/').to_owned();
+        let revision = base.checked_add(1)?;
+        {
+            let mut versions = self.versions.lock();
+            if versions.generations.get(&key).copied().unwrap_or(0) != generation {
+                return None;
+            }
+            let state = versions.revisions.entry(key.clone()).or_default();
+            if state.claimed != base {
+                return None;
+            }
+            state.claimed = revision;
+        }
+        Some(RevisionClaim { storage: self.clone(), rel: key, generation, base, revision, committed: false })
+    }
+
+    /// Reads a WAM together with its storage generation and persisted revision.
+    pub async fn read_versioned(&self, rel: &str) -> (u64, u64, Option<Vec<u8>>) {
+        let key = rel.trim_start_matches('/');
+        let (generation, revision) = {
+            let _guard = self.write.lock().await;
+            let mut versions = self.versions.lock();
+            let generation = *versions.generations.entry(key.to_owned()).or_insert(0);
+            let revision = versions.revisions.get(key).map_or(0, |state| state.written);
+            (generation, revision)
+        };
+        // Atomic file replacement keeps the bytes whole. A concurrent newer save may make this snapshot stale,
+        // but its lower revision makes the next edit fail its claim instead of overwriting that save.
+        (generation, revision, self.read(rel).await)
+    }
+
+    /// Writes a claimed revision only if the file generation is unchanged and no newer claim superseded it.
     pub async fn save(&self, rel: &str, generation: u64, revision: u64, bytes: Vec<u8>) {
         let Some(path) = self.path(rel) else { return };
         let _guard = self.write.lock().await;
-        if generation != self.generation(rel) {
+        let key = rel.trim_start_matches('/').to_owned();
+        let accepted = {
+            let mut versions = self.versions.lock();
+            let current_generation = versions.generations.get(&key).copied().unwrap_or(0);
+            let state = versions.revisions.entry(key.clone()).or_default();
+            current_generation == generation && revision <= state.claimed && state.written < revision
+        };
+        if !accepted {
             return;
         }
-        {
-            let mut saved = self.saved.lock();
-            let newest = saved.entry(rel.trim_start_matches('/').to_owned()).or_insert(0);
-            if revision <= *newest {
-                return;
-            }
-            *newest = revision;
-        }
         let written = tokio::task::spawn_blocking(move || write_atomic(&path, &bytes)).await;
-        if let Err(e) = written.map_err(std::io::Error::other).and_then(|r| r) {
-            tracing::error!(%rel, error = %e, "could not save the WAM file");
+        let result = written.map_err(std::io::Error::other).and_then(|result| result);
+        {
+            let mut versions = self.versions.lock();
+            let state = versions.revisions.entry(key).or_default();
+            match result {
+                Ok(()) => state.written = state.written.max(revision),
+                Err(error) => {
+                    tracing::error!(%rel, error = %error, "could not save the WAM file");
+                    if state.claimed == revision {
+                        state.claimed = state.written;
+                    }
+                }
+            }
         }
     }
 
@@ -233,14 +353,34 @@ impl Storage {
 
     /// Runs a change of the files under `prefixes` off the runtime: no room save from before it lands after it.
     async fn change<T: Send + 'static>(&self, prefixes: &[&str], f: impl FnOnce(&Path) -> T + Send + 'static) -> T {
+        self.change_if(prefixes, f, |_| true).await
+    }
+
+    async fn change_if<T: Send + 'static>(
+        &self,
+        prefixes: &[&str],
+        f: impl FnOnce(&Path) -> T + Send + 'static,
+        should_invalidate: impl FnOnce(&T) -> bool + Send + 'static,
+    ) -> T {
         let _guard = self.write.lock().await;
-        for (rel, generation) in self.generations.lock().iter_mut() {
-            if prefixes.iter().any(|p| concerns(p, rel)) {
-                *generation += 1;
+        let root = self.root.clone();
+        let result = tokio::task::spawn_blocking(move || f(&root)).await.expect("storage task panicked");
+        if should_invalidate(&result) {
+            let mut versions = self.versions.lock();
+            let changed: Vec<String> = versions
+                .generations
+                .keys()
+                .filter(|rel| prefixes.iter().any(|prefix| concerns(prefix, rel)))
+                .cloned()
+                .collect();
+            for rel in changed {
+                *versions.generations.get_mut(&rel).expect("generation key exists") += 1;
+                if let Some(state) = versions.revisions.get_mut(&rel) {
+                    state.claimed = state.written;
+                }
             }
         }
-        let root = self.root.clone();
-        tokio::task::spawn_blocking(move || f(&root)).await.expect("storage task panicked")
+        result
     }
 }
 
@@ -388,7 +528,7 @@ pub fn router(state: AppState) -> Router {
         .route("/maps", get(files::maps))
         .route("/move", post(files::move_file))
         .route("/copy", post(files::copy_file))
-        .route("/private/files/{*path}", get(files::private_file).fallback(files::any))
+        .route("/private/files/{*path}", get(files::private_file).fallback(files::private_file_method))
         .fallback(files::any)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn(cors));
@@ -511,22 +651,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn map_slots_evict_idle_url_caches_after_many_unique_rooms() {
+        let storage = Storage::new(".");
+        let active_lock = MapLock::Room("http://play.test/~/active.wam".into());
+        let _active = storage.map_slot(&active_lock).lock_owned().await;
+        for index in 0..1_025 {
+            let _ = storage.map_slot(&MapLock::Room(format!("http://play.test/~/maps/{index}.wam?x={index}")));
+        }
+        assert!(storage.maps.contains_key(&active_lock));
+        assert!(storage.maps.len() <= 1_025, "idle URL slots were not reclaimed: {}", storage.maps.len());
+    }
+
+    #[test]
+    fn map_slots_use_lock_identity_not_storage_path() {
+        let storage = Storage::new(".");
+        let path_lock = MapLock::Path("maps/t.wam".into());
+        let room_lock = MapLock::Room("http://play.test/~/maps/t.wam".into());
+        let queried_lock = MapLock::Room("http://play.test/~/maps/t.wam?tenant=one".into());
+        assert!(Arc::ptr_eq(&storage.map_slot(&path_lock), &storage.map_slot(&path_lock)));
+        assert!(!Arc::ptr_eq(&storage.map_slot(&path_lock), &storage.map_slot(&room_lock)));
+        assert!(!Arc::ptr_eq(&storage.map_slot(&room_lock), &storage.map_slot(&queried_lock)));
+    }
+
+    #[test]
+    fn stale_revision_claims_are_rejected_and_dropped_claims_are_released() {
+        let storage = Arc::new(Storage::new("."));
+        let rel = "maps/t.wam";
+        let generation = storage.generation(rel);
+        let first = storage.claim(rel, generation, 0).unwrap();
+        assert!(storage.claim(rel, generation, 0).is_none());
+        drop(first);
+        assert_eq!(storage.latest_revision(rel), 0);
+        let accepted = storage.claim(rel, generation, 0).unwrap();
+        assert_eq!(accepted.revision(), 1);
+        accepted.commit();
+        assert_eq!(storage.latest_revision(rel), 1);
+        assert_eq!(storage.revision(rel), 0);
+    }
+
+    #[tokio::test]
     async fn a_save_that_finishes_late_never_overwrites_a_newer_one_or_an_http_change() {
         let dir = std::env::temp_dir().join(format!("wa-rust-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let storage = Storage::new(&dir);
+        let storage = Arc::new(Storage::new(&dir));
         let (rel, read) = ("maps/t.wam", || std::fs::read_to_string(dir.join("maps/t.wam")).unwrap());
         let generation = storage.generation(rel);
-        storage.save(rel, generation, 11, b"v11".to_vec()).await;
-        storage.save(rel, generation, 10, b"v10".to_vec()).await;
-        assert_eq!(read(), "v11");
-        assert_eq!(storage.revision(rel), 11);
+        let first = storage.claim(rel, generation, 0).unwrap();
+        let revision_1 = first.revision();
+        first.commit();
+        let second = storage.claim(rel, generation, revision_1).unwrap();
+        let revision_2 = second.revision();
+        second.commit();
+        storage.save(rel, generation, revision_2, b"v12".to_vec()).await;
+        storage.save(rel, generation, revision_1, b"v11".to_vec()).await;
+        assert_eq!(read(), "v12");
+        assert_eq!(storage.revision(rel), revision_2);
         // Files replaced over HTTP: a save from before is dropped, whatever its revision.
         storage.change(&["maps"], |_| ()).await;
-        storage.save(rel, generation, 12, b"v12".to_vec()).await;
-        assert_eq!(read(), "v11");
-        storage.save(rel, storage.generation(rel), 12, b"v12".to_vec()).await;
+        storage.save(rel, generation, revision_2 + 1, b"stale".to_vec()).await;
         assert_eq!(read(), "v12");
+        let new_generation = storage.generation(rel);
+        let third = storage.claim(rel, new_generation, revision_2).unwrap();
+        let revision_3 = third.revision();
+        third.commit();
+        storage.save(rel, new_generation, revision_3, b"v13".to_vec()).await;
+        assert_eq!(read(), "v13");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

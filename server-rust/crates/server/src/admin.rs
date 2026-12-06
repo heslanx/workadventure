@@ -212,6 +212,37 @@ struct EgressQuery {
     recording_session_id: Option<String>,
 }
 
+/// A webhook may arrive after the space actor stopped. Its start-time snapshot keeps both the event metadata and
+/// the credentials that signed it until the end event consumes it.
+fn egress_after_space_teardown(state: &AppState, space: &str, session_id: &str, auth: &str, body: &[u8]) -> StatusCode {
+    let key = (space.to_owned(), session_id.to_owned());
+    let Some(pending) = state.recording_webhooks.get(&key).map(|p| p.value().clone()) else {
+        return StatusCode::NO_CONTENT;
+    };
+    let event = match crate::livekit::verify_webhook(&pending.livekit, auth, body) {
+        Ok(event) => event,
+        Err(error) => {
+            tracing::warn!(error, "egress webhook refused after its space stopped");
+            return if error == "invalid body" { StatusCode::BAD_REQUEST } else { StatusCode::UNAUTHORIZED };
+        }
+    };
+    if event["event"].as_str() != Some("egress_ended") {
+        return StatusCode::NO_CONTENT;
+    }
+    let info = crate::livekit::field(&event, "egressInfo", "egress_info").clone();
+    let Some(egress_id) = crate::livekit::field(&info, "egressId", "egress_id").as_str().map(str::to_owned) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if let Some((_, pending)) = state.recording_webhooks.remove(&key)
+        && let Some(admin) = state.admin.clone().filter(|a| a.has("api/recordings/events"))
+    {
+        tokio::spawn(async move {
+            admin.recording_ended(crate::space_actor::recording_event(&pending.recording, &egress_id, &info)).await;
+        });
+    }
+    StatusCode::NO_CONTENT
+}
+
 /// `POST /livekit/egress/webhook?space=&recordingSessionId=`: LiveKit's egress events for a recording, signed
 /// with our key. Only the start and the end of an egress matter; a recording of a space no longer here is
 /// ignored (204), as an unknown session is.
@@ -237,14 +268,23 @@ async fn egress_webhook(
         .to_owned();
     tracing::info!(%space, %session_id, "egress webhook");
     // The space checks it, with the credentials it records with (the admin's, per world, or the server's).
-    let Some(actor) = state.spaces.get(&space) else { return StatusCode::NO_CONTENT.into_response() };
+    let Some(actor) = state.spaces.get(&space) else {
+        return egress_after_space_teardown(&state, &space, &session_id, &auth, &body).into_response();
+    };
     let (reply, answer) = tokio::sync::oneshot::channel();
-    let cmd = crate::space_actor::SpaceCmd::Egress { session_id, auth, body, reply };
+    let cmd = crate::space_actor::SpaceCmd::Egress {
+        session_id: session_id.clone(),
+        auth: auth.clone(),
+        body: body.clone(),
+        reply,
+    };
     if actor.send(cmd).await.is_err() {
-        return StatusCode::NO_CONTENT.into_response();
+        return egress_after_space_teardown(&state, &space, &session_id, &auth, &body).into_response();
     }
-    let status = answer.await.unwrap_or(StatusCode::NO_CONTENT);
-    status.into_response()
+    match answer.await {
+        Ok(status) => status.into_response(),
+        Err(_) => egress_after_space_teardown(&state, &space, &session_id, &auth, &body).into_response(),
+    }
 }
 
 /// `GET /rooms`: `{roomUrl: users}` for every room; a room that does not answer within a second is left out.
@@ -260,4 +300,133 @@ async fn rooms(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let rooms: serde_json::Map<String, serde_json::Value> =
         futures_util::future::join_all(asks).await.into_iter().flatten().map(|(url, n)| (url, n.into())).collect();
     axum::Json(rooms).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use wa_core::space::{FilterType, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser};
+
+    struct SilentSink;
+
+    impl SpaceSink for SilentSink {
+        fn emit(&mut self, _: &[&str], _: SpaceEvent<'_>) {}
+    }
+
+    struct FixedClock;
+
+    impl wa_core::room::Clock for FixedClock {
+        fn now_ms(&self) -> u64 {
+            1_760_000_000_000
+        }
+    }
+
+    fn recording_space() -> Space {
+        let mut space = Space::new("space".into(), FilterType::AllUsers, vec!["cameraState".into()], "instance".into());
+        space.configure_media(MediaConfig { max_webrtc: 4, livekit: true, switch_on_cpu: true }, Box::new(FixedClock));
+        let mut sink = SilentSink;
+        let recorder = SpaceUser {
+            space_user_id: "space-user".into(),
+            uuid: "recorder-uuid".into(),
+            play_uri: "http://play.test/@/world/room".into(),
+            camera_state: true,
+            ..SpaceUser::default()
+        };
+        space.join(FilterType::AllUsers, recorder, &mut sink).unwrap();
+        space.after_join("space-user", &mut sink);
+        space.start_recording("space-user", "session-1".into(), &mut sink).unwrap();
+        space.egress_started("session-1", Ok("EG_1".into()), &mut sink);
+        space.webhook_started("session-1", "EG_1", &mut sink);
+        space.stop_recording("space-user", &mut sink).unwrap();
+        space
+    }
+
+    #[tokio::test]
+    async fn recording_ended_after_space_teardown_reaches_admin() {
+        const SECRET: &str = "test-livekit-secret-32-bytes-long";
+        const BODY: &[u8] = br#"{"event":"egress_ended","egressInfo":{"egressId":"EG_1","status":"EGRESS_COMPLETE","startedAt":"1760000000000000000","endedAt":"1760000005000000000","fileResults":[{"filename":"recording.mp4","size":"100","duration":"5000000000"}]}}"#;
+
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(1);
+        let admin_app = axum::Router::new().route(
+            "/api/recordings/events",
+            post(move |axum::Json(event): axum::Json<serde_json::Value>| {
+                let event_tx = event_tx.clone();
+                async move {
+                    let _ = event_tx.send(event).await;
+                    StatusCode::ACCEPTED
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin_url = format!("http://{}", listener.local_addr().unwrap());
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let admin_server = tokio::spawn(async move {
+            axum::serve(listener, admin_app)
+                .with_graceful_shutdown(async {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let config = crate::config::Config::load(crate::config::Env::new(HashMap::from([(
+            "SECRET_KEY".to_owned(),
+            "test".to_owned(),
+        )])))
+        .unwrap();
+        let mut state = AppState::new(config);
+        state.admin = Some(crate::admin_api::AdminApi::with(
+            &admin_url,
+            "admin-token",
+            serde_json::json!({"api/recordings/events": "v1"}),
+            reqwest::Client::new(),
+        ));
+        let livekit =
+            crate::livekit::Livekit { host: "http://livekit.test".into(), key: "devkey".into(), secret: SECRET.into() };
+        let active_space = recording_space();
+        crate::space_actor::retain_pending_recording(&state, "space-1", &active_space, Some(&livekit));
+        drop(active_space);
+        let state_after_webhook = state.clone();
+
+        let sha = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(BODY));
+        let authorization = crate::jwt::sign(
+            SECRET,
+            &serde_json::json!({
+                "iss": "devkey",
+                "sha256": sha,
+                "exp": crate::jwt::now_secs() + 60,
+                "nbf": crate::jwt::now_secs(),
+            }),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {authorization}")).unwrap());
+        let response = egress_webhook(
+            State(state),
+            headers,
+            axum::extract::Query(EgressQuery {
+                space: Some("space-1".into()),
+                recording_session_id: Some("session-1".into()),
+            }),
+            axum::body::Bytes::from_static(BODY),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let event = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("the admin should receive the completed recording event")
+            .expect("the admin event channel should remain open");
+        assert_eq!(event["phase"], "ended");
+        assert_eq!(event["recordingSessionId"], "session-1");
+        assert_eq!(event["playUri"], "http://play.test/@/world/room");
+        assert_eq!(event["recorder"], serde_json::json!({"uuid": "recorder-uuid", "spaceUserId": "space-user"}));
+        assert!(state_after_webhook.recording_webhooks.is_empty());
+
+        let _ = shutdown.send(());
+        admin_server.await.unwrap();
+    }
 }

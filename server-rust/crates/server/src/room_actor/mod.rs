@@ -104,6 +104,7 @@ pub enum RoomCmd {
     /// The admin socket watches this room: who is here now, then who comes and goes.
     AdminListen {
         tx: tokio::sync::mpsc::Sender<String>,
+        overflow: tokio::sync::watch::Sender<()>,
     },
     /// A ban from the admin socket: everyone of that player is sent away, as banned.
     AdminBan {
@@ -251,10 +252,37 @@ fn member_join(info: &SessionInfo, name: &str, room: &str) -> String {
     serde_json::json!({"type": "MemberJoin", "data": {"uuid": info.user_uuid, "name": name, "ipAddress": info.ip_address, "roomId": room}}).to_string()
 }
 
-/// To every admin socket still there (one that cannot keep up misses the event).
-fn tell_admins(admins: &mut Vec<tokio::sync::mpsc::Sender<String>>, event: &str) {
-    admins
-        .retain(|tx| !matches!(tx.try_send(event.to_owned()), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))));
+struct AdminListener {
+    tx: tokio::sync::mpsc::Sender<String>,
+    overflow: tokio::sync::watch::Sender<()>,
+}
+
+fn send_admin_event(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    overflow: &tokio::sync::watch::Sender<()>,
+    event: String,
+) -> bool {
+    match tx.try_send(event) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            overflow.send_replace(());
+            false
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+fn send_admin_events(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    overflow: &tokio::sync::watch::Sender<()>,
+    events: impl IntoIterator<Item = String>,
+) -> bool {
+    events.into_iter().all(|event| send_admin_event(tx, overflow, event))
+}
+
+/// A socket that cannot keep up is told to close, rather than staying connected after it misses an event.
+fn tell_admins(admins: &mut Vec<AdminListener>, event: &str) {
+    admins.retain(|listener| send_admin_event(&listener.tx, &listener.overflow, event.to_owned()));
 }
 
 fn send_follow(messages: Vec<FollowMsg>, sessions: &HashMap<UserId, Arc<Session>>) {
@@ -321,7 +349,7 @@ struct RoomActor {
     event_listeners: Listeners<EventData>,
     variables: AreaVariables,
     follows: Follows,
-    admins: Vec<tokio::sync::mpsc::Sender<String>>,
+    admins: Vec<AdminListener>,
     version: i32,
     invitations: Invitations,
     items: std::collections::BTreeMap<i32, String>,
@@ -340,8 +368,8 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
     // Like GameRoom.create, the WAM is read before anybody joins.
     let details = room_map::details(&app, &url).await;
     let dir = details["wamUrl"].as_str().map(|u| crate::map_storage::world_folder(&app.config, u)).unwrap_or_default();
-    let map = match room_map::wam_key(&app, &url, &details) {
-        Some(rel) => Some(MapFile::open(storage.clone(), rel, dir, resource_url::ResourceUrl::new(app.clone())).await),
+    let map = match room_map::map_ref(&app, &url, &details) {
+        Some(map) => Some(MapFile::open(storage.clone(), map, dir, resource_url::ResourceUrl::new(app.clone())).await),
         None => None,
     };
     // Like getVariableManager: the map is read, then the saved values, before anybody joins.
@@ -362,7 +390,7 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
     let mut variables = AreaVariables::default();
     let follows = Follows::default();
     // The admin sockets watching this room.
-    let admins: Vec<tokio::sync::mpsc::Sender<String>> = Vec::new();
+    let admins: Vec<AdminListener> = Vec::new();
     // incrementVersion: each admin refresh of the room.
     let version = 0i32;
     let invitations = Invitations::default();
@@ -504,7 +532,12 @@ impl RoomActor {
                     return;
                 }
                 let at = (f64::from(request.position.x), f64::from(request.position.y));
-                let changes = self.variables.moved(None, Some(at));
+                let from = request
+                    .profile
+                    .tab_id
+                    .as_deref()
+                    .and_then(|tab| self.room.position_of_tab(&request.profile.uuid, tab));
+                let changes = self.variables.moved(from, Some(at));
                 let current = self
                     .variables
                     .all()
@@ -641,5 +674,24 @@ impl RoomActor {
             }
             self.group_gauge = groups;
         }
+    }
+}
+
+#[cfg(test)]
+mod admin_listener_tests {
+    use super::*;
+
+    #[test]
+    fn an_overflowed_admin_snapshot_signals_that_the_socket_must_close() {
+        let (tx, mut events) = tokio::sync::mpsc::channel(1);
+        tx.try_send("already queued".to_owned()).unwrap();
+        let (overflow, overflowed) = tokio::sync::watch::channel(());
+
+        let sent = send_admin_events(&tx, &overflow, ["snapshot member".to_owned()]);
+
+        assert!(!sent, "a partial snapshot must not register as a live listener");
+        assert!(overflowed.has_changed().unwrap(), "the socket must learn that its snapshot was incomplete");
+        assert_eq!(events.try_recv().unwrap(), "already queued");
+        assert!(events.try_recv().is_err());
     }
 }
