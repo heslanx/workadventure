@@ -38,6 +38,21 @@ Owned by the integrator ([`LOOP.md`](LOOP.md)). Status key: `ready`, `waiting` (
 - Integrated and pushed as `b6136db03`. Merge adds only the existing erick-mode skill documentation
   to the reviewed candidate. All workers released. No product gate inputs changed.
 
+## Round 4 in progress
+
+- Login ISSUE-001, ISSUE-002 and ISSUE-008 implemented, independent final review passes.
+  Root 6 focused tests pass. Real browser verifies full long draft, validation focus,
+  associated error and equal widths at1280px and375px. Final border contrast and enlarged
+  text checks remain pending after the last styling correction.
+- Camera ISSUE-003 reproduced at a large-map edge. Full visible-area bounds implemented;
+  root 32 focused tests pass and independent final review passes. Browser confirms avatar
+  outside335px chat, and closed chat restores horizontal map bounds. Final manual-mode
+  runtime check remains pending after its review correction.
+- Svelte-check reports0errors and0warnings. Scoped eslint and formatting pass.
+- macOS locked during final QA. User asked to unlock manually. No bypass attempted.
+- Chat Escape ISSUE-007 implementation is in progress using the already-reproduced baseline.
+- All round-4 changes are uncommitted. Required final browser QA precedes commits/integration.
+
 ## Last green
 
 - `origin/master` = `b6136db03`, HIG round 3 integration, 2026-11-16.
@@ -79,3 +94,25 @@ LoginScene ISSUE-001, ISSUE-002 and ISSUE-008. Root reproduced all three in the 
 Then address the remaining browser issues and tracked accessibility concerns, including
 replacement of an uploaded sound by a URL without confirmation. Follow with L-05
 dependencies, L-06 through L-09 reference UI, and L-10 through L-14 native integration.
+
+## L04 keyboard verification progress
+
+The first Escape implementation passes six component tests. Source review found a remaining nested-menu event-order risk, assigned to a fresh bounded worker. Login and camera independent reviews pass, with final browser verification pending manual Mac unlock. No L04 changes are committed or pushed.
+
+## User steering, Konclui as the original design
+
+The user clarified that the visible upstream design is not the target. Konclui is the fork default across rooms, including absent metadata; only explicit shell:false opts out. Finish the bounded login/chat/camera corrections already in progress, then prioritize native shell activation and parity ahead of additional upstream-only polish. Existing accessibility fixes remain baseline behavior to preserve in Konclui. Do not describe current upstream screenshots as final product approval.
+
+## Explicit priority change
+
+User: make Konclui the global default and perform QA there against local-wa; stop polishing the original UI. L04 upstream work is parked uncommitted, not claimed green. Chat has5eslint errors and1svelte test-type error;8focused tests pass. Login200percent wrapping runtime passes, final review not complete. Camera independent review passes, final manual runtime pending. Preserve all edits; do not continue their polish now. Active work is NW script slice7 then required shell ports and Konclui default. No metadata means enabled; only shell:false opts out.
+
+- Native script slice7 complete in working tree. CHK-PLAY green: generation noERROR/types575304bytes, typecheck0, Svelte0errors0warnings, lint0, prettier0, i18n0,2suites15tests pass. Luna xhigh independent PASS in review/I-05-slice-7-gpt.md. Normal-hook granular commit running, root sole Git writer. Next native slice8 embedded chat then slice10 shell/global activation, per explicit user priority; slice9 remains required before11.
+
+- I05 script slice7 committed b13939b26 through normal hooks, NW clean afterward. All CHK-PLAY checks passed,15focused tests, independent Luna PASS. Active slice8 embeds chat in extension panel. User priority remains global native shell and local-wa parity.
+
+### Native default checkpoint
+
+NW shell activation static review passed, literal metadata.konclui.shell false is the only opt-out. Typecheck and Svelte (0 errors, 0 warnings), scoped ESLint, full lint and i18n passed. Chat component coverage and candidate image build candidate-c45d91ac36b9 are ongoing. Browser QA against local-wa is pending, not claimed green. MC upstream polish remains parked. No new native commit beyond b13939b26.
+
+Handoff requested by user. New13 mounted native chat tests and scoped lint passed, final chat source review passed. Native Docker frontend build failed with npm ECONNRESET before compilation. Theme cascade correction applied but final review/runtime validation pending. No native QA yet; all workers released, task reference browser closed and user page preserved. Exact recovery state in ~/.claude/orchestrate/konclui-native/recovery-codex/checkpoint.md.
