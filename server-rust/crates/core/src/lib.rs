@@ -10,6 +10,7 @@ pub mod space_state;
 pub mod spatial;
 pub mod user;
 pub mod variables;
+pub mod viewer_budget;
 pub mod wam;
 pub mod wam_properties;
 

@@ -89,6 +89,255 @@ fn private_event(m: &Incoming) -> Option<(&pb::SpaceUser, &pb::private_space_eve
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn denied_move_keeps_the_last_forwarded_position_and_applies_its_viewport() {
+    let server = start_with(&[("SECRET_KEY", "test")]).await.0;
+    let room = "http://play.test/_/global/maps.test/move-limiter.json";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut bob_inbox) = bot(&server, room, "Bob", 400, 100).await;
+    let (far, _) = bot(&server, room, "Far", 2500, 2500).await;
+    let bob_id = bob.user_id;
+    let alice_id = alice.user_id;
+    let far_id = far.user_id;
+
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == bob_id).then_some(())
+        })
+        .await
+        .unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == alice_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    for x in 500..600 {
+        let viewport = if x == 599 { (2000, 2000, 3000, 3000) } else { SCREEN };
+        bob.move_to(x, 100, true, viewport).await.unwrap();
+    }
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == far_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    alice
+        .send(pb::client_to_server_message::Message::ViewportMessage(pb::ViewportMessage {
+            left: 4000,
+            top: 4000,
+            right: 5000,
+            bottom: 5000,
+        }))
+        .await
+        .unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserLeftMessage(user)) if user.user_id == bob_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let forwarded: Vec<i32> = alice_inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == bob_id => {
+                user.position.as_ref().map(|position| position.x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!forwarded.is_empty(), "the room forwarded admitted moves");
+    assert!(forwarded.iter().all(|x| *x < 599), "the denied final move was not forwarded: {forwarded:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn configured_batch_interval_delays_submessages_per_socket() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_BATCH_INTERVAL_MS", "250"),
+        ("PUSHER_BATCH_EARLY_FLUSH_MS", "0"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/batch-interval.json";
+    let (_, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, _) = bot(&server, room, "Bob", 400, 100).await;
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == bob.user_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let sent_at = tokio::time::Instant::now();
+    bob.move_to(300, 100, true, SCREEN).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == bob.user_id).then_some(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        sent_at.elapsed() >= Duration::from_millis(180),
+        "the configured 250 ms batch interval was bypassed: {:?}",
+        sent_at.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn viewer_budget_admits_nearest_peers_and_flushes_reduced_moves() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_VIEWER_BUDGET_ENABLED", "true"),
+        ("PUSHER_VIEWER_FULL_RATE_PEERS", "1"),
+        ("PUSHER_VIEWER_MAX_PEERS", "2"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/viewer-budget.json";
+    let (mut nearest, _nearest_inbox) = bot(&server, room, "Nearest", 500, 500).await;
+    let (mut reduced, _reduced_inbox) = bot(&server, room, "Reduced", 700, 500).await;
+    let (far, _far_inbox) = bot(&server, room, "Far", 900, 500).await;
+    let (_viewer, mut inbox) = bot(&server, room, "Viewer", 1000, 500).await;
+    let nearest_id = nearest.user_id;
+    let reduced_id = reduced.user_id;
+    let far_id = far.user_id;
+
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == nearest_id).then_some(())
+        })
+        .await
+        .unwrap();
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == reduced_id).then_some(())
+        })
+        .await
+        .unwrap();
+    let joined_ids: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(joined_ids, HashSet::from([nearest_id, reduced_id]));
+    assert!(!joined_ids.contains(&far_id), "the third-ranked peer must remain outside the scene budget");
+
+    let sent_at = tokio::time::Instant::now();
+    nearest.move_to(510, 500, true, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_millis(400), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == nearest_id && user.position.as_ref().is_some_and(|position| position.x == 510)).then_some(())
+        })
+        .await
+        .unwrap();
+    assert!(sent_at.elapsed() < Duration::from_millis(400), "full-rate moves should not wait for a budget tick");
+
+    reduced.move_to(720, 500, true, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_secs(3), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 720)).then_some(())
+        })
+        .await
+        .unwrap();
+
+    reduced.move_to(730, 500, false, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_millis(400), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 730)).then_some(())
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let stop_updates = inbox
+        .seen()
+        .iter()
+        .filter(|message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 730))
+        })
+        .count();
+    assert_eq!(stop_updates, 1, "the stop must not be replayed by a later reduced-rate flush");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn denied_move_origin_ranks_peers_added_by_its_viewport() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_VIEWER_BUDGET_ENABLED", "true"),
+        ("PUSHER_VIEWER_FULL_RATE_PEERS", "1"),
+        ("PUSHER_VIEWER_MAX_PEERS", "1"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/denied-viewer-origin.json";
+    let (left, _left_inbox) = bot(&server, room, "Left", 530, 500).await;
+    let (right, _right_inbox) = bot(&server, room, "Right", 580, 500).await;
+    let (mut viewer, mut inbox) = bot(&server, room, "Viewer", 1000, 800).await;
+    let left_id = left.user_id;
+    let right_id = right.user_id;
+
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == left_id).then_some(())
+        })
+        .await
+        .unwrap();
+    let initially_joined: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(initially_joined, HashSet::from([left_id]));
+
+    let narrow = (2000, 0, 3000, 1000);
+    viewer
+        .send(pb::client_to_server_message::Message::ViewportMessage(pb::ViewportMessage {
+            left: narrow.0,
+            top: narrow.1,
+            right: narrow.2,
+            bottom: narrow.3,
+        }))
+        .await
+        .unwrap();
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserLeftMessage(user)) if user.user_id == left_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    for x in 500..600 {
+        let viewport = if x == 599 { SCREEN } else { narrow };
+        viewer.move_to(x, 800, true, viewport).await.unwrap();
+    }
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == right_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let joined_ids: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert!(joined_ids.contains(&right_id), "the denied move's origin must rank the right peer first");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_players_see_each_other_move_and_form_a_bubble() {
     let server = start().await;
     let room = "http://play.test/_/global/maps.test/e2e.json";

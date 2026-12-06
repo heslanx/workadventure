@@ -89,10 +89,10 @@ impl Sink for Fanout<'_> {
             }
             Event::UserMoved(user) => {
                 // Moves coalesce in the outbox: encode once, push as a move.
-                let Frame::Sub(bytes) = wire::sub(wire::user_moved(user)) else { return };
+                let sub = wire::sub_entry(wire::user_moved(user));
                 for id in to {
                     if let Some(s) = self.sessions.get(id) {
-                        s.push_move(user.id, bytes.clone());
+                        s.push_move(user.id, sub.clone());
                     }
                 }
                 return;

@@ -22,6 +22,7 @@ pub mod logic;
 pub mod map_storage;
 pub mod matrix;
 pub mod metrics;
+pub mod move_limiter;
 pub mod mustache;
 pub mod oidc;
 pub mod openapi;
@@ -99,6 +100,7 @@ impl AppState {
                 minimum_distance: config.minimum_distance,
                 group_radius: config.group_radius,
                 max_per_group: config.max_per_group,
+                viewer_budget: config.viewer_budget,
             },
             rooms: Arc::new(ActorRegistry::new()),
             spaces: Arc::new(ActorRegistry::new()),

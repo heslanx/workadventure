@@ -12,6 +12,8 @@ use wa_proto::messages as pb;
 
 use crate::AppState;
 use crate::local_admin;
+use crate::metrics::METRICS;
+use crate::move_limiter::{MoveState, MoveVerdict, MovingTransition};
 use crate::room_actor::{self, RoomCmd, RoomHandle, Social};
 use crate::session::SessionParts;
 use crate::space_actor::{self, SpaceCmd, SpaceHandle};
@@ -41,6 +43,7 @@ struct Logic {
     spaces: HashMap<String, SpaceHandle>,
     recent_joins: HashMap<i32, (String, Instant)>,
     query_tasks: tokio::task::JoinSet<()>,
+    moves: MoveState,
     /// A logged player's saved variables in this room.
     saved: crate::player_variables::Mine,
     /// The same in the room's world, when the room has one.
@@ -69,6 +72,7 @@ pub async fn run(parts: SessionParts, app: AppState) {
         spaces: HashMap::new(),
         recent_joins: HashMap::new(),
         query_tasks: tokio::task::JoinSet::new(),
+        moves: MoveState::new(),
         saved: Default::default(),
         saved_world: None,
         timed: Some(Default::default()),
@@ -225,12 +229,21 @@ impl Logic {
             | M::UpdateChatIdMessage(_)) => self.moderation(m).await,
             M::UserMovesMessage(moves) => {
                 let (Some(user), Some(position)) = (user, moves.position) else { return };
-                self.to_room(RoomCmd::Move {
-                    user,
-                    position: wire::position_from(&position),
-                    viewport: moves.viewport.as_ref().map(wire::viewport_from),
-                })
-                .await;
+                let position = wire::position_from(&position);
+                let viewport = moves.viewport.as_ref().map(wire::viewport_from);
+                let admission = self.moves.judge(position.moving, crate::redis_store::now_ms());
+                if let Some(transition) = admission.transition {
+                    METRICS.moving_socket_changed(transition == MovingTransition::Started);
+                }
+                if admission.verdict == MoveVerdict::Denied {
+                    METRICS.move_denied();
+                }
+                match admission.verdict {
+                    MoveVerdict::Forward => self.to_room(RoomCmd::Move { user, position, viewport }).await,
+                    MoveVerdict::Denied => {
+                        self.to_room(RoomCmd::MoveDenied { user, origin: (position.x, position.y), viewport }).await;
+                    }
+                }
             }
             M::ViewportMessage(v) => {
                 let Some(user) = user else { return };
@@ -310,6 +323,9 @@ impl Logic {
     }
 
     async fn cleanup(&mut self) {
+        if let Some(transition) = self.moves.release() {
+            METRICS.moving_socket_changed(transition == MovingTransition::Started);
+        }
         self.query_tasks.abort_all();
         while self.query_tasks.join_next().await.is_some() {}
         self.leave_all_chat_rooms();

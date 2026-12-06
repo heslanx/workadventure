@@ -2,7 +2,7 @@
 //! CLIENT_DISCONNECTION_RETENTION_MS and be resumed by a new transport (`connectionId` + `lastReceivedNonce`).
 //!
 //! Tasks of a session:
-//! - one **writer** per session: drains the outbox, groups SubMessages into 100 ms batches, numbers frames
+//! - one **writer** per session: drains the outbox, groups SubMessages into batches, numbers frames
 //!   (nonces), keeps them in the bounded resume store and writes them to the current transport;
 //! - one **logic** task per session (`logic.rs`): handles client messages one at a time, in order;
 //! - one **reader** per transport: decodes envelopes, drops replayed nonces, feeds the logic task.
@@ -24,13 +24,12 @@ use wa_proto::messages as pb;
 
 use crate::budget::Budget;
 use crate::metrics::METRICS;
-use crate::outbox::{CloseReason, Frame, Limits, Outbox};
+use crate::outbox::{BatchTiming, CloseReason, Frame, Limits, Outbox, Sub};
 use crate::resume::{ResumeLimits, ResumeStore};
 use crate::wire;
 
 /// Close code after which the front opens a fresh connection (WS_CLOSE_CODE_SESSION_DESTROYED).
 pub const CLOSE_SESSION_DESTROYED: u16 = 4000;
-const BATCH_WINDOW: Duration = Duration::from_millis(100);
 const WS_PING_EVERY: Duration = Duration::from_secs(25);
 /// The front reloads the scene when it gets no batched ping for 100 s.
 const APP_PING_EVERY: Duration = Duration::from_secs(80);
@@ -107,14 +106,20 @@ pub struct SessionParts {
 impl Session {
     /// Creates a session on its first transport and starts its writer and reader. The caller starts the
     /// logic task with the returned parts.
-    pub fn start(info: SessionInfo, socket: WebSocket, retention: Duration, budgets: &Budgets) -> SessionParts {
+    pub fn start(
+        info: SessionInfo,
+        socket: WebSocket,
+        retention: Duration,
+        timing: BatchTiming,
+        budgets: &Budgets,
+    ) -> SessionParts {
         let (sink, stream) = socket.split();
         let (writer_tx, writer_rx) = mpsc::channel(4);
         let (inbox_tx, inbox_rx) = mpsc::channel(INBOX_CAPACITY);
         let (ended_tx, ended_rx) = watch::channel(false);
         let session = Arc::new(Session {
             info,
-            outbox: Outbox::new(Limits::default(), budgets.outboxes.clone()),
+            outbox: Outbox::new(Limits::default(), budgets.outboxes.clone(), timing),
             user_id: OnceLock::new(),
             joined_at: OnceLock::new(),
             last_client_nonce: AtomicU32::new(0),
@@ -125,7 +130,6 @@ impl Session {
             retention,
             resume_budget: budgets.resume.clone(),
         });
-        METRICS.nb_sockets.inc();
         tokio::spawn(writer(session.clone(), sink, writer_rx));
         tokio::spawn(reader(session.clone(), stream, 0));
         SessionParts { session, inbox: inbox_rx, ended: ended_rx }
@@ -155,8 +159,8 @@ impl Session {
         let _ = self.outbox.push(frame);
     }
 
-    pub fn push_move(&self, mover: i32, bytes: Bytes) {
-        let _ = self.outbox.push_move(mover, bytes);
+    pub fn push_move(&self, mover: i32, sub: Sub) {
+        let _ = self.outbox.push_move(mover, sub);
     }
 
     /// Ends the session from the server side: the client is told to start over.
@@ -233,59 +237,61 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
     );
     let mut ws_ping = tokio::time::interval_at(Instant::now() + WS_PING_EVERY, WS_PING_EVERY);
     let mut app_ping = tokio::time::interval_at(Instant::now() + APP_PING_EVERY, APP_PING_EVERY);
-    let mut subs: Vec<Bytes> = Vec::new();
+    let mut subs: Vec<Sub> = Vec::new();
 
     let closed = loop {
-        tokio::select! {
-            biased;
-            Some(cmd) = commands.recv() => {
-                match cmd {
-                    WriterCmd::Attach { sink: new, last_received, reply } => {
-                        if !store.can_resume_after(last_received, std::time::Instant::now()) {
-                            let mut new = new;
-                            let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
-                            let _ = reply.send(false);
-                            continue;
-                        }
-                        if let Some(mut old) = sink.replace(new) {
-                            let _ = old.send(close(1008, "Replaced by a reconnected socket")).await;
-                        }
-                        let _ = reply.send(true);
-                        let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
-                        for frame in missed {
-                            send_frame(&session, &mut sink, frame, SEND_TIMEOUT).await;
-                        }
-                    }
-                    WriterCmd::Detach { generation } => {
-                        if session.generation.load(Ordering::SeqCst) == generation {
-                            sink = None;
-                        }
-                    }
+        if !session.outbox.has_direct() && !session.outbox.is_closed() {
+            let deadline = session.outbox.deadline().map(Instant::from_std);
+            let wait_deadline = async {
+                match deadline {
+                    Some(deadline) => sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
                 }
-                continue;
-            }
-            _ = ws_ping.tick() => {
-                if let Some(s) = &mut sink && s.send(Message::Ping(Bytes::new())).await.is_err() {
-                    sink = None;
-                }
-                continue;
-            }
-            _ = app_ping.tick() => {
-                subs.push(wire::ping_entry());
-            }
-            _ = session.outbox.wait() => {
-                // Batch window: wait for more SubMessages unless something must go out now.
-                if !session.outbox.has_direct() && !session.outbox.is_closed() {
-                    let deadline = Instant::now() + BATCH_WINDOW;
-                    loop {
-                        tokio::select! {
-                            _ = sleep_until(deadline) => break,
-                            _ = session.outbox.wait() => {
-                                if session.outbox.has_direct() || session.outbox.is_closed() { break; }
+            };
+            tokio::pin!(wait_deadline);
+            tokio::select! {
+                biased;
+                Some(cmd) = commands.recv() => {
+                    match cmd {
+                        WriterCmd::Attach { sink: new, last_received, reply } => {
+                            if !store.can_resume_after(last_received, std::time::Instant::now()) {
+                                let mut new = new;
+                                let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
+                                let _ = reply.send(false);
+                                continue;
+                            }
+                            if let Some(mut old) = sink.replace(new) {
+                                let _ = old.send(close(1008, "Replaced by a reconnected socket")).await;
+                            }
+                            let _ = reply.send(true);
+                            let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
+                            for frame in missed {
+                                send_frame(&session, &mut sink, frame, SEND_TIMEOUT).await;
+                            }
+                        }
+                        WriterCmd::Detach { generation } => {
+                            if session.generation.load(Ordering::SeqCst) == generation {
+                                sink = None;
                             }
                         }
                     }
+                    continue;
                 }
+                _ = ws_ping.tick() => {
+                    if let Some(s) = &mut sink && s.send(Message::Ping(Bytes::new())).await.is_err() {
+                        sink = None;
+                    }
+                    continue;
+                }
+                _ = app_ping.tick() => {
+                    let _ = session.outbox.push(Frame::Sub(wire::ping_entry()));
+                }
+                _ = session.outbox.wait() => {
+                    if !session.outbox.has_direct() && !session.outbox.is_closed() {
+                        continue;
+                    }
+                }
+                _ = wait_deadline => {}
             }
         }
 
@@ -295,7 +301,9 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                 Frame::Sub(entry) => subs.push(entry),
                 Frame::Direct(body) => {
                     if !subs.is_empty() {
-                        let batch = wire::batch_body(&std::mem::take(&mut subs));
+                        let entries = std::mem::take(&mut subs);
+                        METRICS.record_sub_messages(&entries);
+                        let batch = wire::batch_body(&entries);
                         nonce += 1;
                         let env = wire::envelope(nonce, &batch);
                         store.add(nonce, env.clone(), std::time::Instant::now());
@@ -309,7 +317,9 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
             }
         }
         if !subs.is_empty() {
-            let batch = wire::batch_body(&std::mem::take(&mut subs));
+            let entries = std::mem::take(&mut subs);
+            METRICS.record_sub_messages(&entries);
+            let batch = wire::batch_body(&entries);
             nonce += 1;
             let env = wire::envelope(nonce, &batch);
             store.add(nonce, env.clone(), std::time::Instant::now());
@@ -327,7 +337,6 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
     if let Some(mut s) = sink {
         let _ = timeout(SEND_TIMEOUT, s.send(close(CLOSE_SESSION_DESTROYED, "Session ended"))).await;
     }
-    METRICS.nb_sockets.dec();
     let _ = session.ended.send(true);
 }
 
@@ -433,7 +442,7 @@ mod tests {
         let (ended, _) = watch::channel(false);
         let session = Session {
             info: SessionInfo::default(),
-            outbox: Outbox::new(Limits::default(), outboxes),
+            outbox: Outbox::new(Limits::default(), outboxes, BatchTiming::DEFAULT),
             user_id: OnceLock::new(),
             joined_at: OnceLock::new(),
             last_client_nonce: AtomicU32::new(0),

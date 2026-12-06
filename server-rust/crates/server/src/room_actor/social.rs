@@ -94,8 +94,7 @@ impl RoomActor {
                     send_follow(self.follows.left(id), &self.sessions);
                     self.room.leave(id, &mut Fanout::new(&mut self.sessions));
                     Fanout::new(&mut self.sessions).variables(changes);
-                    if let Some(s) = self.sessions.remove(&id) {
-                        dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
+                    if let Some(s) = self.remove_session(id) {
                         tell_admins(
                             &mut self.admins,
                             &serde_json::json!({"type": "MemberLeave", "data": {"uuid": s.info.user_uuid}}).to_string(),

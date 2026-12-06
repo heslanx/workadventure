@@ -19,7 +19,7 @@ use wa_proto::messages as pb;
 use crate::AppState;
 use crate::custom_entities;
 use crate::map_storage::{CachedMap, MapChange, MapSlot, Storage};
-use crate::metrics::{METRICS, dec_room_gauge};
+use crate::metrics::METRICS;
 use crate::outbox::Frame;
 use crate::registry::ActorRegistry;
 use crate::room_map;
@@ -53,6 +53,11 @@ pub enum RoomCmd {
     Move {
         user: UserId,
         position: Position,
+        viewport: Option<Viewport>,
+    },
+    MoveDenied {
+        user: UserId,
+        origin: (i32, i32),
         viewport: Option<Viewport>,
     },
     Viewport {
@@ -172,9 +177,15 @@ pub enum RoomApiCmd {
 }
 
 struct SystemClock;
+
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        static STARTED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        u64::try_from(STARTED_AT.get_or_init(std::time::Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -428,6 +439,14 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         details,
     };
     loop {
+        let viewer_delay = a.room.viewer_budget_delay_ms().map(std::time::Duration::from_millis);
+        let viewer_timer = async {
+            match viewer_delay {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(viewer_timer);
         let cmd = tokio::select! {
             cmd = mailbox.recv() => match cmd {
                 Some(cmd) => cmd,
@@ -448,8 +467,14 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
                 }
                 continue;
             }
+            _ = &mut viewer_timer => {
+                a.room.tick_viewer_budgets(&mut Fanout::new(&mut a.sessions));
+                a.metrics();
+                continue;
+            }
         };
         a.handle(cmd).await;
+        a.room.tick_viewer_budgets(&mut Fanout::new(&mut a.sessions));
         a.metrics();
     }
     // Nobody holds a handle on this room any more.
@@ -461,6 +486,12 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
 }
 
 impl RoomActor {
+    fn remove_session(&mut self, user: UserId) -> Option<Arc<Session>> {
+        let session = self.sessions.remove(&user)?;
+        METRICS.room_client_left(&self.url);
+        Some(session)
+    }
+
     async fn handle(&mut self, cmd: RoomCmd) {
         use pb::server_to_client_message::Message as Top;
         match cmd {
@@ -581,11 +612,10 @@ impl RoomActor {
                         pb::DuplicateUserConnectedMessage {},
                     )));
                 }
-                if let Some(old) = joined.replaced.and_then(|id| self.sessions.remove(&id)) {
+                if let Some(old) = joined.replaced.and_then(|id| self.remove_session(id)) {
                     old.end();
-                    dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
                 }
-                METRICS.nb_clients_per_room.with_label_values(&[&self.url]).inc();
+                METRICS.room_client_joined(&self.url);
                 if !self.admins.is_empty() {
                     let name = self.room.user(joined.user_id).map(|u| u.profile.name.clone()).unwrap_or_default();
                     tell_admins(&mut self.admins, &member_join(&session.info, &name, &self.url));
@@ -597,8 +627,7 @@ impl RoomActor {
                 send_follow(self.follows.left(user), &self.sessions);
                 self.room.leave(user, &mut Fanout::new(&mut self.sessions));
                 Fanout::new(&mut self.sessions).variables(changes);
-                if self.sessions.remove(&user).is_some() {
-                    dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
+                if self.remove_session(user).is_some() {
                     tell_admins(
                         &mut self.admins,
                         &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}})
@@ -615,6 +644,12 @@ impl RoomActor {
                 }
                 if from.is_some() {
                     out.variables(self.variables.moved(from, self.room.position_of(user)));
+                }
+            }
+            RoomCmd::MoveDenied { user, origin, viewport } => {
+                self.room.set_viewer_origin(user, origin);
+                if let Some(v) = viewport {
+                    self.room.set_viewport(user, v, &mut Fanout::new(&mut self.sessions));
                 }
             }
             RoomCmd::Viewport { user, viewport } => {

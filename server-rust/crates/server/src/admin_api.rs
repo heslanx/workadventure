@@ -378,10 +378,13 @@ mod tests {
         let app = axum::Router::new()
             .route("/api/map", axum::routing::get(|| async { (axum::http::StatusCode::OK, "not-json") }))
             .route("/api/room/access", axum::routing::get(|| async { (axum::http::StatusCode::OK, "not-json") }));
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
         let admin = AdminApi::with(&base, "test", json!({}), reqwest::Client::new());
 
-        let answer = admin.map_details("http://play.test/room", Some(("alice", Some("secret-access-token"))), None).await;
+        let answer =
+            admin.map_details("http://play.test/room", Some(("alice", Some("secret-access-token"))), None).await;
         let details = answer["details"].as_str().unwrap();
         assert!(!details.contains("secret-access-token"), "{details}");
 

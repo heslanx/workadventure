@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::geometry::{Position, Viewport, ZoneKey, ZoneRect, distance, viewport_zones, zone_of};
 use crate::spatial::Grid;
 use crate::user::{Appearance, Availability, DetailsChange, Profile};
+use crate::viewer_budget::{MoveDelivery, PeerSnapshot, Seat, ViewerBudgets, ViewerLimits};
 
 pub type UserId = i32;
 pub type GroupId = i32;
@@ -20,6 +21,10 @@ pub type GroupId = i32;
 /// Time source, for the bubble space names.
 pub trait Clock: Send {
     fn now_ms(&self) -> u64;
+
+    fn monotonic_ms(&self) -> u64 {
+        self.now_ms()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,11 +35,12 @@ pub struct RoomConfig {
     pub group_radius: f64,
     /// MAX_PER_GROUP.
     pub max_per_group: usize,
+    pub viewer_budget: Option<ViewerLimits>,
 }
 
 impl Default for RoomConfig {
     fn default() -> Self {
-        Self { minimum_distance: 64.0, group_radius: 48.0, max_per_group: 4 }
+        Self { minimum_distance: 64.0, group_radius: 48.0, max_per_group: 4, viewer_budget: None }
     }
 }
 
@@ -44,6 +50,7 @@ pub struct User {
     pub profile: Profile,
     pub position: Position,
     pub appearance: Appearance,
+    move_version: u64,
     pub group: Option<GroupId>,
     zone: ZoneKey,
     watched: Option<ZoneRect>,
@@ -66,6 +73,24 @@ pub struct Group {
     /// The space the members join for audio/video.
     pub space_name: String,
     zone: ZoneKey,
+    announced: GroupDescriptor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupDescriptor {
+    group_size: usize,
+    locked: bool,
+    user_ids: Vec<UserId>,
+}
+
+impl GroupDescriptor {
+    fn from_group(group: &Group) -> Self {
+        Self { group_size: group.users.len(), locked: group.locked, user_ids: group.users.clone() }
+    }
+
+    fn differs_beyond_position(&self, newer: &Self) -> bool {
+        self.group_size != newer.group_size || self.locked != newer.locked || self.user_ids != newer.user_ids
+    }
 }
 
 #[derive(Debug, Default)]
@@ -133,6 +158,7 @@ pub struct Room {
     users_by_tab: HashMap<(String, String), UserId>,
     groups: HashMap<GroupId, Group>,
     zones: HashMap<ZoneKey, Zone>,
+    viewer_budgets: Option<ViewerBudgets>,
     user_grid: Grid<UserId>,
     group_grid: Grid<GroupId>,
     next_user_id: UserId,
@@ -149,6 +175,7 @@ fn emit(sink: &mut impl Sink, to: &[UserId], event: Event<'_>) {
 impl Room {
     pub fn new(url: impl Into<String>, config: RoomConfig, clock: Box<dyn Clock>) -> Self {
         let cell = config.minimum_distance.max(config.group_radius);
+        let viewer_budgets = config.viewer_budget.map(ViewerBudgets::new);
         Self {
             url: url.into(),
             config,
@@ -158,6 +185,7 @@ impl Room {
             users_by_tab: HashMap::new(),
             groups: HashMap::new(),
             zones: HashMap::new(),
+            viewer_budgets,
             user_grid: Grid::new(cell),
             group_grid: Grid::new(cell),
             next_user_id: 1,
@@ -244,6 +272,7 @@ impl Room {
                 variables: req.variables,
                 ..Appearance::default()
             },
+            move_version: 0,
             group: None,
             zone,
             watched: None,
@@ -255,6 +284,9 @@ impl Room {
         self.user_grid.set(id, f64::from(user.position.x), f64::from(user.position.y));
         self.users.insert(id, user);
         self.zones.entry(zone).or_default().users.insert(id);
+        if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.add_viewer(id);
+        }
 
         emit(sink, &[id], Event::RoomJoined(&self.users[&id]));
         self.notify_user_entered(id, None, sink);
@@ -284,10 +316,16 @@ impl Room {
                 self.users_by_tab.remove(&key);
             }
         }
-        if let Some(zone) = self.zones.get_mut(&user.zone) {
+        let watchers = self.zones.get_mut(&user.zone).map_or_else(Vec::new, |zone| {
             zone.users.remove(&id);
-            let to: Vec<UserId> = zone.watchers.iter().copied().filter(|w| *w != id).collect();
-            emit(sink, &to, Event::UserLeft(id));
+            zone.watchers.iter().copied().filter(|watcher| *watcher != id).collect()
+        });
+        if self.viewer_budgets.is_none() {
+            emit(sink, &watchers, Event::UserLeft(id));
+        } else {
+            for watcher in watchers {
+                self.notify_peer_left(watcher, id, sink);
+            }
         }
         self.release_zone(user.zone);
         if let Some(rect) = user.watched {
@@ -298,19 +336,77 @@ impl Room {
                 self.release_zone(z);
             }
         }
+        if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.remove_viewer(id);
+        }
+    }
+
+    fn emit_peer_joined(&self, viewer: UserId, peer: UserId, sink: &mut impl Sink) {
+        let Some(user) = self.users.get(&peer) else { return };
+        emit(sink, &[viewer], Event::UserJoined(user));
+        if self.viewer_budgets.as_ref().and_then(|budgets| budgets.seat(viewer, peer)) == Some(Seat::Reduced)
+            && user.position.moving
+        {
+            emit(sink, &[viewer], Event::UserMoved(user));
+        }
+    }
+
+    fn notify_peer_joined(&mut self, viewer: UserId, peer: UserId, sink: &mut impl Sink) {
+        if let Some(budgets) = &mut self.viewer_budgets {
+            let change = budgets.enter_peer(viewer, peer, self.clock.monotonic_ms());
+            if change.is_some_and(|change| change.to.in_scene()) {
+                self.emit_peer_joined(viewer, peer, sink);
+            }
+        } else {
+            self.emit_peer_joined(viewer, peer, sink);
+        }
+    }
+
+    fn notify_peer_left(&mut self, viewer: UserId, peer: UserId, sink: &mut impl Sink) {
+        let known = if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.leave_peer(viewer, peer, self.clock.monotonic_ms()).is_some()
+        } else {
+            true
+        };
+        if known {
+            emit(sink, &[viewer], Event::UserLeft(peer));
+        }
+    }
+
+    fn notify_peer_moved(&mut self, viewer: UserId, peer: UserId, sink: &mut impl Sink) {
+        let Some(user) = self.users.get(&peer) else { return };
+        let (version, moving) = (user.move_version, user.position.moving);
+        let delivery = self.viewer_budgets.as_mut().map(|budgets| budgets.move_peer(viewer, peer, version, moving));
+        if delivery.is_none() || delivery == Some(MoveDelivery::Immediate) {
+            emit(sink, &[viewer], Event::UserMoved(&self.users[&peer]));
+        }
     }
 
     pub fn move_user(&mut self, id: UserId, position: Position, sink: &mut impl Sink) {
         let Some(user) = self.users.get_mut(&id) else { return };
         let old_zone = user.zone;
         user.position = position;
+        user.move_version = user.move_version.saturating_add(1);
         let new_zone = zone_of(f64::from(position.x), f64::from(position.y));
         self.user_grid.set(id, f64::from(position.x), f64::from(position.y));
+        let now_ms = self.clock.monotonic_ms();
+        if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.set_origin(id, (position.x, position.y), now_ms);
+        }
         if new_zone == old_zone {
-            let user = &self.users[&id];
-            if let Some(zone) = self.zones.get(&new_zone) {
-                let to: Vec<UserId> = zone.watchers.iter().copied().filter(|w| *w != id).collect();
-                emit(sink, &to, Event::UserMoved(user));
+            let to: Vec<UserId> = self
+                .zones
+                .get(&new_zone)
+                .into_iter()
+                .flat_map(|zone| zone.watchers.iter().copied())
+                .filter(|watcher| *watcher != id)
+                .collect();
+            if self.viewer_budgets.is_none() {
+                emit(sink, &to, Event::UserMoved(&self.users[&id]));
+            } else {
+                for watcher in to {
+                    self.notify_peer_moved(watcher, id, sink);
+                }
             }
         } else {
             self.users.get_mut(&id).expect("checked above").zone = new_zone;
@@ -330,6 +426,13 @@ impl Room {
         let Some((rect, _cropped)) = viewport_zones(&viewport) else { return false };
         let Some(user) = self.users.get_mut(&id) else { return false };
         let old = user.watched.replace(rect);
+        if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.set_viewport_center(
+                id,
+                (viewport.left, viewport.top, viewport.right, viewport.bottom),
+                self.clock.monotonic_ms(),
+            );
+        }
         if old == Some(rect) {
             return true;
         }
@@ -337,16 +440,19 @@ impl Room {
             if old.is_some_and(|o| o.contains(z)) {
                 continue;
             }
-            let zone = self.zones.entry(z).or_default();
-            zone.watchers.insert(id);
-            let zone = &self.zones[&z];
-            for u in &zone.users {
-                if *u != id {
-                    emit(sink, &[id], Event::UserJoined(&self.users[u]));
-                }
+            let (users, groups) = {
+                let zone = self.zones.entry(z).or_default();
+                zone.watchers.insert(id);
+                (
+                    zone.users.iter().copied().filter(|user| *user != id).collect::<Vec<_>>(),
+                    zone.groups.iter().copied().collect::<Vec<_>>(),
+                )
+            };
+            for peer in users {
+                self.notify_peer_joined(id, peer, sink);
             }
-            for g in &zone.groups {
-                emit(sink, &[id], Event::GroupUpdated(&self.groups[g]));
+            for group in groups {
+                emit(sink, &[id], Event::GroupUpdated(&self.groups[&group]));
             }
         }
         if let Some(old) = old {
@@ -356,19 +462,72 @@ impl Room {
                 }
                 let Some(zone) = self.zones.get_mut(&z) else { continue };
                 zone.watchers.remove(&id);
-                let zone = &self.zones[&z];
-                for u in &zone.users {
-                    if *u != id {
-                        emit(sink, &[id], Event::UserLeft(*u));
-                    }
+                let (users, groups) = (
+                    zone.users.iter().copied().filter(|user| *user != id).collect::<Vec<_>>(),
+                    zone.groups.iter().copied().collect::<Vec<_>>(),
+                );
+                for peer in users {
+                    self.notify_peer_left(id, peer, sink);
                 }
-                for g in &zone.groups {
-                    emit(sink, &[id], Event::GroupDeleted(*g));
+                for group in groups {
+                    emit(sink, &[id], Event::GroupDeleted(group));
                 }
                 self.release_zone(z);
             }
         }
         true
+    }
+
+    pub fn set_viewer_origin(&mut self, id: UserId, point: (i32, i32)) {
+        let now_ms = self.clock.monotonic_ms();
+        if let Some(budgets) = &mut self.viewer_budgets {
+            budgets.set_origin(id, point, now_ms);
+        }
+    }
+
+    pub fn viewer_budget_deadline_ms(&self) -> Option<u64> {
+        self.viewer_budgets.as_ref().and_then(ViewerBudgets::next_deadline)
+    }
+
+    pub fn viewer_budget_delay_ms(&self) -> Option<u64> {
+        let now_ms = self.clock.monotonic_ms();
+        self.viewer_budget_deadline_ms().map(|deadline| deadline.saturating_sub(now_ms))
+    }
+
+    pub fn tick_viewer_budgets(&mut self, sink: &mut impl Sink) {
+        let now_ms = self.clock.monotonic_ms();
+        let due = self.viewer_budgets.as_mut().map_or_else(Vec::new, |budgets| budgets.due_viewers(now_ms));
+        for viewer in due {
+            let peer_ids = self.viewer_budgets.as_ref().map_or_else(Vec::new, |budgets| budgets.peer_ids(viewer));
+            let peers = peer_ids
+                .into_iter()
+                .filter_map(|user_id| {
+                    let user = self.users.get(&user_id)?;
+                    Some(PeerSnapshot {
+                        user_id,
+                        x: f64::from(user.position.x),
+                        y: f64::from(user.position.y),
+                        moving: user.position.moving,
+                        move_version: user.move_version,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let Some(tick) = self.viewer_budgets.as_mut().map(|budgets| budgets.tick(viewer, &peers, now_ms)) else {
+                continue;
+            };
+            for change in tick.seat_changes {
+                match (change.from, change.to) {
+                    (Seat::Out, Seat::Reduced | Seat::Full) => self.emit_peer_joined(viewer, change.user_id, sink),
+                    (Seat::Reduced | Seat::Full, Seat::Out) => emit(sink, &[viewer], Event::UserLeft(change.user_id)),
+                    _ => {}
+                }
+            }
+            for (peer, version) in tick.moves {
+                if let Some(user) = self.users.get(&peer).filter(|user| user.move_version == version) {
+                    emit(sink, &[viewer], Event::UserMoved(user));
+                }
+            }
+        }
     }
 
     pub fn update_details(&mut self, id: UserId, change: DetailsChange, sink: &mut impl Sink) {
@@ -416,12 +575,25 @@ impl Room {
         emit(sink, &to, Event::Emote(id, emote));
     }
 
+    fn refresh_group_descriptor(&mut self, id: GroupId) -> bool {
+        let group = self.groups.get_mut(&id).expect("group exists");
+        let newer = GroupDescriptor::from_group(group);
+        let changed = group.announced.differs_beyond_position(&newer);
+        group.announced = newer;
+        changed
+    }
+
     /// lockGroupPromptMessage: a locked bubble takes nobody in; those who see its zone are told.
     pub fn lock_group(&mut self, id: UserId, lock: bool, sink: &mut impl Sink) {
         let Some(g) = self.users.get(&id).and_then(|u| u.group) else { return };
-        let Some(group) = self.groups.get_mut(&g) else { return };
-        group.locked = lock;
-        let zone = group.zone;
+        let zone = {
+            let Some(group) = self.groups.get_mut(&g) else { return };
+            group.locked = lock;
+            group.zone
+        };
+        if !self.refresh_group_descriptor(g) {
+            return;
+        }
         let to: Vec<UserId> = self.watchers(zone).collect();
         emit(sink, &to, Event::GroupUpdated(&self.groups[&g]));
     }
@@ -453,17 +625,36 @@ impl Room {
 
     /// The user is now in its zone (coming from `from`): watchers who also saw the old zone see a move, the
     /// others a newcomer.
-    fn notify_user_entered(&self, id: UserId, from: Option<ZoneKey>, sink: &mut impl Sink) {
-        let user = &self.users[&id];
-        let (moved, joined): (Vec<UserId>, Vec<UserId>) =
-            self.watchers(user.zone).filter(|w| *w != id).partition(|w| from.is_some_and(|f| self.is_watching(*w, f)));
-        emit(sink, &moved, Event::UserMoved(user));
-        emit(sink, &joined, Event::UserJoined(user));
+    fn notify_user_entered(&mut self, id: UserId, from: Option<ZoneKey>, sink: &mut impl Sink) {
+        let (moved, joined): (Vec<UserId>, Vec<UserId>) = {
+            let user = &self.users[&id];
+            self.watchers(user.zone)
+                .filter(|watcher| *watcher != id)
+                .partition(|watcher| from.is_some_and(|zone| self.is_watching(*watcher, zone)))
+        };
+        if self.viewer_budgets.is_none() {
+            let user = &self.users[&id];
+            emit(sink, &moved, Event::UserMoved(user));
+            emit(sink, &joined, Event::UserJoined(user));
+            return;
+        }
+        for viewer in moved {
+            self.notify_peer_moved(viewer, id, sink);
+        }
+        for viewer in joined {
+            self.notify_peer_joined(viewer, id, sink);
+        }
     }
 
-    fn notify_user_left_zone(&self, id: UserId, from: ZoneKey, to: ZoneKey, sink: &mut impl Sink) {
+    fn notify_user_left_zone(&mut self, id: UserId, from: ZoneKey, to: ZoneKey, sink: &mut impl Sink) {
         let left: Vec<UserId> = self.watchers(from).filter(|w| *w != id && !self.is_watching(*w, to)).collect();
-        emit(sink, &left, Event::UserLeft(id));
+        if self.viewer_budgets.is_none() {
+            emit(sink, &left, Event::UserLeft(id));
+            return;
+        }
+        for viewer in left {
+            self.notify_peer_left(viewer, id, sink);
+        }
     }
 
     // ---------------------------------------------------------------- bubbles
@@ -550,7 +741,16 @@ impl Room {
         let space_name = format!("{}#{}#{}", self.url, id, self.clock.now_ms());
         self.groups.insert(
             id,
-            Group { id, users: Vec::new(), x: 0.0, y: 0.0, locked: false, space_name, zone: ZoneKey { i: 0, j: 0 } },
+            Group {
+                id,
+                users: Vec::new(),
+                x: 0.0,
+                y: 0.0,
+                locked: false,
+                space_name,
+                zone: ZoneKey { i: 0, j: 0 },
+                announced: GroupDescriptor { group_size: 0, locked: false, user_ids: Vec::new() },
+            },
         );
         // The group has no position yet: unlike a later join, nobody is told about its members now (the back's
         // groupUsersUpdate went to a NaN zone). GroupUpdated below carries them.
@@ -565,12 +765,15 @@ impl Room {
         (group.x, group.y, group.zone) = (x, y, zone);
         self.group_grid.set(id, x, y);
         self.zones.entry(zone).or_default().groups.insert(id);
+        self.refresh_group_descriptor(id);
         let to: Vec<UserId> = self.watchers(zone).collect();
         emit(sink, &to, Event::GroupUpdated(&self.groups[&id]));
     }
 
     fn group_join(&mut self, g: GroupId, id: UserId, sink: &mut impl Sink) {
-        self.groups.get_mut(&g).expect("group exists").users.push(id);
+        let group = self.groups.get_mut(&g).expect("group exists");
+        group.users.push(id);
+        group.announced.user_ids = group.users.clone();
         self.users.get_mut(&id).expect("user exists").group = Some(g);
         let group = &self.groups[&g];
         emit(sink, &[id], Event::JoinGroupSpace(group));
@@ -585,11 +788,13 @@ impl Room {
         if !self.groups[&g].users.is_empty() {
             self.group_update_position(g, sink);
         }
-        let group = &self.groups[&g];
-        emit(sink, &[id], Event::LeaveGroupSpace(&group.space_name));
+        emit(sink, &[id], Event::LeaveGroupSpace(&self.groups[&g].space_name));
         if !destroying {
-            let to: Vec<UserId> = self.watchers(group.zone).collect();
-            emit(sink, &to, Event::GroupUsersUpdated(group));
+            let group = self.groups.get_mut(&g).expect("group exists");
+            group.announced.user_ids = group.users.clone();
+            let zone = group.zone;
+            let to: Vec<UserId> = self.watchers(zone).collect();
+            emit(sink, &to, Event::GroupUsersUpdated(&self.groups[&g]));
         }
     }
 
@@ -622,6 +827,7 @@ impl Room {
         let old_zone = group.zone;
         (group.x, group.y, group.zone) = (x, y, new_zone);
         self.group_grid.set(g, x, y);
+        let descriptor_changed = self.refresh_group_descriptor(g);
         if new_zone != old_zone {
             if let Some(z) = self.zones.get_mut(&old_zone) {
                 z.groups.remove(&g);
@@ -631,8 +837,10 @@ impl Room {
             emit(sink, &gone, Event::GroupDeleted(g));
             self.release_zone(old_zone);
         }
-        let to: Vec<UserId> = self.watchers(new_zone).collect();
-        emit(sink, &to, Event::GroupUpdated(&self.groups[&g]));
+        if new_zone != old_zone || descriptor_changed {
+            let to: Vec<UserId> = self.watchers(new_zone).collect();
+            emit(sink, &to, Event::GroupUpdated(&self.groups[&g]));
+        }
     }
 
     /// Group.searchForNearbyUsers. The back searched the 3x3 zones around zone (i/320, j/320), i.e. always
@@ -663,4 +871,18 @@ impl Room {
 enum Closest {
     User(UserId),
     Group(GroupId),
+}
+
+#[cfg(test)]
+mod group_descriptor_tests {
+    use super::*;
+
+    #[test]
+    fn group_descriptor_checks_size_lock_and_ordered_user_ids() {
+        let original = GroupDescriptor { group_size: 2, locked: false, user_ids: vec![4, 7] };
+        assert!(!original.differs_beyond_position(&original));
+        assert!(original.differs_beyond_position(&GroupDescriptor { group_size: 3, ..original.clone() }));
+        assert!(original.differs_beyond_position(&GroupDescriptor { locked: true, ..original.clone() }));
+        assert!(original.differs_beyond_position(&GroupDescriptor { user_ids: vec![7, 4], ..original }));
+    }
 }

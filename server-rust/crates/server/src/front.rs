@@ -785,7 +785,8 @@ mod tests {
     #[test]
     fn the_canonical_link_drops_the_query_string() {
         // Master 0694ac8557.
-        let tpl = Template::parse(r#"<link rel="canonical" href="{{{ canonicalUrl }}}"><meta content="{{{ url }}}">"#).unwrap();
+        let tpl = Template::parse(r#"<link rel="canonical" href="{{{ canonicalUrl }}}"><meta content="{{{ url }}}">"#)
+            .unwrap();
         let mut ctx = Context::new();
         insert_page_urls(&mut ctx, "https://play.test/_/global/maps.test/a.json?utm_source=mail#x".to_owned());
         assert_eq!(

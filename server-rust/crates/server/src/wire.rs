@@ -12,19 +12,60 @@ use wa_core::space::SpaceUser;
 use wa_core::user::{Availability, DetailsChange, PlayerVariable, Say, Texture};
 use wa_proto::messages as pb;
 
-use crate::outbox::Frame;
+use crate::outbox::{Frame, Sub, SubCue};
 
 // ------------------------------------------------------------------ frames
 
-/// A `SubMessage` as a `BatchMessage.payload` entry (field 2): tag, length, body.
-pub fn sub(message: pb::sub_message::Message) -> Frame {
+/// Writes a `BatchMessage.payload` entry: field 2's tag, length, and `SubMessage` body.
+pub(crate) fn sub_entry(message: pb::sub_message::Message) -> Sub {
+    let (kind, cue) = sub_metadata(&message);
     let sub = pb::SubMessage { message: Some(message) };
     let len = sub.encoded_len();
     let mut buf = BytesMut::with_capacity(1 + encoded_len_varint(len as u64) + len);
     encode_key(2, WireType::LengthDelimited, &mut buf);
     encode_varint(len as u64, &mut buf);
     sub.encode_raw(&mut buf);
-    Frame::Sub(buf.freeze())
+    Sub::new(buf.freeze(), kind, cue)
+}
+
+pub fn sub(message: pb::sub_message::Message) -> Frame {
+    Frame::Sub(sub_entry(message))
+}
+
+fn sub_metadata(message: &pb::sub_message::Message) -> (&'static str, SubCue) {
+    use pb::sub_message::Message as M;
+    match message {
+        M::UserMovedMessage(m) => (
+            "userMovedMessage",
+            if m.position.as_ref().is_some_and(|position| !position.moving) { SubCue::Urgent } else { SubCue::Plain },
+        ),
+        M::GroupUpdateMessage(m) => ("groupUpdateMessage", SubCue::GroupUpdate(m.group_id)),
+        M::GroupDeleteMessage(m) => ("groupDeleteMessage", SubCue::GroupBoundary(m.group_id)),
+        M::UserJoinedMessage(_) => ("userJoinedMessage", SubCue::Plain),
+        M::UserLeftMessage(_) => ("userLeftMessage", SubCue::Urgent),
+        M::ItemEventMessage(_) => ("itemEventMessage", SubCue::Plain),
+        M::EmoteEventMessage(_) => ("emoteEventMessage", SubCue::Plain),
+        M::VariableMessage(_) => ("variableMessage", SubCue::Plain),
+        M::ErrorMessage(_) => ("errorMessage", SubCue::Plain),
+        M::PlayerDetailsUpdatedMessage(_) => ("playerDetailsUpdatedMessage", SubCue::Plain),
+        M::PingMessage(_) => ("pingMessage", SubCue::Plain),
+        M::EditMapCommandMessage(_) => ("editMapCommandMessage", SubCue::Plain),
+        M::AddSpaceUserMessage(_) => ("addSpaceUserMessage", SubCue::Plain),
+        M::UpdateSpaceUserMessage(_) => ("updateSpaceUserMessage", SubCue::Plain),
+        M::RemoveSpaceUserMessage(_) => ("removeSpaceUserMessage", SubCue::Plain),
+        M::ReceivedEventMessage(_) => ("receivedEventMessage", SubCue::Plain),
+        M::UpdateSpaceMetadataMessage(_) => ("updateSpaceMetadataMessage", SubCue::Plain),
+        M::GroupUsersUpdateMessage(m) => ("groupUsersUpdateMessage", SubCue::GroupBoundary(m.group_id)),
+        M::KickOffMessage(_) => ("kickOffMessage", SubCue::Plain),
+        M::PublicEvent(_) => ("publicEvent", SubCue::Plain),
+        M::PrivateEvent(_) => ("privateEvent", SubCue::Plain),
+        M::SpaceDestroyedMessage(_) => ("spaceDestroyedMessage", SubCue::Plain),
+        M::InitSpaceUsersMessage(_) => ("initSpaceUsersMessage", SubCue::Plain),
+        M::AreaPropertyVariableMessage(_) => ("areaPropertyVariableMessage", SubCue::Plain),
+        M::DuplicateUserConnectedMessage(_) => ("duplicateUserConnectedMessage", SubCue::Plain),
+        M::EntityMessage(_) => ("entityMessage", SubCue::Plain),
+        M::SpaceStatePatchMessage(_) => ("spaceStatePatchMessage", SubCue::Plain),
+    }
 }
 
 /// A top-level `ServerToClientMessage`.
@@ -41,13 +82,13 @@ pub fn answer_error(id: i32, message: impl Into<String>) -> Frame {
 }
 
 /// `ServerToClientMessage{batchMessage{event: "", payload}}` from pre-encoded payload entries.
-pub fn batch_body(entries: &[Bytes]) -> Bytes {
-    let batch_len: usize = entries.iter().map(Bytes::len).sum();
+pub fn batch_body(entries: &[Sub]) -> Bytes {
+    let batch_len: usize = entries.iter().map(|entry| entry.bytes.len()).sum();
     let mut buf = BytesMut::with_capacity(batch_len + 6);
     encode_key(1, WireType::LengthDelimited, &mut buf);
     encode_varint(batch_len as u64, &mut buf);
-    for e in entries {
-        buf.put_slice(e);
+    for entry in entries {
+        buf.put_slice(&entry.bytes);
     }
     buf.freeze()
 }
@@ -63,11 +104,8 @@ pub fn envelope(nonce: u32, server_to_client: &[u8]) -> Bytes {
     buf.freeze()
 }
 
-pub fn ping_entry() -> Bytes {
-    match sub(pb::sub_message::Message::PingMessage(pb::PingMessage {})) {
-        Frame::Sub(b) => b,
-        Frame::Direct(_) => unreachable!("sub() builds a Sub"),
-    }
+pub fn ping_entry() -> Sub {
+    sub_entry(pb::sub_message::Message::PingMessage(pb::PingMessage {}))
 }
 
 // ------------------------------------------------------------------ core <-> protobuf
@@ -378,12 +416,9 @@ mod tests {
 
     #[test]
     fn a_hand_built_batch_decodes_like_a_prost_one() {
-        let entries: Vec<Bytes> = [1, 2]
+        let entries: Vec<Sub> = [1, 2]
             .into_iter()
-            .map(|id| match sub(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })) {
-                Frame::Sub(b) => b,
-                Frame::Direct(_) => unreachable!(),
-            })
+            .map(|id| sub_entry(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })))
             .collect();
         let frame = envelope(7, &batch_body(&entries));
         let decoded = pb::PusherToFrontWebSocketMessage::decode(frame).unwrap();
@@ -397,6 +432,41 @@ mod tests {
             batch.payload[1].message,
             Some(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: 2 }))
         );
+    }
+
+    #[test]
+    fn sub_metadata_marks_urgent_moves_and_group_state_boundaries() {
+        let moving = sub_entry(pb::sub_message::Message::UserMovedMessage(pb::UserMovedMessage {
+            user_id: 1,
+            position: Some(pb::PositionMessage { moving: true, ..Default::default() }),
+        }));
+        assert_eq!(moving.kind, "userMovedMessage");
+        assert_eq!(moving.cue, SubCue::Plain);
+
+        let stopped = sub_entry(pb::sub_message::Message::UserMovedMessage(pb::UserMovedMessage {
+            user_id: 1,
+            position: Some(pb::PositionMessage { moving: false, ..Default::default() }),
+        }));
+        assert_eq!(stopped.kind, "userMovedMessage");
+        assert_eq!(stopped.cue, SubCue::Urgent);
+
+        let left = sub_entry(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: 1 }));
+        assert_eq!(left.cue, SubCue::Urgent);
+
+        let update = sub_entry(pb::sub_message::Message::GroupUpdateMessage(pb::GroupUpdateMessage {
+            group_id: 42,
+            ..Default::default()
+        }));
+        assert_eq!(update.kind, "groupUpdateMessage");
+        assert_eq!(update.cue, SubCue::GroupUpdate(42));
+
+        let deleted = sub_entry(pb::sub_message::Message::GroupDeleteMessage(pb::GroupDeleteMessage { group_id: 42 }));
+        let members = sub_entry(pb::sub_message::Message::GroupUsersUpdateMessage(pb::GroupUsersUpdateMessage {
+            group_id: 42,
+            user_ids: Vec::new(),
+        }));
+        assert_eq!(deleted.cue, SubCue::GroupBoundary(42));
+        assert_eq!(members.cue, SubCue::GroupBoundary(42));
     }
 
     #[test]

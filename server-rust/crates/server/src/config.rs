@@ -5,6 +5,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use wa_core::viewer_budget::ViewerLimits;
+
+use crate::outbox::BatchTiming;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     // --- HTTP ---
@@ -21,6 +25,8 @@ pub struct Config {
     // --- WebSocket ---
     pub socket_idle_timer: Duration,
     pub client_disconnection_retention: Duration,
+    pub batch: BatchTiming,
+    pub viewer_budget: Option<ViewerLimits>,
     /// SERVER_OUTBOX_BUDGET_MB: what all the outbound queues may hold together (new, default 256).
     pub outbox_budget: usize,
     /// SERVER_RESUME_BUDGET_MB: what all the resume buffers may hold together (new, default 256).
@@ -98,6 +104,17 @@ impl Env {
         }
     }
 
+    pub fn saturating_digits(&mut self, name: &str, default: u64) -> u64 {
+        match self.str(name) {
+            None => default,
+            Some(v) if v.bytes().all(|byte| byte.is_ascii_digit()) => v.parse::<u64>().unwrap_or(u64::MAX),
+            Some(_) => {
+                self.errors.push(format!("{name}: expected ASCII digits"));
+                default
+            }
+        }
+    }
+
     /// Like `BoolAsString`: "true"/"1" and "false"/"0".
     pub fn bool(&mut self, name: &str, default: bool) -> bool {
         match self.str(name).as_deref() {
@@ -122,6 +139,14 @@ impl Config {
         let prometheus_port = env.number("PROMETHEUS_PORT", 0);
         let pusher_url = env.str("PUSHER_URL").unwrap_or_default();
         let assets_url = env.str("ASSETS_URL").map(|u| u.trim_end_matches('/').to_owned());
+        let viewer_budget_enabled = env.bool("PUSHER_VIEWER_BUDGET_ENABLED", false);
+        let full_rate_peers = env.saturating_digits("PUSHER_VIEWER_FULL_RATE_PEERS", 150);
+        let max_peers = env.saturating_digits("PUSHER_VIEWER_MAX_PEERS", 400);
+        let viewer_budget = viewer_budget_enabled.then(|| ViewerLimits::new(full_rate_peers, max_peers));
+        let batch = BatchTiming::new(
+            env.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100),
+            env.saturating_digits("PUSHER_BATCH_EARLY_FLUSH_MS", 0),
+        );
         let config = Config {
             http_port,
             prometheus_port: if prometheus_port == http_port { 0 } else { prometheus_port },
@@ -132,6 +157,8 @@ impl Config {
             client_disconnection_retention: Duration::from_millis(
                 env.number("CLIENT_DISCONNECTION_RETENTION_MS", 30_000),
             ),
+            batch,
+            viewer_budget,
             outbox_budget: env.number::<usize>("SERVER_OUTBOX_BUDGET_MB", 256) * 1024 * 1024,
             resume_budget: env.number::<usize>("SERVER_RESUME_BUDGET_MB", 256) * 1024 * 1024,
             minimum_distance: env.number("MINIMUM_DISTANCE", 64.0),
@@ -179,6 +206,72 @@ mod tests {
         assert_eq!(c.max_per_group, 4);
         assert_eq!(c.socket_idle_timer, Duration::from_secs(120));
         assert_eq!(c.client_disconnection_retention, Duration::from_secs(30));
+        assert_eq!(c.batch, BatchTiming::DEFAULT);
+        assert_eq!(c.viewer_budget, None);
+    }
+
+    #[test]
+    fn digit_settings_accept_digits_and_saturate_overflow() {
+        let mut empty = env(&[("LIMIT", "")]);
+        assert_eq!(empty.saturating_digits("LIMIT", 42), 42);
+        assert!(empty.errors.is_empty());
+
+        for (value, expected) in [
+            ("0", 0),
+            ("007", 7),
+            ("18446744073709551615", u64::MAX),
+            ("18446744073709551616", u64::MAX),
+            ("999999999999999999999999999999", u64::MAX),
+        ] {
+            let mut input = env(&[("LIMIT", value)]);
+            assert_eq!(input.saturating_digits("LIMIT", 42), expected, "input {value}");
+            assert!(input.errors.is_empty(), "input {value}: {:?}", input.errors);
+        }
+    }
+
+    #[test]
+    fn digit_settings_reject_non_ascii_digit_strings() {
+        for value in [" 5", "+5", "-1", "1.5", "1e3", "abc", "５"] {
+            let mut input = env(&[("PUSHER_BATCH_INTERVAL_MS", value)]);
+            assert_eq!(input.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100), 100);
+            assert_eq!(input.errors, ["PUSHER_BATCH_INTERVAL_MS: expected ASCII digits"], "input {value}");
+        }
+    }
+
+    #[test]
+    fn slice_a_settings_use_defaults_and_apply_typed_bounds() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.batch, BatchTiming::DEFAULT);
+        assert_eq!(defaults.viewer_budget, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_VIEWER_BUDGET_ENABLED", "1"),
+            ("PUSHER_VIEWER_FULL_RATE_PEERS", "500"),
+            ("PUSHER_VIEWER_MAX_PEERS", "400"),
+            ("PUSHER_BATCH_INTERVAL_MS", "100"),
+            ("PUSHER_BATCH_EARLY_FLUSH_MS", "500"),
+        ]))
+        .unwrap();
+        let limits = configured.viewer_budget.unwrap();
+        assert_eq!(limits.full_rate_peers(), 400);
+        assert_eq!(limits.max_peers(), 400);
+        assert_eq!(configured.batch.interval_ms(), 100);
+        assert_eq!(configured.batch.early_flush_ms(), 100);
+    }
+
+    #[test]
+    fn slice_a_limits_are_validated_when_viewer_budget_is_disabled() {
+        let errors = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_VIEWER_BUDGET_ENABLED", "false"),
+            ("PUSHER_VIEWER_MAX_PEERS", " 5"),
+            ("PUSHER_BATCH_INTERVAL_MS", "+5"),
+        ]))
+        .unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|error| error.starts_with("PUSHER_VIEWER_MAX_PEERS:")));
+        assert!(errors.iter().any(|error| error.starts_with("PUSHER_BATCH_INTERVAL_MS:")));
     }
 
     #[test]
