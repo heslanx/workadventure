@@ -15,6 +15,20 @@ const MaxZonesPerViewport = 1600
 
 type zoneKey struct{ i, j int32 }
 
+type zoneRect struct{ topLeft, bottomRight zoneKey }
+
+func (r zoneRect) contains(k zoneKey) bool {
+	return k.i >= r.topLeft.i && k.i <= r.bottomRight.i && k.j >= r.topLeft.j && k.j <= r.bottomRight.j
+}
+
+func viewportZoneRect(vp Viewport) (zoneRect, bool) {
+	if vp.Left > vp.Right || vp.Top > vp.Bottom {
+		return zoneRect{}, false
+	}
+	topLeft, bottomRight := boundZoneRectangle(userZoneKey(Position{X: vp.Left, Y: vp.Top}), userZoneKey(Position{X: vp.Right, Y: vp.Bottom}))
+	return zoneRect{topLeft: topLeft, bottomRight: bottomRight}, true
+}
+
 // zone merges the back's Zone (what is in it) and the pusher's Zone (who listens to it).
 type zone struct {
 	key       zoneKey
@@ -72,6 +86,14 @@ func (s *state) userEnters(u *user, z, from *zone) {
 		if l == u {
 			continue
 		}
+		if l.budget != nil {
+			if from == nil || !l.listens(from.key) {
+				s.viewerPeerEntered(l, u)
+			} else {
+				s.viewerMove(l, u)
+			}
+			continue
+		}
 		if from == nil || !l.listens(from.key) {
 			l.peer.Send(lazy(&joined, func() Event { return UserJoined{User: u.view()} }))
 		} else {
@@ -85,24 +107,35 @@ func (s *state) userLeaves(u *user, z, to *zone) {
 	delete(z.users, u)
 	var left *Msg
 	for l := range z.listeners {
-		if l != u && (to == nil || !l.listens(to.key)) {
-			l.peer.Send(lazy(&left, func() Event { return UserLeft{UserID: u.id} }))
+		if l == u || (to != nil && l.listens(to.key)) {
+			continue
 		}
+		if l.budget != nil {
+			s.viewerPeerLeft(l, u)
+			continue
+		}
+		l.peer.Send(lazy(&left, func() Event { return UserLeft{UserID: u.id} }))
 	}
 }
 
 func (s *state) userMovesInZone(u *user) {
 	var moved *Msg
 	for l := range u.zone.listeners {
-		if l != u {
-			l.peer.Send(lazy(&moved, func() Event { return UserMoved{UserID: u.id, Position: u.pos} }))
+		if l == u {
+			continue
 		}
+		if l.budget != nil {
+			s.viewerMove(l, u)
+			continue
+		}
+		l.peer.Send(lazy(&moved, func() Event { return UserMoved{UserID: u.id, Position: u.pos} }))
 	}
 }
 
 func (s *state) groupEnters(g *group, z, from *zone) {
 	z.groups[g] = struct{}{}
 	g.zone = z
+	g.snapshot = g.shape()
 	var m *Msg
 	for l := range z.listeners {
 		l.peer.Send(lazy(&m, func() Event { return g.updated() }))
@@ -125,6 +158,11 @@ func (s *state) groupChanged(g *group) {
 	if g.zone == nil {
 		return
 	}
+	next := g.shape()
+	if !differsBeyondPosition(g.snapshot, next) {
+		return
+	}
+	g.snapshot = next
 	var m *Msg
 	for l := range g.zone.listeners {
 		l.peer.Send(lazy(&m, func() Event { return g.updated() }))
@@ -134,33 +172,67 @@ func (s *state) groupChanged(g *group) {
 // setViewport subscribes u to the zones its viewport covers: it receives everything already in the new zones and
 // stops hearing about the zones it no longer sees.
 func (s *state) setViewport(u *user, vp Viewport) {
-	if vp.Left > vp.Right || vp.Top > vp.Bottom {
+	rect, valid := viewportZoneRect(vp)
+	if !valid {
 		return
 	}
-	tl, br := boundZoneRectangle(userZoneKey(Position{X: vp.Left, Y: vp.Top}), userZoneKey(Position{X: vp.Right, Y: vp.Bottom}))
-	want := make(map[zoneKey]struct{}, int((br.i-tl.i+1)*(br.j-tl.j+1)))
-	for j := tl.j; j <= br.j; j++ {
-		for i := tl.i; i <= br.i; i++ {
-			want[zoneKey{i, j}] = struct{}{}
+	if u.budget != nil {
+		u.budget.viewportCenter = Position{X: int32((int64(vp.Left) + int64(vp.Right)) / 2), Y: int32((int64(vp.Top) + int64(vp.Bottom)) / 2)}
+	}
+	if u.hasViewportRect && u.viewportRect == rect {
+		return
+	}
+
+	for j := rect.topLeft.j; j <= rect.bottomRight.j; j++ {
+		for i := rect.topLeft.i; i <= rect.bottomRight.i; i++ {
+			k := zoneKey{i: i, j: j}
+			if u.hasViewportRect && u.viewportRect.contains(k) {
+				continue
+			}
+			if !u.listens(k) {
+				s.subscribe(u, s.zone(k))
+			}
 		}
 	}
-	for k := range want {
-		if !u.listens(k) {
-			s.subscribe(u, s.zone(k))
+
+	remove := make([]zoneKey, 0, len(u.listened))
+	for k := range u.listened {
+		if !rect.contains(k) {
+			remove = append(remove, k)
 		}
 	}
-	for k, z := range u.listened {
-		if _, ok := want[k]; !ok {
-			s.unsubscribe(u, z)
+	slices.SortFunc(remove, func(a, b zoneKey) int {
+		if a.j < b.j {
+			return -1
 		}
+		if a.j > b.j {
+			return 1
+		}
+		if a.i < b.i {
+			return -1
+		}
+		if a.i > b.i {
+			return 1
+		}
+		return 0
+	})
+	for _, k := range remove {
+		s.unsubscribe(u, u.listened[k])
 	}
+	u.viewportRect = rect
+	u.hasViewportRect = true
 }
 
 func (s *state) subscribe(u *user, z *zone) {
 	for _, other := range sortedUsers(z.users) {
-		if other != u {
-			u.peer.Send(NewMsg(UserJoined{User: other.view()}, true))
+		if other == u {
+			continue
 		}
+		if u.budget != nil {
+			s.viewerPeerEntered(u, other)
+			continue
+		}
+		u.peer.Send(NewMsg(UserJoined{User: other.view()}, true))
 	}
 	for _, g := range sortedGroups(z.groups) {
 		u.peer.Send(NewMsg(g.updated(), true))
@@ -171,9 +243,14 @@ func (s *state) subscribe(u *user, z *zone) {
 
 func (s *state) unsubscribe(u *user, z *zone) {
 	for _, other := range sortedUsers(z.users) {
-		if other != u {
-			u.peer.Send(NewMsg(UserLeft{UserID: other.id}, true))
+		if other == u {
+			continue
 		}
+		if u.budget != nil {
+			s.viewerPeerLeft(u, other)
+			continue
+		}
+		u.peer.Send(NewMsg(UserLeft{UserID: other.id}, true))
 	}
 	for _, g := range sortedGroups(z.groups) {
 		u.peer.Send(NewMsg(GroupDeleted{GroupID: g.id}, true))

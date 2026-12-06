@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -240,6 +241,190 @@ func TestBubbleCapacityAndLock(t *testing.T) {
 	_ = alice
 }
 
+func TestGroupSnapshotIgnoresPositionButTracksSemanticChanges(t *testing.T) {
+	base := groupShape{size: 2, userIDs: []int32{4, 9}}
+	if differsBeyondPosition(base, groupShape{size: 2, userIDs: []int32{4, 9}}) {
+		t.Fatal("unchanged group shape was reported as different")
+	}
+	for name, next := range map[string]groupShape{
+		"size":       {size: 3, userIDs: []int32{4, 9, 12}},
+		"lock":       {size: 2, locked: true, userIDs: []int32{4, 9}},
+		"user order": {size: 2, userIDs: []int32{9, 4}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !differsBeyondPosition(base, next) {
+				t.Fatal("semantic group change was not detected")
+			}
+		})
+	}
+}
+
+func TestGroupPositionOnlyChangeIsNotBroadcastButNewSubscriberGetsCurrentPosition(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+	alice := join(t, r, "alice", at(100, 100), Viewport{0, 0, 319, 319})
+	far := Viewport{Left: 3200, Top: 3200, Right: 3519, Bottom: 3519}
+	bob := join(t, r, "bob", at(110, 100), far)
+	sync_(t, r)
+	alice.take()
+	bob.take()
+
+	if err := r.Move(ctx, bob, at(120, 100), nil); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	if has(alice.take(), any_[GroupUpdated]) {
+		t.Fatal("position-only group change was broadcast to current listeners")
+	}
+
+	if err := r.SetViewport(ctx, bob, Viewport{0, 0, 319, 319}); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	if !has(bob.take(), func(g GroupUpdated) bool { return g.X == 110 && g.Y == 100 && g.Size == 2 }) {
+		t.Fatal("new subscriber did not receive the group's current position")
+	}
+}
+
+func TestGroupSizeChangeSendsUsersUpdateAndGroupSnapshot(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+	alice := join(t, r, "alice", at(100, 100), wholeMap)
+	join(t, r, "bob", at(110, 100), wholeMap)
+	sync_(t, r)
+	alice.take()
+
+	join(t, r, "carol", at(105, 110), wholeMap)
+	sync_(t, r)
+	events := alice.take()
+	if !has(events, func(g GroupUsersUpdated) bool { return len(g.UserIDs) == 3 }) {
+		t.Fatalf("group members update did not contain all three users: %#v", events)
+	}
+	if !has(events, func(g GroupUpdated) bool { return g.Size == 3 && len(g.UserIDs) == 3 }) {
+		t.Fatalf("size change did not send an updated group snapshot: %#v", events)
+	}
+}
+
+func TestViewportDeltaCacheAndValidation(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+	far := Viewport{Left: 3200, Top: 3200, Right: 3519, Bottom: 3519}
+	join(t, r, "alice", at(100, 100), far)
+	join(t, r, "carol", at(400, 100), far)
+	bob := join(t, r, "bob", at(550, 100), Viewport{Left: 0, Top: 0, Right: 639, Bottom: 319})
+	sync_(t, r)
+	bob.take()
+
+	if err := r.SetViewport(ctx, bob, Viewport{Left: 320, Top: 0, Right: 959, Bottom: 319}); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	changed := bob.take()
+	if len(changed) != 1 {
+		t.Fatalf("shifting an overlapping viewport emitted %d events, want only the departed user: %#v", len(changed), changed)
+	}
+	if _, ok := changed[0].(UserLeft); !ok {
+		t.Fatalf("overlapping viewport emitted unexpected event: %#v", changed[0])
+	}
+
+	var before *user
+	state := make(chan struct {
+		user  *user
+		rect  zoneRect
+		has   bool
+		zones int
+	}, 1)
+	if err := r.a.Post(ctx, func() {
+		before = r.s.byPeer[bob]
+		state <- struct {
+			user  *user
+			rect  zoneRect
+			has   bool
+			zones int
+		}{before, before.viewportRect, before.hasViewportRect, len(before.listened)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	initial := <-state
+	if !initial.has || initial.rect.topLeft != (zoneKey{1, 0}) || initial.rect.bottomRight != (zoneKey{2, 0}) {
+		t.Fatalf("cached viewport rectangle = %+v, has=%v", initial.rect, initial.has)
+	}
+
+	if err := r.SetViewport(ctx, bob, Viewport{Left: 321, Top: 1, Right: 959, Bottom: 319}); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	if events := bob.take(); len(events) != 0 {
+		t.Fatalf("same zone rectangle generated events: %#v", events)
+	}
+	if err := r.SetViewport(ctx, bob, Viewport{Left: 700, Top: 0, Right: 600, Bottom: 319}); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	if events := bob.take(); len(events) != 0 {
+		t.Fatalf("invalid viewport generated events: %#v", events)
+	}
+	stateAfterInvalid := make(chan struct {
+		rect  zoneRect
+		has   bool
+		zones int
+	}, 1)
+	if err := r.a.Post(ctx, func() {
+		stateAfterInvalid <- struct {
+			rect  zoneRect
+			has   bool
+			zones int
+		}{before.viewportRect, before.hasViewportRect, len(before.listened)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	invalidState := <-stateAfterInvalid
+	if invalidState.rect != initial.rect || invalidState.has != initial.has || invalidState.zones != initial.zones {
+		t.Fatalf("invalid viewport changed cached state: before=%+v after=%+v", initial, invalidState)
+	}
+
+	if err := r.Leave(ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	cleared := make(chan bool, 1)
+	if err := r.a.Post(ctx, func() {
+		cleared <- !before.hasViewportRect && before.viewportRect == (zoneRect{}) && len(before.listened) == 0
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !<-cleared {
+		t.Fatal("leaving the room did not clear the viewport cache and subscriptions")
+	}
+}
+
+func TestViewportSubscriptionOrderIsDeterministic(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+	far := Viewport{Left: 3200, Top: 3200, Right: 3519, Bottom: 3519}
+	join(t, r, "alice", at(100, 100), far)
+	join(t, r, "bob", at(400, 100), far)
+	join(t, r, "carol", at(100, 400), far)
+	join(t, r, "dave", at(400, 400), far)
+	observer := join(t, r, "observer", at(5000, 5000), far)
+	sync_(t, r)
+	observer.take()
+
+	if err := r.SetViewport(ctx, observer, Viewport{Left: 0, Top: 0, Right: 639, Bottom: 639}); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	var joined []string
+	for _, event := range observer.take() {
+		if user, ok := event.(UserJoined); ok {
+			joined = append(joined, user.User.Name)
+		}
+	}
+	if want := []string{"alice", "bob", "carol", "dave"}; !reflect.DeepEqual(joined, want) {
+		t.Fatalf("subscription order = %v, want row-major zone traversal %v", joined, want)
+	}
+}
+
 func TestViewportSubscription(t *testing.T) {
 	r := NewRoom("room", cfg)
 	defer r.Stop()
@@ -398,6 +583,24 @@ func (s *state) check() error {
 		}
 		if g := u.group; g != nil && s.groups[g.id] != g {
 			return fmt.Errorf("user %d is in a dead group", u.id)
+		}
+		if u.budget != nil {
+			limits := viewerBudgetLimitsFor(s.cfg.Viewers.FullRatePeers, s.cfg.Viewers.MaxPeers, 0)
+			scene, full := 0, 0
+			for _, seat := range u.budget.members {
+				if seat.scene {
+					scene++
+				}
+				if seat.full {
+					if !seat.scene {
+						return fmt.Errorf("viewer %d has a full-rate seat outside scene membership", u.id)
+					}
+					full++
+				}
+			}
+			if scene > limits.sceneEnter || full > limits.fullEnter {
+				return fmt.Errorf("viewer %d exceeds budget capacity: scene %d/%d, full %d/%d", u.id, scene, limits.sceneEnter, full, limits.fullEnter)
+			}
 		}
 	}
 	for _, g := range s.groups {

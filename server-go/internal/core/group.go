@@ -5,6 +5,8 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
+
+	"github.com/workadventure/workadventure/server-go/internal/metrics"
 )
 
 // nextGroupID is shared by all rooms, like the static Group.nextId of the back.
@@ -23,6 +25,29 @@ type group struct {
 	zone      *zone
 	spaceName string
 	destroyed bool
+	snapshot  groupShape
+}
+
+type groupShape struct {
+	size    int
+	locked  bool
+	userIDs []int32
+}
+
+func (g *group) shape() groupShape {
+	return groupShape{size: len(g.users), locked: g.locked, userIDs: g.userIDs()}
+}
+
+func differsBeyondPosition(before, after groupShape) bool {
+	if before.size != after.size || before.locked != after.locked || len(before.userIDs) != len(after.userIDs) {
+		return true
+	}
+	for i, id := range before.userIDs {
+		if after.userIDs[i] != id {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *group) userIDs() []int32 {
@@ -128,6 +153,7 @@ func (s *state) newGroup(members ...*user) *group {
 	}
 	g.x, g.y = g.barycenter()
 	s.groups[g.id] = g
+	metrics.GroupAdded(s.url)
 	s.groupIndex.set(g, g.x, g.y)
 	s.groupEnters(g, s.zone(groupZoneKey(g.x, g.y)), nil)
 	return g
@@ -144,6 +170,7 @@ func (s *state) groupUsersChanged(g *group) {
 	if g.zone == nil {
 		return // not in a zone yet: the group is being created and will announce itself whole
 	}
+	g.snapshot.userIDs = g.userIDs()
 	var m *Msg
 	for l := range g.zone.listeners {
 		l.peer.Send(lazy(&m, func() Event { return GroupUsersUpdated{GroupID: g.id, UserIDs: g.userIDs()} }))
@@ -179,6 +206,7 @@ func (s *state) leaveGroup(u *user) {
 	}
 	g.users = nil
 	delete(s.groups, g.id)
+	metrics.GroupLeft(s.url)
 	s.groupIndex.remove(g)
 }
 

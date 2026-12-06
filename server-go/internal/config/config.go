@@ -59,19 +59,26 @@ type Config struct {
 	StoreVariablesForLocalMaps bool
 	PlayerVariablesMaxTTL      int64 // seconds; -1: no maximum
 
-	SecretKey             string
-	AdminAPIURL           string
-	EnableOpenAPIEndpoint bool          // ENABLE_OPENAPI_ENDPOINT: /openapi/* and /swagger-ui/
-	AdminURL              string        // ADMIN_URL: the admin's public URL (ICE servers, chat ids, OAuth refresh)
-	AdminAPIRetryDelay    time.Duration // ADMIN_API_RETRY_DELAY: between two tries of /api/capabilities at start
-	AdminAPIToken         string        // ADMIN_API_TOKEN: the administration routes (POST /global/event)
-	AdminSocketsToken     string        // ADMIN_SOCKETS_TOKEN: signs the JWTs of /ws/admin/rooms
-	Analytics             Analytics
-	DisableAnonymous      bool
-	OpenID                OpenID
+	SecretKey              string
+	AdminAPIURL            string
+	EnableOpenAPIEndpoint  bool          // ENABLE_OPENAPI_ENDPOINT: /openapi/* and /swagger-ui/
+	AdminURL               string        // ADMIN_URL: the admin's public URL (ICE servers, chat ids, OAuth refresh)
+	AdminAPIRetryDelay     time.Duration // ADMIN_API_RETRY_DELAY: between two tries of /api/capabilities at start
+	AdminAPIToken          string        // ADMIN_API_TOKEN: the administration routes (POST /global/event)
+	AdminSocketsToken      string        // ADMIN_SOCKETS_TOKEN: signs the JWTs of /ws/admin/rooms
+	Analytics              Analytics
+	Pusher                 Pusher
+	Observability          Observability
+	PostHog                PostHog
+	PostHogReplay          PostHogReplay
+	LocalAdminRoomMetadata RoomMetadata
+	Warnings               []string
+	DisableAnonymous       bool
+	OpenID                 OpenID
 
 	SocketIdleTimer           time.Duration
 	ClientDisconnectRetention time.Duration
+	DrainTimeout              time.Duration
 	// ResumeBufferBudget caps the bytes all the sessions keep for a transport resume (RESUME_BUFFER_BUDGET_BYTES,
 	// new: the TS pusher had no cap, and one reached 2.2 GB). 0 or less: no cap.
 	ResumeBufferBudget int64
@@ -159,176 +166,192 @@ func Load() (*Config, error) { return parse(env.ToMap(os.Environ())) }
 // vars are the environment variables, as caarlos0/env reads them: "" means the default, like the zod helpers.
 // parse turns them into Config (fallbacks between old and new names, units, the front's window.env).
 type vars struct {
-	BodyParserJSONSizeLimit          string  `env:"BODY_PARSER_JSON_SIZE_LIMIT" envDefault:"100mb"`
-	AdminAPIRetryDelay               int     `env:"ADMIN_API_RETRY_DELAY" envDefault:"500"`
-	AdminAPIToken                    string  `env:"ADMIN_API_TOKEN"`
-	AdminAPIURL                      string  `env:"ADMIN_API_URL"`
-	AdminSocketsToken                string  `env:"ADMIN_SOCKETS_TOKEN"`
-	AdminURL                         string  `env:"ADMIN_URL"`
-	AllowedCORSOrigin                string  `env:"ALLOWED_CORS_ORIGIN"`
-	AnalyticsFlushIntervalMS         int     `env:"ANALYTICS_FLUSH_INTERVAL_MS" envDefault:"10000"`
-	AnalyticsMaxBatchSize            int     `env:"ANALYTICS_MAX_BATCH_SIZE" envDefault:"1000"`
-	AnalyticsMaxQueueSize            int     `env:"ANALYTICS_MAX_QUEUE_SIZE" envDefault:"10000"`
-	AnalyticsTimeoutMS               int     `env:"ANALYTICS_TIMEOUT_MS" envDefault:"2000"`
-	AssetsInternalURL                string  `env:"ASSETS_INTERNAL_URL"`
-	AssetsURL                        string  `env:"ASSETS_URL"`
-	AuthenticationPassword           string  `env:"AUTHENTICATION_PASSWORD"`
-	AuthenticationToken              string  `env:"AUTHENTICATION_TOKEN"`
-	AuthenticationUser               string  `env:"AUTHENTICATION_USER"`
-	AuthenticationValidatorURL       string  `env:"AUTHENTICATION_VALIDATOR_URL"`
-	AutologinURL                     string  `env:"AUTOLOGIN_URL"`
-	BBBSecret                        string  `env:"BBB_SECRET"`
-	BBBURL                           string  `env:"BBB_URL"`
-	BypassPWA                        bool    `env:"BYPASS_PWA"`
-	CacheControl                     string  `env:"CACHE_CONTROL" envDefault:"public, s-max-age=10"`
-	CardsEnabled                     bool    `env:"CARDS_ENABLED"`
-	ClientDisconnectionRetentionMS   int     `env:"CLIENT_DISCONNECTION_RETENTION_MS" envDefault:"30000"`
-	ContactURL                       string  `env:"CONTACT_URL"`
-	DebugMode                        bool    `env:"DEBUG_MODE"`
-	DefaultCameraPrivacySettings     bool    `env:"DEFAULT_CAMERA_PRIVACY_SETTINGS"`
-	DefaultMicrophonePrivacySettings bool    `env:"DEFAULT_MICROPHONE_PRIVACY_SETTINGS" envDefault:"true"`
-	DefaultWokaName                  string  `env:"DEFAULT_WOKA_NAME"`
-	DefaultWokaTexture               string  `env:"DEFAULT_WOKA_TEXTURE"`
-	DirectUploadURL                  string  `env:"DIRECT_UPLOAD_URL"`
-	DisableAnonymous                 bool    `env:"DISABLE_ANONYMOUS"`
-	EmbeddedDomainsWhitelist         string  `env:"EMBEDDED_DOMAINS_WHITELIST"`
-	TrustedProxies                   string  `env:"TRUSTED_PROXIES" envDefault:"127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
-	EmbedlyKey                       string  `env:"EMBEDLY_KEY"`
-	EnableBasicAuthentication        bool    `env:"ENABLE_BASIC_AUTHENTICATION"`
-	EnableBearerAuthentication       bool    `env:"ENABLE_BEARER_AUTHENTICATION"`
-	EnableChat                       bool    `env:"ENABLE_CHAT" envDefault:"true"`
-	EnableChatDisconnectedList       bool    `env:"ENABLE_CHAT_DISCONNECTED_LIST" envDefault:"true"`
-	EnableChatOnlineList             bool    `env:"ENABLE_CHAT_ONLINE_LIST" envDefault:"true"`
-	EnableChatUpload                 bool    `env:"ENABLE_CHAT_UPLOAD" envDefault:"true"`
-	EnableIssueReport                bool    `env:"ENABLE_ISSUE_REPORT" envDefault:"true"`
-	EnableMapEditor                  bool    `env:"ENABLE_MAP_EDITOR"`
-	EnableOpenapiEndpoint            bool    `env:"ENABLE_OPENAPI_ENDPOINT"`
-	EnableReportIssuesMenu           bool    `env:"ENABLE_REPORT_ISSUES_MENU"`
-	EnableSay                        bool    `env:"ENABLE_SAY" envDefault:"true"`
-	EnableTutorial                   bool    `env:"ENABLE_TUTORIAL" envDefault:"true"`
-	EnableWebHook                    bool    `env:"ENABLE_WEB_HOOK" envDefault:"true"`
-	EntityCollectionURLs             string  `env:"ENTITY_COLLECTION_URLS"`
-	EraserEnabled                    bool    `env:"ERASER_ENABLED"`
-	ExcalidrawDomains                string  `env:"EXCALIDRAW_DOMAINS"`
-	ExcalidrawEnabled                bool    `env:"EXCALIDRAW_ENABLED"`
-	FallbackLocale                   string  `env:"FALLBACK_LOCALE"`
-	FrontURL                         string  `env:"FRONT_URL"`
-	GoogleDocsEnabled                bool    `env:"GOOGLE_DOCS_ENABLED"`
-	GoogleDriveEnabled               bool    `env:"GOOGLE_DRIVE_ENABLED"`
-	GoogleDrivePickerAppID           string  `env:"GOOGLE_DRIVE_PICKER_APP_ID"`
-	GoogleDrivePickerClientID        string  `env:"GOOGLE_DRIVE_PICKER_CLIENT_ID"`
-	GoogleSheetsEnabled              bool    `env:"GOOGLE_SHEETS_ENABLED"`
-	GoogleSlidesEnabled              bool    `env:"GOOGLE_SLIDES_ENABLED"`
-	GroupRadius                      int     `env:"GROUP_RADIUS" envDefault:"48"`
-	GRPCMaxMessageSize               int     `env:"GRPC_MAX_MESSAGE_SIZE" envDefault:"20971520"`
-	IconURL                          string  `env:"ICON_URL"`
-	JitsiISS                         string  `env:"JITSI_ISS"`
-	JitsiPrivateMode                 bool    `env:"JITSI_PRIVATE_MODE"`
-	JitsiURL                         string  `env:"JITSI_URL"`
-	KlaxoonClientID                  string  `env:"KLAXOON_CLIENT_ID"`
-	KlaxoonEnabled                   bool    `env:"KLAXOON_ENABLED"`
-	LivekitAPIKey                    string  `env:"LIVEKIT_API_KEY"`
-	LivekitAPISecret                 string  `env:"LIVEKIT_API_SECRET"`
-	LivekitHost                      string  `env:"LIVEKIT_HOST"`
-	LivekitPixelDensity              float64 `env:"LIVEKIT_PIXEL_DENSITY" envDefault:"0.6666666666666666"`
-	LivekitRecordingS3AccessKey      string  `env:"LIVEKIT_RECORDING_S3_ACCESS_KEY"`
-	LivekitRecordingS3Bucket         string  `env:"LIVEKIT_RECORDING_S3_BUCKET"`
-	LivekitRecordingS3CDNEndpoint    string  `env:"LIVEKIT_RECORDING_S3_CDN_ENDPOINT"`
-	LivekitRecordingS3Endpoint       string  `env:"LIVEKIT_RECORDING_S3_ENDPOINT"`
-	LivekitRecordingS3Region         string  `env:"LIVEKIT_RECORDING_S3_REGION"`
-	LivekitRecordingS3SecretKey      string  `env:"LIVEKIT_RECORDING_S3_SECRET_KEY"`
-	LivekitSwitchOnCPULimitation     bool    `env:"LIVEKIT_SWITCH_ON_CPU_LIMITATION" envDefault:"true"`
-	MapEditorAllowedUsers            string  `env:"MAP_EDITOR_ALLOWED_USERS"`
-	MapEditorAllowAllUsers           bool    `env:"MAP_EDITOR_ALLOW_ALL_USERS" envDefault:"true"`
-	MapStorageAPIToken               string  `env:"MAP_STORAGE_API_TOKEN"`
-	MatrixAdminPassword              string  `env:"MATRIX_ADMIN_PASSWORD"`
-	MatrixAdminUser                  string  `env:"MATRIX_ADMIN_USER"`
-	MatrixAPIURI                     string  `env:"MATRIX_API_URI"`
-	MatrixDomain                     string  `env:"MATRIX_DOMAIN"`
-	MatrixPublicURI                  string  `env:"MATRIX_PUBLIC_URI"`
-	MaxDisplayedVideos               int     `env:"MAX_DISPLAYED_VIDEOS" envDefault:"16"`
-	MaxPerGroup                      int     `env:"MAX_PER_GROUP" envDefault:"4"`
-	MaxUncompressedSize              int     `env:"MAX_UNCOMPRESSED_SIZE" envDefault:"1073741824"`
-	MaxUsernameLength                int     `env:"MAX_USERNAME_LENGTH" envDefault:"10"`
-	MaxUsersForWebRTC                int     `env:"MAX_USERS_FOR_WEBRTC" envDefault:"4"`
-	MinimumDistance                  int     `env:"MINIMUM_DISTANCE" envDefault:"64"`
-	NodeEnv                          string  `env:"NODE_ENV"`
-	OpenidAccessType                 string  `env:"OPENID_ACCESS_TYPE"`
-	OpenidClientID                   string  `env:"OPENID_CLIENT_ID"`
-	OpenidClientIssuer               string  `env:"OPENID_CLIENT_ISSUER"`
-	OpenidClientSecret               string  `env:"OPENID_CLIENT_SECRET"`
-	OpenidLocaleClaim                string  `env:"OPENID_LOCALE_CLAIM"`
-	OpenidProfileScreenProvider      string  `env:"OPENID_PROFILE_SCREEN_PROVIDER"`
-	OpenidPrompt                     string  `env:"OPENID_PROMPT"`
-	OpenidScope                      string  `env:"OPENID_SCOPE"`
-	OpenidTagsClaim                  string  `env:"OPENID_TAGS_CLAIM"`
-	OpenidUsernameClaim              string  `env:"OPENID_USERNAME_CLAIM"`
-	OpenidWokaNamePolicy             string  `env:"OPENID_WOKA_NAME_POLICY"`
-	OPIDClientID                     string  `env:"OPID_CLIENT_ID"`
-	OPIDClientIssuer                 string  `env:"OPID_CLIENT_ISSUER"`
-	OPIDClientSecret                 string  `env:"OPID_CLIENT_SECRET"`
-	OPIDLocaleClaim                  string  `env:"OPID_LOCALE_CLAIM"`
-	OPIDProfileScreenProvider        string  `env:"OPID_PROFILE_SCREEN_PROVIDER"`
-	OPIDPrompt                       string  `env:"OPID_PROMPT"`
-	OPIDScope                        string  `env:"OPID_SCOPE"`
-	OPIDTagsClaim                    string  `env:"OPID_TAGS_CLAIM"`
-	OPIDUsernameClaim                string  `env:"OPID_USERNAME_CLAIM"`
-	OPIDWokaNamePolicy               string  `env:"OPID_WOKA_NAME_POLICY"`
-	PathPrefix                       string  `env:"PATH_PREFIX"`
-	PlayerVariablesMaxTTL            string  `env:"PLAYER_VARIABLES_MAX_TTL"`
-	PlayURL                          string  `env:"PLAY_URL"`
-	PosthogAPIKey                    string  `env:"POSTHOG_API_KEY"`
-	PosthogURL                       string  `env:"POSTHOG_URL"`
-	PrometheusAuthorizationToken     string  `env:"PROMETHEUS_AUTHORIZATION_TOKEN"`
-	PrometheusPort                   int     `env:"PROMETHEUS_PORT"`
-	ProvideDefaultWokaName           string  `env:"PROVIDE_DEFAULT_WOKA_NAME"`
-	ProvideDefaultWokaTexture        string  `env:"PROVIDE_DEFAULT_WOKA_TEXTURE"`
-	ProximityFileTransferMaxUsers    int     `env:"PROXIMITY_FILE_TRANSFER_MAX_USERS" envDefault:"10"`
-	PublicMapStorageURL              string  `env:"PUBLIC_MAP_STORAGE_URL"`
-	PusherHTTPPort                   int     `env:"PUSHER_HTTP_PORT" envDefault:"3000"`
-	PusherURL                        string  `env:"PUSHER_URL"`
-	PusherWSPort                     int     `env:"PUSHER_WS_PORT" envDefault:"3001"`
-	RedisDbNumber                    int     `env:"REDIS_DB_NUMBER"`
-	RedisHost                        string  `env:"REDIS_HOST"`
-	RedisPassword                    string  `env:"REDIS_PASSWORD"`
-	RedisPort                        int     `env:"REDIS_PORT" envDefault:"6379"`
-	ReportIssuesURL                  string  `env:"REPORT_ISSUES_URL"`
-	RoomAPIBindHost                  string  `env:"ROOM_API_BIND_HOST"`
-	RoomAPISecretKey                 string  `env:"ROOM_API_SECRET_KEY"`
-	SecretJitsiKey                   string  `env:"SECRET_JITSI_KEY"`
-	SecretKey                        string  `env:"SECRET_KEY"`
-	SentryDSN                        string  `env:"SENTRY_DSN"`
-	SentryDSNFront                   string  `env:"SENTRY_DSN_FRONT"`
-	SentryDSNPusher                  string  `env:"SENTRY_DSN_PUSHER"`
-	SentryEnvironment                string  `env:"SENTRY_ENVIRONMENT"`
-	SentryRelease                    string  `env:"SENTRY_RELEASE"`
-	SentryTracesSampleRate           float64 `env:"SENTRY_TRACES_SAMPLE_RATE" envDefault:"0.1"`
-	ServerIcon                       string  `env:"SERVER_ICON"`
-	ServerMapStoragePort             int     `env:"SERVER_MAP_STORAGE_PORT" envDefault:"3002"`
-	ServerMotd                       string  `env:"SERVER_MOTD" envDefault:"A WorkAdventure Server"`
-	ServerName                       string  `env:"SERVER_NAME" envDefault:"WorkAdventure Server"`
-	ServerRoomAPIPort                int     `env:"SERVER_ROOM_API_PORT"`
-	RoomAPIPort                      int     `env:"ROOM_API_PORT" envDefault:"50051"`
-	SkipCameraPage                   bool    `env:"SKIP_CAMERA_PAGE"`
-	SkipRenderOptimizations          bool    `env:"SKIP_RENDER_OPTIMIZATIONS"`
-	SocketIdleTimer                  int     `env:"SOCKET_IDLE_TIMER" envDefault:"120"`
-	ResumeBufferBudgetBytes          int64   `env:"RESUME_BUFFER_BUDGET_BYTES" envDefault:"268435456"`
-	StartRoomURL                     string  `env:"START_ROOM_URL" envDefault:"/_/global/maps.workadventu.re/starter/map.json"`
-	StorageDirectory                 string  `env:"STORAGE_DIRECTORY" envDefault:"./public"`
-	StoreVariablesForLocalMaps       bool    `env:"STORE_VARIABLES_FOR_LOCAL_MAPS"`
-	StunServer                       string  `env:"STUN_SERVER"`
-	TldrawEnabled                    bool    `env:"TLDRAW_ENABLED"`
-	TurnCredentialsRenewalTime       int     `env:"TURN_CREDENTIALS_RENEWAL_TIME" envDefault:"3600000"`
-	TurnPassword                     string  `env:"TURN_PASSWORD"`
-	TurnServer                       string  `env:"TURN_SERVER"`
-	TurnStaticAuthSecret             string  `env:"TURN_STATIC_AUTH_SECRET"`
-	TurnUser                         string  `env:"TURN_USER"`
-	UseDomainNameInPath              bool    `env:"USE_DOMAIN_NAME_IN_PATH"`
-	WAMTemplateURL                   string  `env:"WAM_TEMPLATE_URL"`
-	WebHookAPIToken                  string  `env:"WEB_HOOK_API_TOKEN"`
-	WebHookURL                       string  `env:"WEB_HOOK_URL"`
-	WokaSpeed                        int     `env:"WOKA_SPEED" envDefault:"9"`
-	YoutubeEnabled                   bool    `env:"YOUTUBE_ENABLED"`
+	BodyParserJSONSizeLimit          string      `env:"BODY_PARSER_JSON_SIZE_LIMIT" envDefault:"100mb"`
+	AdminAPIRetryDelay               int         `env:"ADMIN_API_RETRY_DELAY" envDefault:"500"`
+	AdminAPIToken                    string      `env:"ADMIN_API_TOKEN"`
+	AdminAPIURL                      string      `env:"ADMIN_API_URL"`
+	AdminSocketsToken                string      `env:"ADMIN_SOCKETS_TOKEN"`
+	AdminURL                         string      `env:"ADMIN_URL"`
+	AllowedCORSOrigin                string      `env:"ALLOWED_CORS_ORIGIN"`
+	AnalyticsFlushIntervalMS         digitString `env:"ANALYTICS_FLUSH_INTERVAL_MS" envDefault:"10000"`
+	AnalyticsMaxBatchSize            digitString `env:"ANALYTICS_MAX_BATCH_SIZE" envDefault:"1000"`
+	AnalyticsMaxQueueSize            digitString `env:"ANALYTICS_MAX_QUEUE_SIZE" envDefault:"10000"`
+	AnalyticsTimeoutMS               digitString `env:"ANALYTICS_TIMEOUT_MS" envDefault:"2000"`
+	AssetsInternalURL                string      `env:"ASSETS_INTERNAL_URL"`
+	AssetsURL                        string      `env:"ASSETS_URL"`
+	AuthenticationPassword           string      `env:"AUTHENTICATION_PASSWORD"`
+	AuthenticationToken              string      `env:"AUTHENTICATION_TOKEN"`
+	AuthenticationUser               string      `env:"AUTHENTICATION_USER"`
+	AuthenticationValidatorURL       string      `env:"AUTHENTICATION_VALIDATOR_URL"`
+	AutologinURL                     string      `env:"AUTOLOGIN_URL"`
+	BBBSecret                        string      `env:"BBB_SECRET"`
+	BBBURL                           string      `env:"BBB_URL"`
+	BypassPWA                        bool        `env:"BYPASS_PWA"`
+	CacheControl                     string      `env:"CACHE_CONTROL" envDefault:"public, s-max-age=10"`
+	CardsEnabled                     bool        `env:"CARDS_ENABLED"`
+	ClientDisconnectionRetentionMS   digitString `env:"CLIENT_DISCONNECTION_RETENTION_MS" envDefault:"30000"`
+	ContactURL                       string      `env:"CONTACT_URL"`
+	DebugMode                        bool        `env:"DEBUG_MODE"`
+	DrainTimeoutMS                   digitString `env:"DRAIN_TIMEOUT_MS" envDefault:"20000"`
+	DefaultCameraPrivacySettings     bool        `env:"DEFAULT_CAMERA_PRIVACY_SETTINGS"`
+	DefaultMicrophonePrivacySettings bool        `env:"DEFAULT_MICROPHONE_PRIVACY_SETTINGS" envDefault:"true"`
+	DefaultWokaName                  string      `env:"DEFAULT_WOKA_NAME"`
+	DefaultWokaTexture               string      `env:"DEFAULT_WOKA_TEXTURE"`
+	DirectUploadURL                  string      `env:"DIRECT_UPLOAD_URL"`
+	DisableAnonymous                 bool        `env:"DISABLE_ANONYMOUS"`
+	EmbeddedDomainsWhitelist         string      `env:"EMBEDDED_DOMAINS_WHITELIST"`
+	TrustedProxies                   string      `env:"TRUSTED_PROXIES" envDefault:"127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
+	EmbedlyKey                       string      `env:"EMBEDLY_KEY"`
+	EnableBasicAuthentication        bool        `env:"ENABLE_BASIC_AUTHENTICATION"`
+	EnableBearerAuthentication       bool        `env:"ENABLE_BEARER_AUTHENTICATION"`
+	EnableChat                       bool        `env:"ENABLE_CHAT" envDefault:"true"`
+	EnableChatDisconnectedList       bool        `env:"ENABLE_CHAT_DISCONNECTED_LIST" envDefault:"true"`
+	EnableChatOnlineList             bool        `env:"ENABLE_CHAT_ONLINE_LIST" envDefault:"true"`
+	EnableChatUpload                 bool        `env:"ENABLE_CHAT_UPLOAD" envDefault:"true"`
+	EnableIssueReport                bool        `env:"ENABLE_ISSUE_REPORT" envDefault:"true"`
+	EnableMapEditor                  bool        `env:"ENABLE_MAP_EDITOR"`
+	EnableOpenapiEndpoint            bool        `env:"ENABLE_OPENAPI_ENDPOINT"`
+	EnableReportIssuesMenu           bool        `env:"ENABLE_REPORT_ISSUES_MENU"`
+	EnableSay                        bool        `env:"ENABLE_SAY" envDefault:"true"`
+	EnableTutorial                   bool        `env:"ENABLE_TUTORIAL" envDefault:"true"`
+	EnableWebHook                    bool        `env:"ENABLE_WEB_HOOK" envDefault:"true"`
+	EntityCollectionURLs             string      `env:"ENTITY_COLLECTION_URLS"`
+	EraserEnabled                    bool        `env:"ERASER_ENABLED"`
+	ExcalidrawDomains                string      `env:"EXCALIDRAW_DOMAINS"`
+	ExcalidrawEnabled                bool        `env:"EXCALIDRAW_ENABLED"`
+	FallbackLocale                   string      `env:"FALLBACK_LOCALE"`
+	FrontURL                         string      `env:"FRONT_URL"`
+	GoogleDocsEnabled                bool        `env:"GOOGLE_DOCS_ENABLED"`
+	GoogleDriveEnabled               bool        `env:"GOOGLE_DRIVE_ENABLED"`
+	GoogleDrivePickerAppID           string      `env:"GOOGLE_DRIVE_PICKER_APP_ID"`
+	GoogleDrivePickerClientID        string      `env:"GOOGLE_DRIVE_PICKER_CLIENT_ID"`
+	GoogleSheetsEnabled              bool        `env:"GOOGLE_SHEETS_ENABLED"`
+	GoogleSlidesEnabled              bool        `env:"GOOGLE_SLIDES_ENABLED"`
+	GroupRadius                      int         `env:"GROUP_RADIUS" envDefault:"48"`
+	GRPCMaxMessageSize               int         `env:"GRPC_MAX_MESSAGE_SIZE" envDefault:"20971520"`
+	IconURL                          string      `env:"ICON_URL"`
+	JitsiISS                         string      `env:"JITSI_ISS"`
+	JitsiPrivateMode                 bool        `env:"JITSI_PRIVATE_MODE"`
+	JitsiURL                         string      `env:"JITSI_URL"`
+	KlaxoonClientID                  string      `env:"KLAXOON_CLIENT_ID"`
+	KlaxoonEnabled                   bool        `env:"KLAXOON_ENABLED"`
+	LivekitAPIKey                    string      `env:"LIVEKIT_API_KEY"`
+	LivekitAPISecret                 string      `env:"LIVEKIT_API_SECRET"`
+	LivekitHost                      string      `env:"LIVEKIT_HOST"`
+	LivekitPixelDensity              float64     `env:"LIVEKIT_PIXEL_DENSITY" envDefault:"0.6666666666666666"`
+	LivekitRecordingS3AccessKey      string      `env:"LIVEKIT_RECORDING_S3_ACCESS_KEY"`
+	LivekitRecordingS3Bucket         string      `env:"LIVEKIT_RECORDING_S3_BUCKET"`
+	LivekitRecordingS3CDNEndpoint    string      `env:"LIVEKIT_RECORDING_S3_CDN_ENDPOINT"`
+	LivekitRecordingS3Endpoint       string      `env:"LIVEKIT_RECORDING_S3_ENDPOINT"`
+	LivekitRecordingS3Region         string      `env:"LIVEKIT_RECORDING_S3_REGION"`
+	LivekitRecordingS3SecretKey      string      `env:"LIVEKIT_RECORDING_S3_SECRET_KEY"`
+	LivekitSwitchOnCPULimitation     bool        `env:"LIVEKIT_SWITCH_ON_CPU_LIMITATION" envDefault:"true"`
+	MapEditorAllowedUsers            string      `env:"MAP_EDITOR_ALLOWED_USERS"`
+	MapEditorAllowAllUsers           bool        `env:"MAP_EDITOR_ALLOW_ALL_USERS" envDefault:"true"`
+	MapStorageAPIToken               string      `env:"MAP_STORAGE_API_TOKEN"`
+	LocalAdminRoomMetadata           string      `env:"LOCAL_ADMIN_ROOM_METADATA"`
+	MatrixAdminPassword              string      `env:"MATRIX_ADMIN_PASSWORD"`
+	MatrixAdminUser                  string      `env:"MATRIX_ADMIN_USER"`
+	MatrixAPIURI                     string      `env:"MATRIX_API_URI"`
+	MatrixDomain                     string      `env:"MATRIX_DOMAIN"`
+	MatrixPublicURI                  string      `env:"MATRIX_PUBLIC_URI"`
+	MaxDisplayedVideos               int         `env:"MAX_DISPLAYED_VIDEOS" envDefault:"16"`
+	MaxPerGroup                      int         `env:"MAX_PER_GROUP" envDefault:"4"`
+	MaxUncompressedSize              int         `env:"MAX_UNCOMPRESSED_SIZE" envDefault:"1073741824"`
+	MaxUsernameLength                int         `env:"MAX_USERNAME_LENGTH" envDefault:"10"`
+	MaxUsersForWebRTC                int         `env:"MAX_USERS_FOR_WEBRTC" envDefault:"4"`
+	MinimumDistance                  int         `env:"MINIMUM_DISTANCE" envDefault:"64"`
+	NodeEnv                          string      `env:"NODE_ENV"`
+	ObservabilityEnabled             string      `env:"OBSERVABILITY_ENABLED"`
+	ObservabilityEnvironment         string      `env:"OBSERVABILITY_ENVIRONMENT"`
+	ObservabilityRelease             string      `env:"OBSERVABILITY_RELEASE"`
+	ObservabilitySampleRate          string      `env:"OBSERVABILITY_SAMPLE_RATE"`
+	OTELExporterOTLPEndpoint         string      `env:"OTEL_EXPORTER_OTLP_ENDPOINT"`
+	OpenidAccessType                 string      `env:"OPENID_ACCESS_TYPE"`
+	OpenidClientID                   string      `env:"OPENID_CLIENT_ID"`
+	OpenidClientIssuer               string      `env:"OPENID_CLIENT_ISSUER"`
+	OpenidClientSecret               string      `env:"OPENID_CLIENT_SECRET"`
+	OpenidLocaleClaim                string      `env:"OPENID_LOCALE_CLAIM"`
+	OpenidProfileScreenProvider      string      `env:"OPENID_PROFILE_SCREEN_PROVIDER"`
+	OpenidPrompt                     string      `env:"OPENID_PROMPT"`
+	OpenidScope                      string      `env:"OPENID_SCOPE"`
+	OpenidTagsClaim                  string      `env:"OPENID_TAGS_CLAIM"`
+	OpenidUsernameClaim              string      `env:"OPENID_USERNAME_CLAIM"`
+	OpenidWokaNamePolicy             string      `env:"OPENID_WOKA_NAME_POLICY"`
+	OPIDClientID                     string      `env:"OPID_CLIENT_ID"`
+	OPIDClientIssuer                 string      `env:"OPID_CLIENT_ISSUER"`
+	OPIDClientSecret                 string      `env:"OPID_CLIENT_SECRET"`
+	OPIDLocaleClaim                  string      `env:"OPID_LOCALE_CLAIM"`
+	OPIDProfileScreenProvider        string      `env:"OPID_PROFILE_SCREEN_PROVIDER"`
+	OPIDPrompt                       string      `env:"OPID_PROMPT"`
+	OPIDScope                        string      `env:"OPID_SCOPE"`
+	OPIDTagsClaim                    string      `env:"OPID_TAGS_CLAIM"`
+	OPIDUsernameClaim                string      `env:"OPID_USERNAME_CLAIM"`
+	OPIDWokaNamePolicy               string      `env:"OPID_WOKA_NAME_POLICY"`
+	PathPrefix                       string      `env:"PATH_PREFIX"`
+	PlayerVariablesMaxTTL            string      `env:"PLAYER_VARIABLES_MAX_TTL"`
+	PlayURL                          string      `env:"PLAY_URL"`
+	PosthogAPIKey                    string      `env:"POSTHOG_API_KEY"`
+	PosthogURL                       string      `env:"POSTHOG_URL"`
+	PosthogReplayEnabled             bool        `env:"POSTHOG_REPLAY_ENABLED"`
+	PosthogReplaySampleRate          string      `env:"POSTHOG_REPLAY_SAMPLE_RATE"`
+	PrometheusAuthorizationToken     string      `env:"PROMETHEUS_AUTHORIZATION_TOKEN"`
+	PrometheusPort                   int         `env:"PROMETHEUS_PORT"`
+	ProvideDefaultWokaName           string      `env:"PROVIDE_DEFAULT_WOKA_NAME"`
+	ProvideDefaultWokaTexture        string      `env:"PROVIDE_DEFAULT_WOKA_TEXTURE"`
+	ProximityFileTransferMaxUsers    int         `env:"PROXIMITY_FILE_TRANSFER_MAX_USERS" envDefault:"10"`
+	PublicMapStorageURL              string      `env:"PUBLIC_MAP_STORAGE_URL"`
+	PusherHTTPPort                   int         `env:"PUSHER_HTTP_PORT" envDefault:"3000"`
+	PusherURL                        string      `env:"PUSHER_URL"`
+	PusherResumeStoreMaxBytes        digitString `env:"PUSHER_RESUME_STORE_MAX_BYTES" envDefault:"0"`
+	PusherResumeStoreMaxMessages     digitString `env:"PUSHER_RESUME_STORE_MAX_MESSAGES" envDefault:"0"`
+	PusherViewerBudgetEnabled        bool        `env:"PUSHER_VIEWER_BUDGET_ENABLED"`
+	PusherViewerFullRatePeers        digitString `env:"PUSHER_VIEWER_FULL_RATE_PEERS" envDefault:"150"`
+	PusherViewerMaxPeers             digitString `env:"PUSHER_VIEWER_MAX_PEERS" envDefault:"400"`
+	PusherBatchIntervalMS            digitString `env:"PUSHER_BATCH_INTERVAL_MS" envDefault:"100"`
+	PusherBatchEarlyFlushMS          digitString `env:"PUSHER_BATCH_EARLY_FLUSH_MS" envDefault:"0"`
+	PusherWSPort                     int         `env:"PUSHER_WS_PORT" envDefault:"3001"`
+	RedisDbNumber                    int         `env:"REDIS_DB_NUMBER"`
+	RedisHost                        string      `env:"REDIS_HOST"`
+	RedisPassword                    string      `env:"REDIS_PASSWORD"`
+	RedisPort                        int         `env:"REDIS_PORT" envDefault:"6379"`
+	ReportIssuesURL                  string      `env:"REPORT_ISSUES_URL"`
+	RoomAPIBindHost                  string      `env:"ROOM_API_BIND_HOST"`
+	RoomAPISecretKey                 string      `env:"ROOM_API_SECRET_KEY"`
+	SecretJitsiKey                   string      `env:"SECRET_JITSI_KEY"`
+	SecretKey                        string      `env:"SECRET_KEY"`
+	SentryDSN                        string      `env:"SENTRY_DSN"`
+	SentryDSNFront                   string      `env:"SENTRY_DSN_FRONT"`
+	SentryDSNPusher                  string      `env:"SENTRY_DSN_PUSHER"`
+	SentryEnvironment                string      `env:"SENTRY_ENVIRONMENT"`
+	SentryRelease                    string      `env:"SENTRY_RELEASE"`
+	SentryTracesSampleRate           float64     `env:"SENTRY_TRACES_SAMPLE_RATE" envDefault:"0.1"`
+	ServerIcon                       string      `env:"SERVER_ICON"`
+	ServerMapStoragePort             int         `env:"SERVER_MAP_STORAGE_PORT" envDefault:"3002"`
+	ServerMotd                       string      `env:"SERVER_MOTD" envDefault:"A WorkAdventure Server"`
+	ServerName                       string      `env:"SERVER_NAME" envDefault:"WorkAdventure Server"`
+	ServerRoomAPIPort                int         `env:"SERVER_ROOM_API_PORT"`
+	RoomAPIPort                      int         `env:"ROOM_API_PORT" envDefault:"50051"`
+	SkipCameraPage                   bool        `env:"SKIP_CAMERA_PAGE"`
+	SkipRenderOptimizations          bool        `env:"SKIP_RENDER_OPTIMIZATIONS"`
+	SocketIdleTimer                  int         `env:"SOCKET_IDLE_TIMER" envDefault:"120"`
+	ResumeBufferBudgetBytes          int64       `env:"RESUME_BUFFER_BUDGET_BYTES" envDefault:"268435456"`
+	StartRoomURL                     string      `env:"START_ROOM_URL" envDefault:"/_/global/maps.workadventu.re/starter/map.json"`
+	StorageDirectory                 string      `env:"STORAGE_DIRECTORY" envDefault:"./public"`
+	StoreVariablesForLocalMaps       bool        `env:"STORE_VARIABLES_FOR_LOCAL_MAPS"`
+	StunServer                       string      `env:"STUN_SERVER"`
+	TldrawEnabled                    bool        `env:"TLDRAW_ENABLED"`
+	TurnCredentialsRenewalTime       int         `env:"TURN_CREDENTIALS_RENEWAL_TIME" envDefault:"3600000"`
+	TurnPassword                     string      `env:"TURN_PASSWORD"`
+	TurnServer                       string      `env:"TURN_SERVER"`
+	TurnStaticAuthSecret             string      `env:"TURN_STATIC_AUTH_SECRET"`
+	TurnUser                         string      `env:"TURN_USER"`
+	UseDomainNameInPath              bool        `env:"USE_DOMAIN_NAME_IN_PATH"`
+	WAMTemplateURL                   string      `env:"WAM_TEMPLATE_URL"`
+	WebHookAPIToken                  string      `env:"WEB_HOOK_API_TOKEN"`
+	WebHookURL                       string      `env:"WEB_HOOK_URL"`
+	WokaSpeed                        int         `env:"WOKA_SPEED" envDefault:"9"`
+	YoutubeEnabled                   bool        `env:"YOUTUBE_ENABLED"`
 }
 
 var digits = regexp.MustCompile(`^\d*$`)
@@ -350,6 +373,7 @@ var parsers = map[reflect.Type]env.ParserFunc{
 		}
 		return strconv.Atoi(s)
 	},
+	reflect.TypeFor[digitString](): parseDigitString,
 }
 
 // readVars reads environ into vars; each error names its variable.
@@ -415,6 +439,10 @@ func firstNonEmpty(values ...string) string {
 
 func parse(environ map[string]string) (*Config, error) {
 	v, errs := readVars(environ)
+	roomMetadata, metadataErr := readRoomMetadata(v.LocalAdminRoomMetadata)
+	if metadataErr != nil {
+		errs = append(errs, metadataErr.Error())
+	}
 	c := &Config{
 		HTTPPort:                     v.PusherHTTPPort,
 		WSPort:                       v.PusherWSPort,
@@ -458,14 +486,24 @@ func parse(environ map[string]string) (*Config, error) {
 		AdminAPIToken:         v.AdminAPIToken,
 		AdminSocketsToken:     v.AdminSocketsToken,
 		Analytics: Analytics{
-			FlushInterval: time.Duration(v.AnalyticsFlushIntervalMS) * time.Millisecond,
-			Timeout:       time.Duration(v.AnalyticsTimeoutMS) * time.Millisecond,
-			MaxQueue:      v.AnalyticsMaxQueueSize,
-			MaxBatch:      v.AnalyticsMaxBatchSize,
+			FlushInterval: millis(v.AnalyticsFlushIntervalMS),
+			Timeout:       millis(v.AnalyticsTimeoutMS),
+			MaxQueue:      v.AnalyticsMaxQueueSize.int(),
+			MaxBatch:      v.AnalyticsMaxBatchSize.int(),
+		},
+		Pusher: Pusher{
+			ResumeStoreMaxBytes:    v.PusherResumeStoreMaxBytes.int64(),
+			ResumeStoreMaxMessages: v.PusherResumeStoreMaxMessages.int(),
+			ViewerBudgetEnabled:    v.PusherViewerBudgetEnabled,
+			ViewerFullRatePeers:    v.PusherViewerFullRatePeers.int(),
+			ViewerMaxPeers:         v.PusherViewerMaxPeers.int(),
+			BatchInterval:          max(time.Millisecond, millis(v.PusherBatchIntervalMS)),
+			BatchEarlyFlush:        millis(v.PusherBatchEarlyFlushMS),
 		},
 		DisableAnonymous:          v.DisableAnonymous,
 		SocketIdleTimer:           time.Duration(v.SocketIdleTimer) * time.Second,
-		ClientDisconnectRetention: time.Duration(v.ClientDisconnectionRetentionMS) * time.Millisecond,
+		ClientDisconnectRetention: millis(v.ClientDisconnectionRetentionMS),
+		DrainTimeout:              millis(v.DrainTimeoutMS),
 		ResumeBufferBudget:        v.ResumeBufferBudgetBytes,
 		PusherURL:                 v.PusherURL,
 		FrontURL:                  v.FrontURL,
@@ -504,15 +542,25 @@ func parse(environ map[string]string) (*Config, error) {
 		MatrixPublicURI:                  v.MatrixPublicURI,
 		Matrix: Matrix{APIURI: v.MatrixAPIURI, AdminUser: v.MatrixAdminUser, AdminPassword: v.MatrixAdminPassword,
 			Domain: v.MatrixDomain},
-		MapStorageAPIToken:   v.MapStorageAPIToken,
-		Jitsi:                Jitsi{URL: v.JitsiURL, ISS: v.JitsiISS, Secret: v.SecretJitsiKey},
-		BBB:                  BBB{URL: v.BBBURL, Secret: v.BBBSecret},
-		StunServer:           v.StunServer,
-		TurnServer:           v.TurnServer,
-		TurnUser:             v.TurnUser,
-		TurnPassword:         v.TurnPassword,
-		TurnStaticAuthSecret: v.TurnStaticAuthSecret,
+		MapStorageAPIToken:     v.MapStorageAPIToken,
+		LocalAdminRoomMetadata: roomMetadata,
+		Jitsi:                  Jitsi{URL: v.JitsiURL, ISS: v.JitsiISS, Secret: v.SecretJitsiKey},
+		BBB:                    BBB{URL: v.BBBURL, Secret: v.BBBSecret},
+		StunServer:             v.StunServer,
+		TurnServer:             v.TurnServer,
+		TurnUser:               v.TurnUser,
+		TurnPassword:           v.TurnPassword,
+		TurnStaticAuthSecret:   v.TurnStaticAuthSecret,
 	}
+	c.Observability = readObservability(v)
+	if c.Observability.Rejected != "" {
+		c.Warnings = append(c.Warnings, c.Observability.Rejected)
+	}
+	c.PostHog = readPostHog(v)
+	if c.PostHog.Rejected != "" {
+		c.Warnings = append(c.Warnings, c.PostHog.Rejected)
+	}
+	c.PostHogReplay = PostHogReplay{Enabled: v.PosthogReplayEnabled, SampleRate: unitRate(v.PosthogReplaySampleRate)}
 	// OPENID_* replaced OPID_*, which are still read.
 	c.OpenID = OpenID{
 		ClientID: firstNonEmpty(v.OpenidClientID, v.OPIDClientID), ClientSecret: firstNonEmpty(v.OpenidClientSecret, v.OPIDClientSecret),

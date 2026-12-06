@@ -28,9 +28,7 @@ const (
 	transportPingInterval = 25 * time.Second
 	// outboxLimit bounds the messages waiting for one client (see outbox).
 	outboxLimit = 1024
-	// resumeMaxBytes bounds the frames kept per client for a transport resume (see resumeStore).
-	resumeMaxBytes = 512 << 10
-	// batchDelay is how long zone traffic waits to be sent together (emitInBatch).
+	// batchDelay is the fallback batch interval for tests and directly constructed configs.
 	batchDelay = 100 * time.Millisecond
 	// appPingInterval is the back's PING_INTERVAL: the front closes the connection after 100 s without a ping.
 	appPingInterval = 80 * time.Second
@@ -82,6 +80,8 @@ type Session struct {
 	memberships memberships
 	chat        chat
 	stats       stats
+	moveLimiter moveRateLimiter
+	moving      bool
 
 	userID atomic.Int32 // id in the room, once RoomJoined is on its way
 }
@@ -107,18 +107,38 @@ func (p *presence) setStatus(status core.AvailabilityStatus) {
 }
 
 func newSession(srv *Server, info sessionInfo) *Session {
-	s := &Session{srv: srv, info: info, memberships: memberships{spaces: map[string]*core.Space{}, joinedBy: map[int32]string{}}}
+	s := &Session{srv: srv, info: info, memberships: memberships{spaces: map[string]*core.Space{}, joinedBy: map[int32]string{}},
+		moveLimiter: newMoveRateLimiter(time.Now())}
 	s.chat.id = info.chatID
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.t.store = resumeStore{maxBytes: resumeMaxBytes, retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
+	s.t.store = resumeStore{maxBytes: resumeStoreByteLimit(srv.cfg.Pusher.ResumeStoreMaxBytes), retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
 	if srv.resumeBudget.spent() {
 		s.t.store.maxBytes = 0 // the newest sessions do without, see resumeBudget
 	}
 	s.out = newOutbox(outboxLimit, func() { go s.destroy(statusSessionDestroyed, "Too slow to receive messages") })
 	s.room = srv.rooms.Acquire(info.roomID)
 	srv.sessions.Store(s, struct{}{})
-	metrics.Sockets.Inc()
 	return s
+}
+
+func resumeStoreByteLimit(configured int64) int {
+	maxInt := int(^uint(0) >> 1)
+	if configured <= 0 || configured >= int64(maxInt) {
+		return maxInt
+	}
+	return int(configured)
+}
+
+func (s *Session) trackMoving(moving bool) {
+	if s.moving == moving {
+		return
+	}
+	s.moving = moving
+	if moving {
+		metrics.MovingSocketStarted()
+	} else {
+		metrics.MovingSocketStopped()
+	}
 }
 
 // start sends the first message and attaches the first transport.
@@ -159,29 +179,62 @@ type closeAfter struct{ reason string }
 
 func (s *Session) writeLoop() {
 	defer s.recoverPanic()
-	timer := time.NewTimer(batchDelay)
+	window := newBatchWindow(s.srv.cfg.Pusher.BatchInterval, s.srv.cfg.Pusher.BatchEarlyFlush)
+	timer := time.NewTimer(window.interval)
 	timer.Stop()
 	armed := false
 	appPing := time.NewTicker(appPingInterval)
 	defer appPing.Stop()
-	var pending moveQueue // the batch being filled: positions are merged in it (moveQueue)
+	var pending moveQueue
 	var entries [][]byte
 	var items []*core.Msg
-	flush := func() {
-		if armed {
-			timer.Stop()
-			armed = false
+	stopTimer := func() {
+		if !armed {
+			return
 		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		armed = false
+	}
+	resetTimer := func(deadline time.Time) {
+		stopTimer()
+		delay := time.Until(deadline)
+		if delay < 0 {
+			delay = 0
+		}
+		timer.Reset(delay)
+		armed = true
+	}
+	flush := func() {
+		stopTimer()
 		if len(pending.items) == 0 {
+			pending.reset()
+			window.flushed(time.Now(), false)
 			return
 		}
 		for _, m := range pending.items {
-			entries = append(entries, m.Bytes(encodeShared))
+			entry := m.Bytes(encodeShared)
+			entries = append(entries, entry)
+			metrics.SubMessageSent(subMessageType(entry), len(entry))
 		}
 		s.t.emit(s.ctx, func(n uint32) []byte { return batchFrame(n, entries) })
 		clear(entries)
 		entries = entries[:0]
 		pending.reset()
+		window.flushed(time.Now(), true)
+	}
+	queueBatch := func(m *core.Msg) {
+		deadline, reset, coalesced := window.push(&pending, m, time.Now())
+		if coalesced {
+			metrics.CoalescedPositions.Inc()
+		}
+		if reset {
+			resetTimer(deadline)
+		}
 	}
 	for {
 		select {
@@ -192,7 +245,7 @@ func (s *Session) writeLoop() {
 			flush()
 			continue
 		case <-appPing.C:
-			pending.push(pingMsg)
+			queueBatch(pingMsg)
 			flush()
 			continue
 		case <-s.out.wake:
@@ -200,13 +253,7 @@ func (s *Session) writeLoop() {
 		items = s.out.take(items)
 		for _, m := range items {
 			if m.Batched {
-				if pending.push(m) {
-					metrics.CoalescedPositions.Inc()
-				}
-				if !armed {
-					timer.Reset(batchDelay)
-					armed = true
-				}
+				queueBatch(m)
 				continue
 			}
 			// A direct message never overtakes what was batched before it.
@@ -322,6 +369,7 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	}
 	s.cancel()
 	s.t.readers.Wait()
+	s.trackMoving(false)
 
 	s.closeTimed("socket_closed")
 	s.leaveChatArea("")
@@ -338,7 +386,6 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	if id := s.info.connectionID; id != "" {
 		s.srv.retained.Compute(id, func(old *Session, ok bool) (*Session, bool) { return old, ok && old != s })
 	}
-	metrics.Sockets.Dec()
 }
 
 func (s *Session) query(q *pb.QueryMessage) {

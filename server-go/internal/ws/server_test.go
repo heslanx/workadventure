@@ -19,6 +19,7 @@ import (
 	"github.com/workadventure/workadventure/server-go/internal/auth"
 	"github.com/workadventure/workadventure/server-go/internal/config"
 	"github.com/workadventure/workadventure/server-go/internal/core"
+	"github.com/workadventure/workadventure/server-go/internal/metrics"
 	pb "github.com/workadventure/workadventure/server-go/internal/pb/messages"
 	"github.com/workadventure/workadventure/server-go/internal/registry"
 )
@@ -414,6 +415,9 @@ func TestABatchCarriesOnlyTheLastPositionOfEachPlayer(t *testing.T) {
 		return s.GetUserJoinedMessage().GetUserUuid() == "bob"
 	})
 	time.Sleep(2 * batchDelay) // start from an empty batch
+	const movedType = "userMovedMessage"
+	beforeCount := wsCounterValue(t, metrics.SubMessagesTotal.WithLabelValues(movedType))
+	beforeBytes := wsCounterValue(t, metrics.SubMessagesBytesTotal.WithLabelValues(movedType))
 
 	for _, x := range []int32{510, 520, 530} {
 		bob.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UserMovesMessage{UserMovesMessage: &pb.UserMovesMessage{
@@ -421,15 +425,24 @@ func TestABatchCarriesOnlyTheLastPositionOfEachPlayer(t *testing.T) {
 		}}})
 	}
 	var seen []int32
+	var received *pb.UserMovedMessage
 	alice.waitFor("bob's last position", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
-		if mv := s.GetUserMovedMessage(); mv != nil {
-			seen = append(seen, mv.GetPosition().GetX())
-			return mv.GetPosition().GetX() == 530
+		if moved := s.GetUserMovedMessage(); moved != nil {
+			received = moved
+			seen = append(seen, moved.GetPosition().GetX())
+			return moved.GetPosition().GetX() == 530
 		}
 		return false
 	})
 	if len(seen) != 1 {
 		t.Fatalf("the three moves fell in one batch window, alice should see only the last one: %v", seen)
+	}
+	if got := wsCounterValue(t, metrics.SubMessagesTotal.WithLabelValues(movedType)); got != beforeCount+1 {
+		t.Fatalf("writer counted %v user-moved entries, want %v", got-beforeCount, 1)
+	}
+	wantBytes := len(core.NewMsg(core.UserMoved{UserID: received.GetUserId(), Position: toPosition(received.GetPosition())}, true).Bytes(encodeShared))
+	if got := wsCounterValue(t, metrics.SubMessagesBytesTotal.WithLabelValues(movedType)); got != beforeBytes+float64(wantBytes) {
+		t.Fatalf("writer counted %v encoded bytes, want %d", got-beforeBytes, wantBytes)
 	}
 }
 

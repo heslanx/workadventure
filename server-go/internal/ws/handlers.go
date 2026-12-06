@@ -1,6 +1,8 @@
 package ws
 
 import (
+	"time"
+
 	"google.golang.org/protobuf/proto"
 
 	"github.com/workadventure/workadventure/server-go/internal/core"
@@ -27,7 +29,17 @@ func (s *Session) handle(m *pb.ClientToServerMessage) {
 			metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(um.GetViewport())))
 		default:
 			vp := toViewport(um.GetViewport())
-			metrics.Ignore("room.Move", s.room.Move(ctx, s, toPosition(um.GetPosition()), &vp))
+			position := toPosition(um.GetPosition())
+			s.trackMoving(position.Moving)
+			if s.srv.cfg.Pusher.ViewerBudgetEnabled {
+				metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(ctx, s, position))
+			}
+			if s.moveLimiter.allow(position.Moving, time.Now()) {
+				metrics.Ignore("room.Move", s.room.Move(ctx, s, position, &vp))
+			} else {
+				metrics.DroppedMove()
+				metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, vp))
+			}
 		}
 	case *pb.ClientToServerMessage_ViewportMessage:
 		metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(msg.ViewportMessage)))

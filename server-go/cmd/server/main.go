@@ -54,6 +54,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	for _, warning := range cfg.Warnings {
+		slog.Warn("configuration warning", "warning", warning)
+	}
 	if err := sentryx.Init(cfg.Sentry.DSN, cfg.Sentry.Environment, cfg.Sentry.Release); err != nil {
 		return fmt.Errorf("sentry: %w", err)
 	}
@@ -78,10 +81,17 @@ func run() error {
 		}
 	}
 	tokens := auth.New(cfg.SecretKey)
-	proximity := core.Config{MinimumDistance: cfg.MinimumDistance, GroupRadius: cfg.GroupRadius, MaxPerGroup: cfg.MaxPerGroup}
+	proximity := core.Config{
+		MinimumDistance: cfg.MinimumDistance,
+		GroupRadius:     cfg.GroupRadius,
+		MaxPerGroup:     cfg.MaxPerGroup,
+		Viewers: core.ViewerConfig{
+			Enabled: cfg.Pusher.ViewerBudgetEnabled, FullRatePeers: cfg.Pusher.ViewerFullRatePeers, MaxPeers: cfg.Pusher.ViewerMaxPeers,
+		},
+	}
 	rooms := registry.NewRefs(
 		func(url string) *core.Room { metrics.Rooms.Inc(); return core.NewRoom(url, proximity) },
-		func(r *core.Room) { r.Stop(); metrics.Rooms.Dec() },
+		func(r *core.Room) { r.Stop(); metrics.ClearGroups(r.URL); metrics.Rooms.Dec() },
 	)
 	// Two queues, as two processes had: the pusher's waits for the capability, the back's sends the meetings once
 	// configured, under its own instance id.
@@ -108,7 +118,7 @@ func run() error {
 	}
 
 	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.DrainTimeout)
 	defer cancel()
 	srv.shutdown(shutdownCtx) // no client may change anything after this
 	if err := wsServer.FlushVariables(shutdownCtx); err != nil {

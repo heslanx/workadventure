@@ -17,11 +17,18 @@ import (
 )
 
 var (
-	Sockets = promauto.NewGauge(prometheus.GaugeOpts{Name: "workadventure_nb_sockets", Help: "Number of connected sockets"})
+	Sockets = promauto.NewGauge(prometheus.GaugeOpts{Name: "workadventure_nb_sockets", Help: "Number of clients joined to rooms"})
 	Rooms   = promauto.NewGauge(prometheus.GaugeOpts{Name: "workadventure_nb_rooms", Help: "Number of active rooms"})
 	Spaces  = promauto.NewGauge(prometheus.GaugeOpts{Name: "workadventure_nb_spaces", Help: "Number of active spaces"})
 
 	clientsPerRoom = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "workadventure_nb_clients_per_room", Help: "Number of clients per room"}, []string{"room"})
+	groupsPerRoom  = promauto.NewGaugeVec(prometheus.GaugeOpts{Name: "workadventure_nb_groups_per_room", Help: "Number of groups per room"}, []string{"room"})
+	groupsCreated  = promauto.NewCounterVec(prometheus.CounterOpts{Name: "workadventure_counter_groups_per_room", Help: "Groups created per room"}, []string{"room"})
+	DroppedMoves   = promauto.NewCounter(prometheus.CounterOpts{Name: "workadventure_counter_dropped_moves", Help: "Moves denied by the pusher move limiter"})
+	MovingSockets  = promauto.NewGauge(prometheus.GaugeOpts{Name: "workadventure_pusher_moving_sockets", Help: "Connected clients currently moving"})
+
+	SubMessagesTotal      = promauto.NewCounterVec(prometheus.CounterOpts{Name: "workadventure_pusher_sub_messages_total", Help: "Pusher sub-messages sent by protobuf type"}, []string{"type"})
+	SubMessagesBytesTotal = promauto.NewCounterVec(prometheus.CounterOpts{Name: "workadventure_pusher_sub_messages_bytes_total", Help: "Encoded bytes sent for pusher sub-messages by protobuf type"}, []string{"type"})
 
 	// Position merging and backpressure (new: the TS services had neither).
 	CoalescedPositions = promauto.NewCounter(prometheus.CounterOpts{Name: "workadventure_coalesced_position_updates_total", Help: "Position updates replaced by a newer one of the same player before being sent"})
@@ -65,21 +72,85 @@ var (
 	roomCounts   = map[string]int{}
 )
 
-// ClientJoined and ClientLeft keep workadventure_nb_clients_per_room, removing the label of an empty room.
+// ClientJoined and ClientLeft keep the joined-client gauges, removing the room label when its count reaches zero.
 func ClientJoined(room string) { addClient(room, 1) }
 func ClientLeft(room string)   { addClient(room, -1) }
 
 func addClient(room string, d int) {
 	roomCountsMu.Lock()
 	defer roomCountsMu.Unlock()
-	n := roomCounts[room] + d
-	if n <= 0 {
+	current := roomCounts[room]
+	if d > 0 {
+		current += d
+		roomCounts[room] = current
+		clientsPerRoom.WithLabelValues(room).Set(float64(current))
+		Sockets.Add(float64(d))
+		return
+	}
+	if d >= 0 || current == 0 {
+		return
+	}
+	removed := min(-d, current)
+	current -= removed
+	Sockets.Add(float64(-removed))
+	if current == 0 {
 		delete(roomCounts, room)
 		clientsPerRoom.DeleteLabelValues(room)
 		return
 	}
-	roomCounts[room] = n
-	clientsPerRoom.WithLabelValues(room).Set(float64(n))
+	roomCounts[room] = current
+	clientsPerRoom.WithLabelValues(room).Set(float64(current))
+}
+
+var (
+	groupCountsMu sync.Mutex
+	groupCounts   = map[string]int{}
+)
+
+// GroupAdded increments the room's created-group counter and current group gauge.
+func GroupAdded(room string) {
+	groupCountsMu.Lock()
+	defer groupCountsMu.Unlock()
+	groupCounts[room]++
+	groupsCreated.WithLabelValues(room).Inc()
+	groupsPerRoom.WithLabelValues(room).Set(float64(groupCounts[room]))
+}
+
+// GroupLeft decrements the current group gauge and removes its room label at zero.
+func GroupLeft(room string) {
+	groupCountsMu.Lock()
+	defer groupCountsMu.Unlock()
+	count := groupCounts[room] - 1
+	if count <= 0 {
+		delete(groupCounts, room)
+		groupsPerRoom.DeleteLabelValues(room)
+		return
+	}
+	groupCounts[room] = count
+	groupsPerRoom.WithLabelValues(room).Set(float64(count))
+}
+
+// ClearGroups removes a discarded room's current group gauge label.
+func ClearGroups(room string) {
+	groupCountsMu.Lock()
+	delete(groupCounts, room)
+	groupsPerRoom.DeleteLabelValues(room)
+	groupCountsMu.Unlock()
+}
+
+// DroppedMove increments the count of moves denied by the pusher limiter.
+func DroppedMove() { DroppedMoves.Inc() }
+
+// MovingSocketStarted records a transition from stopped to moving.
+func MovingSocketStarted() { MovingSockets.Inc() }
+
+// MovingSocketStopped records a transition from moving to stopped.
+func MovingSocketStopped() { MovingSockets.Dec() }
+
+// SubMessageSent records one encoded sub-message after the writer has coalesced the batch.
+func SubMessageSent(typ string, encodedBytes int) {
+	SubMessagesTotal.WithLabelValues(typ).Inc()
+	SubMessagesBytesTotal.WithLabelValues(typ).Add(float64(encodedBytes))
 }
 
 // Handler serves /metrics with the access rules of the TS PrometheusController: disabled (501) without a
