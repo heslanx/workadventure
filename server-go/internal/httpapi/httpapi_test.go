@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -33,7 +34,7 @@ func newAPI(t *testing.T) (http.Handler, *FrontAssets) {
 	}))
 	t.Cleanup(front.Close)
 	cfg := &config.Config{AssetsURL: "http://front.test", AssetsInternalURL: front.URL, StartRoomURL: "/_/global/start.json",
-		OpidWokaNamePolicy: "user_input", FrontEnv: config.FrontEnv{PusherURL: "http://play.test"}}
+		AllowedCORSOrigin: "*", OpidWokaNamePolicy: "user_input", FrontEnv: config.FrontEnv{PusherURL: "http://play.test"}}
 	adm, err := admin.NewLocal(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -65,10 +66,10 @@ func TestFrontPage(t *testing.T) {
 	for _, want := range []string{
 		`src="http://front.test/assets/index-abc.js"`, // built files go to the assets domain
 		`href="./static/favicon.png"`,                 // public files stay on the page's origin
-		`<title>WorkAdventure</title>`,
+		`<title>Koncluí</title>`,
 		`window.env = {"DEBUG_MODE":false,"PUSHER_URL":"http://play.test",`,
 		`value="tok&#34;en"`, // escaped
-		`href="/static/images/favicons/favicon-512x512.svg"`,
+		`href="/static/images/konclui/icon.svg"`,
 		`rel="canonical" href="http://example.com/_/global/maps.test/a.json"`,                    // one page for a search engine (0694ac8557)
 		`og:url" content="http://example.com/_/global/maps.test/a.json?utm_source=mail&amp;x=1"`, // the shared address is kept as is
 	} {
@@ -87,6 +88,53 @@ func TestFrontPage(t *testing.T) {
 		if w := get(h, "GET", gone, nil, nil); w.Code != http.StatusNotFound {
 			t.Errorf("%s is no longer proxied: %d %s", gone, w.Code, w.Body)
 		}
+	}
+}
+
+func TestFrontPageCompressionPreservesVaryAndProtectsAuthToken(t *testing.T) {
+	h, assets := newAPI(t)
+	if err := assets.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	anonymousRequest := httptest.NewRequest(http.MethodGet, "/_/global/maps.test/a.json", nil)
+	anonymousRequest.Header.Set("Accept-Encoding", "gzip")
+	anonymousRequest.Header.Set("Origin", "https://browser.test")
+	anonymousResponse := httptest.NewRecorder()
+	h.ServeHTTP(anonymousResponse, anonymousRequest)
+	if got := anonymousResponse.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("anonymous page Content-Encoding = %q, want gzip", got)
+	}
+	vary := strings.Join(anonymousResponse.Header().Values("Vary"), ",")
+	if !strings.Contains(vary, "Origin") || !strings.Contains(vary, "Accept-Encoding") {
+		t.Fatalf("Vary = %q, want Origin and Accept-Encoding", vary)
+	}
+	reader, err := gzip.NewReader(anonymousResponse.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anonymousPage, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(anonymousPage), "<title>Koncluí</title>") {
+		t.Fatal("decompressed response did not contain the rendered page")
+	}
+
+	tokenRequest := httptest.NewRequest(http.MethodPost, "/_/global/maps.test/a.json", strings.NewReader("authToken=secret-token"))
+	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokenRequest.Header.Set("Accept-Encoding", "gzip")
+	tokenRequest.Header.Set("Origin", "https://browser.test")
+	tokenResponse := httptest.NewRecorder()
+	h.ServeHTTP(tokenResponse, tokenRequest)
+	if got := tokenResponse.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("token page Content-Encoding = %q, must remain identity", got)
+	}
+	if !strings.Contains(tokenResponse.Body.String(), `value="secret-token"`) {
+		t.Fatal("the page did not render the submitted auth token")
 	}
 }
 

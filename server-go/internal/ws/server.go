@@ -113,10 +113,12 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if q.Get("version") != srv.apiVersion {
-		srv.reject(w, r, token, errorScreen(errorScreenData{Type: "retry", Code: "NEW_VERSION", Title: "Please refresh",
-			Subtitle: "New version available", Image: "/resources/icons/new_version.png", ImageLogo: "/static/images/logo.png",
-			Details:     "A new version of WorkAdventure is available. Please refresh your window",
-			ButtonTitle: "Refresh", CanRetryManual: true, TimeToRetry: 999999}))
+		message := errorScreen(errorScreenData{Type: "retry", Code: "NEW_VERSION", Title: "Please refresh",
+			Subtitle: "New version available", Image: "/resources/icons/new_version.png",
+			Details:     "A new version is available. Please refresh your window",
+			ButtonTitle: "Refresh", CanRetryManual: true, TimeToRetry: 999999})
+		message.GetErrorScreenMessage().ImageLogo = nil
+		srv.reject(w, r, token, message)
 		return
 	}
 

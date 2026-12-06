@@ -359,6 +359,132 @@ func (l *Local) MapDetails(_ context.Context, q MapQuery) (MapDetails, error) {
 	return Details(raw), err
 }
 
+func (l *Local) roomMetadata(roomPath string) map[string]any {
+	metadata := map[string]any{"enableTutorial": json.RawMessage(strconv.FormatBool(l.cfg.EnableTutorial))}
+	for key, value := range l.cfg.LocalAdminRoomMetadata[roomPath] {
+		metadata[key] = append(json.RawMessage(nil), value...)
+	}
+	return metadata
+}
+
+// RoomPathKey returns the pathname a browser derives from the room URL, excluding its query and fragment.
+func RoomPathKey(playURI string) (string, error) {
+	u, err := url.Parse(playURI)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("room URL must be absolute: %q", playURI)
+	}
+	if strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https") {
+		playURI = replaceHTTPPathBackslashes(playURI)
+		u, err = url.Parse(playURI)
+		if err != nil {
+			return "", err
+		}
+	}
+	pathname := browserEscapedPath(playURI)
+	if pathname == "" {
+		return "/", nil
+	}
+	return normalizeBrowserPath(pathname), nil
+}
+
+func browserEscapedPath(rawURL string) string {
+	separator := strings.Index(rawURL, "://")
+	if separator < 0 {
+		return ""
+	}
+	authorityEnd := len(rawURL)
+	if i := strings.IndexAny(rawURL[separator+3:], "/?#"); i >= 0 {
+		authorityEnd = separator + 3 + i
+	}
+	if authorityEnd == len(rawURL) || rawURL[authorityEnd] != '/' {
+		return ""
+	}
+	pathEnd := len(rawURL)
+	if i := strings.IndexAny(rawURL[authorityEnd:], "?#"); i >= 0 {
+		pathEnd = authorityEnd + i
+	}
+	return escapeBrowserPath(rawURL[authorityEnd:pathEnd])
+}
+
+func escapeBrowserPath(rawPath string) string {
+	const hex = "0123456789ABCDEF"
+	var escaped strings.Builder
+	for i := 0; i < len(rawPath); i++ {
+		b := rawPath[i]
+		if b == '%' && i+2 < len(rawPath) && isHex(rawPath[i+1]) && isHex(rawPath[i+2]) {
+			escaped.WriteString(rawPath[i : i+3])
+			i += 2
+			continue
+		}
+		if b > 0x20 && b < 0x7f && !strings.ContainsRune(`"<>?^`+"`"+`{}`, rune(b)) {
+			escaped.WriteByte(b)
+			continue
+		}
+		escaped.WriteByte('%')
+		escaped.WriteByte(hex[b>>4])
+		escaped.WriteByte(hex[b&0x0f])
+	}
+	return escaped.String()
+}
+
+func isHex(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+}
+
+func replaceHTTPPathBackslashes(rawURL string) string {
+	separator := strings.Index(rawURL, "://")
+	if separator < 0 {
+		return rawURL
+	}
+	authorityEnd := len(rawURL)
+	if i := strings.IndexAny(rawURL[separator+3:], "/\\?#"); i >= 0 {
+		authorityEnd = separator + 3 + i
+	}
+	pathEnd := len(rawURL)
+	if i := strings.IndexAny(rawURL[authorityEnd:], "?#"); i >= 0 {
+		pathEnd = authorityEnd + i
+	}
+	return rawURL[:authorityEnd] + strings.ReplaceAll(rawURL[authorityEnd:pathEnd], `\`, "/") + rawURL[pathEnd:]
+}
+
+func normalizeBrowserPath(pathname string) string {
+	segments := strings.Split(pathname, "/")
+	stack := make([]string, 0, len(segments))
+	for i, segment := range segments[1:] {
+		last := i == len(segments)-2
+		switch browserDotSegment(segment) {
+		case 1:
+			if last {
+				stack = append(stack, "")
+			}
+		case 2:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			if last {
+				stack = append(stack, "")
+			}
+		default:
+			stack = append(stack, segment)
+		}
+	}
+	return "/" + strings.Join(stack, "/")
+}
+
+func browserDotSegment(segment string) int {
+	switch strings.ToLower(segment) {
+	case ".", "%2e":
+		return 1
+	case "..", ".%2e", "%2e.", "%2e%2e":
+		return 2
+	default:
+		return 0
+	}
+}
+
 func (l *Local) mapDetails(q MapQuery) (map[string]any, error) {
 	roomURL, err := url.Parse(q.PlayURI)
 	if err != nil {
@@ -368,6 +494,10 @@ func (l *Local) mapDetails(q MapQuery) (map[string]any, error) {
 		redirect := *roomURL
 		redirect.Path = l.cfg.StartRoomURL
 		return map[string]any{"redirectUrl": redirect.String()}, nil
+	}
+	roomPath, err := RoomPathKey(q.PlayURI)
+	if err != nil {
+		return nil, err
 	}
 	details := map[string]any{}
 	if m := editablePath.FindStringSubmatch(roomURL.Path); m != nil {
@@ -415,7 +545,7 @@ func (l *Local) mapDetails(q MapQuery) (map[string]any, error) {
 		"bypassPwa":                        c.BypassPWA,
 		"metatags":                         DefaultMetaTags(),
 		"recording":                        map[string]any{"buttonState": buttonState, "disabledReason": nil},
-		"metadata":                         map[string]any{"enableTutorial": c.EnableTutorial},
+		"metadata":                         l.roomMetadata(roomPath),
 	} {
 		details[k] = v
 	}
@@ -432,19 +562,21 @@ func (l *Local) mapDetails(q MapQuery) (map[string]any, error) {
 	return details, nil
 }
 
+const DefaultTitle = "Koncluí"
+
 // DefaultMetaTags is MetaTagsDefaultValue.
 func DefaultMetaTags() map[string]any {
 	return map[string]any{
-		"title":         "WorkAdventure",
-		"description":   "Organize your online event in WorkAdventure to recreate spontaneous social interactions. Connect, collaborate and have fun with your teammates and attendees.",
-		"author":        "WorkAdventure team",
-		"provider":      "WorkAdventure",
-		"favIcons":      []map[string]string{{"rel": "icon", "sizes": "512x512", "src": "/static/images/favicons/favicon-512x512.svg"}},
-		"manifestIcons": []map[string]string{{"src": "/static/images/favicons/icon-512x512.png", "sizes": "512x512", "type": "image/png"}},
-		"appName":       "WorkAdventure",
-		"shortAppName":  "WA",
-		"themeColor":    "#1B2A41",
-		"cardImage":     "https://workadventu.re/images/general/logo-og.png",
+		"title":         DefaultTitle,
+		"description":   "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+		"author":        DefaultTitle,
+		"provider":      DefaultTitle,
+		"favIcons":      []map[string]string{{"rel": "icon", "sizes": "512x512", "src": "/static/images/konclui/icon.svg"}},
+		"manifestIcons": []map[string]string{{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}},
+		"appName":       DefaultTitle,
+		"shortAppName":  DefaultTitle,
+		"themeColor":    "#03051A",
+		"cardImage":     "",
 	}
 }
 

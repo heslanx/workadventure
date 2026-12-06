@@ -316,6 +316,13 @@ func TestWrongVersionGetsTheRefreshScreen(t *testing.T) {
 	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "NEW_VERSION" {
 		t.Fatalf("got %v %v", direct, err)
 	}
+	screen := direct[0].GetErrorScreenMessage()
+	if screen.ImageLogo != nil || screen.GetImage().GetValue() != "/resources/icons/new_version.png" ||
+		screen.GetDetails().GetValue() != "A new version is available. Please refresh your window" ||
+		screen.GetButtonTitle().GetValue() != "Refresh" || screen.GetTimeToRetry().GetValue() != 999999 ||
+		!screen.GetCanRetryManual().GetValue() {
+		t.Fatalf("NEW_VERSION screen = %+v", screen)
+	}
 	if _, _, err := c.recv(2 * time.Second); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("expected a normal close after the error, got %v", err)
 	}

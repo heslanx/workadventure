@@ -89,6 +89,7 @@ func (q *Queue) Enqueue(e Event) {
 	if !q.canSend() {
 		return
 	}
+	e = canonicalVideoQualityEvent(e)
 	if len(q.events) >= q.cfg.MaxQueue {
 		q.events = q.events[1:]
 		q.dropped++

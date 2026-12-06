@@ -162,7 +162,7 @@ func TestAVideoSampleOfAJoinedSpaceIsReported(t *testing.T) {
 		t.Fatal("no sample reported")
 	}
 	p := sample.Properties
-	if sample.Source != "pusher" || sample.EventID != "alice:s1:7" || p["streamCategory"] != "screenSharing" || p["transportType"] != "SFU" ||
+	if sample.Source != "pusher" || sample.EventID != "alice:s1:7:1700000000000" || p["streamCategory"] != "screenSharing" || p["transportType"] != "SFU" ||
 		p["direction"] != "outbound" || p["relayProtocol"] != "tcp" || p["captureFps"] != 25.0 || p["spaceName"] != "meeting" {
 		t.Fatalf("%+v", sample)
 	}

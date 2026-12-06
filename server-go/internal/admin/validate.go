@@ -12,8 +12,31 @@ import (
 var schemaJSON []byte
 
 // The admin's answers, checked against the zod schemas the pusher parses them with (AdminApi.ts).
-var schemas = zodschema.Compile(schemaJSON, "MapDetailsData", "RoomRedirect", "ErrorApiErrorData", "MemberAccessGranted",
+var schemas = zodschema.Compile(schemaJSON, "MapDetailsData", "RoomRedirect", "ErrorApiErrorData", "ErrorApiData", "MemberAccessGranted",
 	"Capabilities", "ShortMapDescriptionList", "WorldChatMembers", "ChatMember")
+
+// ParseErrorAPI validates an upstream ErrorApiData response and drops properties outside its public schema.
+func ParseErrorAPI(body []byte) (json.RawMessage, bool) {
+	var data map[string]any
+	if err := json.Unmarshal(body, &data); err != nil || !valid("ErrorApiData", data) {
+		return nil, false
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, false
+	}
+	allowed := map[string]struct{}{
+		"status": {}, "type": {}, "code": {}, "title": {}, "subtitle": {}, "details": {}, "image": {},
+		"imageLogo": {}, "buttonTitle": {}, "timeToRetry": {}, "canRetryManual": {}, "urlToRedirect": {},
+	}
+	for key := range raw {
+		if _, ok := allowed[key]; !ok {
+			delete(raw, key)
+		}
+	}
+	result, err := json.Marshal(raw)
+	return result, err == nil
+}
 
 func valid(schema string, v any) bool { return zodschema.Validate(schemas[schema], v) == nil }
 

@@ -29,6 +29,31 @@ type HTTP struct {
 // WebSocket and the page until TCP gave up); 10 s keeps a stuck admin from piling requests up.
 const requestTimeout = 10 * time.Second
 
+// HTTPError preserves an unsuccessful response from the administration API for the caller to inspect.
+type HTTPError struct {
+	Method     string
+	URL        string
+	Status     int
+	StatusText string
+	Body       []byte
+}
+
+func (e *HTTPError) Error() string {
+	u, err := url.Parse(e.URL)
+	requestPath := e.URL
+	if err == nil && u.Path != "" {
+		requestPath = u.Path
+	}
+	if err == nil && u.RawPath != "" {
+		requestPath = u.EscapedPath()
+	}
+	return fmt.Sprintf("%s %s: %d %s", e.Method, requestPath, e.Status, e.StatusText)
+}
+
+func (e *HTTPError) Message() string {
+	return fmt.Sprintf("Request failed with status code %d", e.Status)
+}
+
 // NewHTTP reads the admin's capabilities first, trying again every ADMIN_API_RETRY_DELAY until it answers (A1):
 // the server must not serve with capabilities it does not know.
 func NewHTTP(ctx context.Context, cfg *config.Config, local *Local) (*HTTP, error) {
@@ -102,7 +127,14 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+		requestURL := *req.URL
+		requestURL.RawQuery = ""
+		requestURL.ForceQuery = false
+		requestURL.Fragment = ""
+		return &HTTPError{
+			Method: method, URL: requestURL.String(), Status: resp.StatusCode,
+			StatusText: http.StatusText(resp.StatusCode), Body: append([]byte(nil), data...),
+		}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil

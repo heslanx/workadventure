@@ -82,6 +82,7 @@ func New(cfg *config.Config, a *auth.Manager, adm admin.Admin, front *FrontAsset
 		mux.HandleFunc("POST /external-module/event", admin.ExternalModuleEvent)
 	}
 	api.maps, _ = ws.(mapReader)
+	mux.HandleFunc("GET /profile", api.profile)
 	api.registerOpenID(mux)
 	mux.HandleFunc("GET /me", api.me)
 	mux.HandleFunc("GET /.well-known/cf-custom-hostname-challenge/", api.cfChallenge)
@@ -163,7 +164,7 @@ func cors(cfg *config.Config, next http.Handler) http.Handler {
 	})
 }
 
-func (api *API) anonymLogin(w http.ResponseWriter, _ *http.Request) {
+func (api *API) anonymLogin(w http.ResponseWriter, r *http.Request) {
 	if api.cfg.DisableAnonymous {
 		w.WriteHeader(http.StatusForbidden)
 		return
@@ -171,7 +172,7 @@ func (api *API) anonymLogin(w http.ResponseWriter, _ *http.Request) {
 	userUUID := newUUID()
 	token, err := api.auth.Create(auth.Token{Identifier: userUUID})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		api.fail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]string{"authToken": token, "userUuid": userUUID})
@@ -215,7 +216,7 @@ func (api *API) me(w http.ResponseWriter, r *http.Request) {
 			tok = api.oidc.withClaims(tok, s.claims)
 			tok.AccessToken, tok.EncryptedRefreshToken = s.accessToken, s.refreshToken
 			if token, err = api.auth.Create(tok); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				api.fail(w, r, err)
 				return
 			}
 		}
@@ -231,7 +232,7 @@ func (api *API) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		api.fail(w, r, err)
 		return
 	}
 	// MeResponse: the member data plus the token and what it says about the user.
@@ -274,7 +275,7 @@ func (api *API) mapDetails(w http.ResponseWriter, r *http.Request) {
 	}
 	details, err := api.admin.MapDetails(r.Context(), q)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		api.fail(w, r, err)
 		return
 	}
 	front := details.Raw
@@ -304,8 +305,7 @@ func (api *API) authenticatedList(list func(ctx context.Context, roomURL, uuid s
 		}
 		data, err := list(r.Context(), roomURL, tok.Identifier)
 		if err != nil {
-			slog.Error("woka or companion list of the admin", "error", err)
-			text(w, http.StatusInternalServerError, "Error on getting data")
+			api.fail(w, r, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -336,11 +336,7 @@ func localScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) serverJSON(w http.ResponseWriter, _ *http.Request) {
-	version := api.version
-	if api.cfg.NodeEnv != "production" {
-		version += "-dev"
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]string{"domain": api.cfg.PusherURL, "name": api.cfg.ServerName, "motd": api.cfg.ServerMotd, "icon": api.cfg.ServerIcon, "version": version})
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"version": api.version})
 }
 
 func fullURL(r *http.Request) string {
@@ -386,42 +382,23 @@ func (api *API) displayFront(w http.ResponseWriter, r *http.Request) {
 	}
 	meta := admin.DefaultMetaTags()
 	if tags := details.Metatags; tags != nil {
-		for k, v := range tags {
-			if v != nil {
-				meta[k] = v
-			}
-		}
+		mergeMetaTags(meta, tags)
 	} else {
 		api.mapMetaTags(r, meta)
 	}
 	primary := details.PrimaryColor
 	background := details.BackgroundColor
-	capabilities, _ := json.Marshal(api.admin.Capabilities())
-	env, _ := json.Marshal(api.cfg.FrontEnv)
-	data := map[string]any{
-		"url":                       fullURL(r),
-		"canonicalUrl":              canonicalURL(fullURL(r)),
-		"script":                    "window.env = " + string(env) + "\nwindow.capabilities = " + string(capabilities),
-		"msApplicationTileImage":    lastFavIcon(meta["favIcons"]),
-		"posthogApiKey":             api.cfg.FrontEnv.PosthogAPIKey,
-		"posthogUrl":                api.cfg.FrontEnv.PosthogURL,
-		"authToken":                 r.PostFormValue("authToken"),
-		"googleDrivePickerClientId": api.cfg.GoogleDrivePickerClientID,
-		"assetsOrigin":              origin(api.cfg.AssetsURL),
-		"cssVariablesOverride":      cssOverride(primary, background),
-	}
+	authToken := r.PostFormValue("authToken")
+	data := frontContext(api, r, meta, primary, background, authToken)
 	for k, v := range meta {
 		data[k] = v
 	}
 	page, err := tpl.Render(data)
 	if err != nil {
-		slog.Error("cannot render the front page", "error", err)
-		http.Error(w, "cannot render the page", http.StatusInternalServerError)
+		api.fail(w, r, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(page))
+	httpx.SendDocument(w, r, page, authToken == "")
 }
 
 func origin(raw string) string {
@@ -430,26 +407,6 @@ func origin(raw string) string {
 		return ""
 	}
 	return u.Scheme + "://" + u.Host
-}
-
-func (api *API) manifest(w http.ResponseWriter, r *http.Request) {
-	pageURL := r.URL.Query().Get("url")
-	if pageURL == "" {
-		http.Error(w, "Parameter url is required", http.StatusBadRequest)
-		return
-	}
-	meta := admin.DefaultMetaTags()
-	w.Header().Set("Content-Type", "application/manifest+json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"short_name": meta["title"], "name": meta["title"], "icons": meta["manifestIcons"],
-		"start_url":        strings.Replace(pageURL, "http://"+r.Host, "", 1),
-		"background_color": meta["themeColor"], "display_override": []string{"window-control-overlay", "minimal-ui"},
-		"display": "standalone", "orientation": "portrait-primary", "scope": "/", "lang": "en", "theme_color": meta["themeColor"],
-		"shortcuts": []map[string]any{{"name": meta["title"], "short_name": meta["title"], "description": meta["description"], "url": "/",
-			"icons": []map[string]string{{"src": "/static/images/favicons/android-icon-192x192.png", "sizes": "192x192", "type": "image/png"}}}},
-		"description": meta["description"], "screenshots": []any{},
-		"related_applications": []map[string]string{{"platform": "web", "url": "https://workadventu.re"}, {"platform": "play", "url": "https://play.workadventu.re"}},
-	})
 }
 
 func assetsProxy(internalURL string) http.Handler {
