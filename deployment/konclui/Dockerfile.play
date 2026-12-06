@@ -1,0 +1,17 @@
+# Overlay deterministic Konclui character/pet resources and catalogues onto a compiled play image.
+ARG BASE_PLAY_IMAGE=workadventure-play:base
+
+FROM python:3.12-slim AS konclui-assets
+WORKDIR /src
+RUN pip install --no-cache-dir numpy pillow
+COPY assets/konclui ./assets/konclui
+COPY play/src/pusher/data/woka.json ./play/src/pusher/data/woka.json
+COPY play/src/pusher/data/companions.json ./play/src/pusher/data/companions.json
+COPY tools/build-konclui-assets.py ./tools/build-konclui-assets.py
+RUN python3 -B tools/build-konclui-assets.py --only characters --out /out/asset-build
+
+FROM ${BASE_PLAY_IMAGE}
+COPY --from=konclui-assets --chown=node:node /out/asset-build/resources/konclui /usr/src/play/dist/public/resources/konclui
+COPY --from=konclui-assets --chown=node:node /out/asset-build/resources/konclui-pets /usr/src/play/dist/public/resources/konclui-pets
+COPY --from=konclui-assets --chown=node:node /out/asset-build/catalogues/woka.json /usr/src/play/src/pusher/data/woka.json
+COPY --from=konclui-assets --chown=node:node /out/asset-build/catalogues/companions.json /usr/src/play/src/pusher/data/companions.json
