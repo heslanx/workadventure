@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "Voer je naam in",
             empty: "De naam is leeg",
-            tooLongError: "Naam is te lang",
+            tooLongError: "Naam is te lang. Kort hem in tot maximaal {max} tekens.",
+            characterCount: "{count}/{max} tekens",
             notValidError: "Onjuist naamformaat",
         },
     },

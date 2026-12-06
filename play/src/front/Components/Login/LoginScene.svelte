@@ -19,9 +19,28 @@
 
     let loginScene = $derived(game.scene.getScene(LoginSceneName) as LoginScene);
 
+    const nameInputId = $props.id();
+    const nameHintId = `${nameInputId}-hint`;
+    const nameErrorId = `${nameInputId}-error`;
+
+    let nameInput: HTMLInputElement | undefined = $state();
     let name = $state(gameManager.getPlayerName() || "");
-    let startValidating = $state(false);
-    let errorName = $state("");
+    // The empty-name error waits for a first submission; an overlong name is reported as soon as it is typed.
+    let submitAttempted = $state(false);
+    // A refused name marks the field invalid; any other failure keeps the field valid but stays visible.
+    let submitFailure: { kind: "field" | "operational"; message: string } | undefined = $state();
+    let pending = $state(false);
+
+    // Same length semantics as LoginScene.login, which receives the trimmed draft.
+    let nameLength = $derived(name.trim().length);
+    let isNameTooLong = $derived(nameLength > MAX_USERNAME_LENGTH);
+    let draftError = $derived.by(() => {
+        if (isNameTooLong) return $LL.login.input.name.tooLongError({ max: MAX_USERNAME_LENGTH });
+        if (submitAttempted && nameLength === 0) return $LL.login.input.name.empty();
+        return "";
+    });
+    let nameError = $derived(draftError || submitFailure?.message || "");
+    let nameInvalid = $derived(draftError !== "" || submitFailure?.kind === "field");
 
     let logo = gameManager.currentStartedRoom.loginSceneLogo ?? logoImg;
     let legals = gameManager.currentStartedRoom?.legals ?? {};
@@ -69,22 +88,32 @@
     }
 
     async function submit() {
-        startValidating = true;
+        submitAttempted = true;
+        if (draftError !== "") {
+            nameInput?.focus();
+            return;
+        }
 
-        let finalName = name.trim();
-        if (finalName !== "") {
-            try {
-                await loginScene.login(finalName);
-            } catch (err) {
-                if (err instanceof NameTooLongError) {
-                    errorName = $LL.login.input.name.tooLongError();
-                } else if (err instanceof NameNotValidError) {
-                    errorName = $LL.login.input.name.notValidError();
-                } else {
-                    errorName = $LL.login.genericError();
-                    throw err;
-                }
+        // A server error belongs to the previous attempt; retrying the same draft must reach login again.
+        submitFailure = undefined;
+        pending = true;
+        try {
+            await loginScene.login(name.trim());
+        } catch (err) {
+            if (err instanceof NameTooLongError) {
+                submitFailure = {
+                    kind: "field",
+                    message: $LL.login.input.name.tooLongError({ max: MAX_USERNAME_LENGTH }),
+                };
+            } else if (err instanceof NameNotValidError) {
+                submitFailure = { kind: "field", message: $LL.login.input.name.notValidError() };
+            } else {
+                submitFailure = { kind: "operational", message: $LL.login.genericError() };
+                throw err;
             }
+        } finally {
+            pending = false;
+            if (submitFailure !== undefined) nameInput?.focus();
         }
     }
 
@@ -95,6 +124,14 @@
 
     /* eslint-disable svelte/no-at-html-tags */
 </script>
+
+{#snippet pendingIcon()}
+    <span
+        aria-hidden="true"
+        data-testid="loginScenePending"
+        class="inline-block w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin"
+    ></span>
+{/snippet}
 
 <section class="self-center absolute z-30 top-0 text-center w-full">
     <img
@@ -112,50 +149,58 @@
     class="loginScene h-dvh flex flex-col items-center justify-center pointer-events-auto relative z-30"
     onsubmit={(event) => {
         event.preventDefault();
+        if (pending) return;
         submit().catch((error) => {
             console.error("Failed to submit login", error);
         });
     }}
 >
     <div class="w-full sm:w-96 md:w-10/12 lg:w-1/2 xl:w-1/3 rounded mx-auto text-center p-8">
-        <section class="text-center flex h-fit flex-col justify-center items-center mb-0">
-            <span class="text-white text-lg bold">
+        <section class="w-full max-w-96 mx-auto flex h-fit flex-col justify-center items-stretch mb-0">
+            <label for={nameInputId} class="text-white text-lg bold">
                 {$LL.login.input.name.placeholder()}
-            </span>
+            </label>
             <!-- svelte-ignore a11y_autofocus -->
             <input
+                bind:this={nameInput}
+                id={nameInputId}
                 type="text"
                 name="fname"
                 data-testid="loginSceneNameInput"
-                aria-label={$LL.login.input.name.placeholder()}
                 placeholder={$LL.login.input.name.placeholder()}
-                class="w-52 md:w-96 h-12 text text-center bg-contrast rounded-md border border-solid border-white/20 mt-4 mb-0"
+                class="w-full min-h-12 py-2 text text-center bg-contrast rounded-md border border-solid {nameInvalid
+                    ? 'border-danger-400'
+                    : 'border-white/60'} mt-4 mb-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 autofocus
-                maxlength={MAX_USERNAME_LENGTH}
+                readonly={pending}
                 bind:value={name}
-                onkeypress={() => {
-                    startValidating = true;
+                oninput={() => {
+                    submitFailure = undefined;
                 }}
-                class:border-danger={(name.trim() === "" && startValidating) || errorName !== ""}
+                aria-invalid={nameInvalid ? "true" : undefined}
+                aria-describedby={nameError !== "" ? `${nameHintId} ${nameErrorId}` : nameHintId}
             />
-            {#if (name.trim() === "" && startValidating) || errorName !== ""}
-                <p class="err text-xs text-danger-400 italic pt-2 mb-0" role="alert">
-                    {#if errorName}{errorName}{:else}{$LL.login.input.name.empty()}{/if}
+            <p
+                id={nameHintId}
+                data-testid="loginSceneNameCount"
+                class="text-sm pt-2 mb-0 text-end {isNameTooLong ? 'text-danger-400' : 'text-white/80'}"
+            >
+                {$LL.login.input.name.characterCount({ count: nameLength, max: MAX_USERNAME_LENGTH })}
+            </p>
+            {#if nameError !== ""}
+                <p id={nameErrorId} class="err text-sm text-danger-400 pt-1 mb-0" role="alert">
+                    {nameError}
                 </p>
             {/if}
-        </section>
-        <section
-            class="action flex h-fit justify-center m-0"
-            class:opacity-50={(name.trim() === "" && startValidating) || errorName !== ""}
-        >
             <Button
                 type="submit"
-                disabled={(name.trim() === "" && startValidating) || errorName !== ""}
                 variant="secondary"
                 size="lg"
-                class="mt-4 w-52 md:w-96 bold text-center block loginSceneFormSubmit"
+                aria-busy={pending || undefined}
+                icon={pending ? pendingIcon : undefined}
+                class="mt-4 w-full min-w-0 h-auto min-h-12 py-2 whitespace-normal break-words bold text-center block loginSceneFormSubmit [&_.btn-label]:whitespace-normal [&_.btn-label]:break-words"
             >
-                {$LL.login.continue()}
+                {pending ? $LL.messageScreen.connecting() : $LL.login.continue()}
             </Button>
         </section>
         {#if legalString}

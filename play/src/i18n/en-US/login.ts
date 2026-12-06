@@ -5,7 +5,8 @@ const login: BaseTranslation = {
         name: {
             placeholder: "Enter your name",
             empty: "The name is empty",
-            tooLongError: "Name is too long",
+            tooLongError: "Name is too long. Shorten it to {max:number} characters or fewer.",
+            characterCount: "{count:number}/{max:number} characters",
             notValidError: "Incorrect name format",
         },
     },

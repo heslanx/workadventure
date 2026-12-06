@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "이름을 입력하세요",
             empty: "이름이 비어 있습니다",
-            tooLongError: "이름이 너무 깁니다",
+            tooLongError: "이름이 너무 깁니다. {max}자 이하로 줄여 주세요.",
+            characterCount: "{count}/{max}자",
             notValidError: "잘못된 이름 형식",
         },
     },

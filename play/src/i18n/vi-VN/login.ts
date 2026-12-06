@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "Nhập tên của bạn",
             empty: "Tên đang để trống",
-            tooLongError: "Tên quá dài",
+            tooLongError: "Tên quá dài. Hãy rút gọn còn tối đa {max} ký tự.",
+            characterCount: "{count}/{max} ký tự",
             notValidError: "Định dạng tên không hợp lệ",
         },
     },

@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "أدخل اسمك", // Enter your name
             empty: "لم يتم إدخال اسم", // No name provided
-            tooLongError: "الاسم طويل جدًا", // The name is too long
+            tooLongError: "الاسم طويل جدًا. اختصره إلى {max} حرفًا أو أقل.",
+            characterCount: "{count}/{max} حرفًا",
             notValidError: "الاسم غير صالح", // The name is invalid
         },
     },

@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "名前を入力してください",
             empty: "名前が入力されていません",
-            tooLongError: "名前が長すぎます",
+            tooLongError: "名前が長すぎます。{max}文字以内に短くしてください。",
+            characterCount: "{count}/{max}文字",
             notValidError: "名前の形式が正しくありません",
         },
     },

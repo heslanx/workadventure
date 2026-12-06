@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "zapisaj swoje mjeno",
             empty: "žane mjeno zapodate",
-            tooLongError: "mjeno je předołhe",
+            tooLongError: "Mjeno je předołhe. Skrótš jo na maksimalnje {max} znamješkow.",
+            characterCount: "{count}/{max} znamješkow",
             notValidError: "mjeno je njepłaćiwe",
         },
     },

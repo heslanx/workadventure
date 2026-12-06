@@ -6,7 +6,8 @@ const login: DeepPartial<Translation["login"]> = {
         name: {
             placeholder: "輸入你的名字",
             empty: "名字為空",
-            tooLongError: "名字太長",
+            tooLongError: "名字太長。請縮短到 {max} 個字元以內。",
+            characterCount: "{count}/{max} 個字元",
             notValidError: "名字格式不正確",
         },
     },
