@@ -82,6 +82,9 @@ type WalkFraming = ViewBlend & {
     ending: boolean;
 };
 
+type Insets = { left: number; right: number; top: number; bottom: number };
+const NO_INSETS: Insets = { left: 0, right: 0, top: 0, bottom: 0 };
+
 /**
  * The CameraManager is responsible for managing the camera in the game.
  * It allows to set the camera to follow the player, to focus on a specific point or to be in exploration mode.
@@ -137,6 +140,11 @@ export class CameraManager extends EventEmitter {
     // Target follow offset for the camera, expressed in game pixels.
     private targetFollowOffset: { x: number; y: number } | undefined;
 
+    // How far panels cover each side of the view, in screen pixels: eased along with the follow offset towards the
+    // target, so the bounds never snap the view away from the avatar.
+    private coveredInsets: Insets = NO_INSETS;
+    private targetCoveredInsets: Insets = NO_INSETS;
+
     constructor(
         private scene: GameScene,
         private mapSize: { width: number; height: number },
@@ -190,20 +198,32 @@ export class CameraManager extends EventEmitter {
     };
 
     /**
-     * In game mode the view stays on the map. On an axis where the map is smaller than the view, the map is centred
-     * in the area the follow offset leaves visible: the bounds grow to the view's size around that centre, where
-     * Phaser's clamping would otherwise pin the map to the top-left corner.
+     * In game mode the view may go past each map edge by the width of the panels covering that side of the view, so
+     * an avatar at the edge stays beside them, not under them: the follow offset alone cannot say how much is covered
+     * (equal panels on both sides cancel out). On an axis where the map fits in the uncovered area, the map is centred
+     * there instead: the bounds grow to the view's size, where Phaser's clamping would pin the map to the top-left.
      */
     private readonly updateGameBounds = (): void => {
         if (this.mapEditorOpen) return;
         const { displayWidth, displayHeight, followOffset } = this.camera;
-        const { width: mapWidth, height: mapHeight } = this.mapSize;
-        const bounds = {
-            x: displayWidth > mapWidth ? mapWidth / 2 - followOffset.x - displayWidth / 2 : 0,
-            y: displayHeight > mapHeight ? mapHeight / 2 - followOffset.y - displayHeight / 2 : 0,
-            width: Math.max(mapWidth, displayWidth),
-            height: Math.max(mapHeight, displayHeight),
-        };
+        const toWorld = 1 / (this.scene.scale.zoom * this.camera.zoom);
+        // A dragged view is not held by panels: its bounds are the map's, and the insets are kept for the reattach.
+        const covered = this.manuallyDetached ? NO_INSETS : this.coveredInsets;
+        const x = CameraManager.boundsOnAxis(
+            this.mapSize.width,
+            displayWidth,
+            followOffset.x,
+            covered.left * toWorld,
+            covered.right * toWorld,
+        );
+        const y = CameraManager.boundsOnAxis(
+            this.mapSize.height,
+            displayHeight,
+            followOffset.y,
+            covered.top * toWorld,
+            covered.bottom * toWorld,
+        );
+        const bounds = { x: x.start, y: y.start, width: x.size, height: y.size };
         const last = this.gameBounds;
         if (
             last &&
@@ -218,6 +238,20 @@ export class CameraManager extends EventEmitter {
         this.camera.setBounds(bounds.x, bounds.y, bounds.width, bounds.height);
         this.scene.markDirty();
     };
+
+    private static boundsOnAxis(
+        map: number,
+        display: number,
+        offset: number,
+        coveredBefore: number,
+        coveredAfter: number,
+    ): { start: number; size: number } {
+        if (display - coveredBefore - coveredAfter >= map) {
+            return { start: map / 2 - offset - display / 2, size: display };
+        }
+        // `0 -` keeps an uncovered edge at +0 rather than -0.
+        return { start: 0 - coveredBefore, size: map + coveredBefore + coveredAfter };
+    }
 
     public destroy(): void {
         this.scene.events.off(Phaser.Scenes.Events.UPDATE, this.updateWalkFraming);
@@ -440,6 +474,12 @@ export class CameraManager extends EventEmitter {
         const yCenter = (box.yEnd - box.yStart) / 2 + box.yStart;
 
         const game = HtmlUtils.querySelectorOrFail<HTMLDivElement>("#game");
+        this.targetCoveredInsets = {
+            left: Math.max(0, box.xStart),
+            right: Math.max(0, game.offsetWidth - box.xEnd),
+            top: Math.max(0, box.yStart),
+            bottom: Math.max(0, game.offsetHeight - box.yEnd),
+        };
 
         // Let's put this in Game coordinates by applying the zoom level:
         this.targetFollowOffset = {
@@ -476,11 +516,13 @@ export class CameraManager extends EventEmitter {
         const targetFollowOffset = this.updateTargetFollowOffset();
 
         if (this.manuallyDetached) {
+            this.coveredInsets = this.targetCoveredInsets;
             return;
         }
 
         if (instant) {
             if (!this.cameraOffsetCurrentTween) {
+                this.coveredInsets = this.targetCoveredInsets;
                 this.camera.setFollowOffset(targetFollowOffset.x, targetFollowOffset.y);
                 this.scene.markDirty();
                 return;
@@ -495,6 +537,7 @@ export class CameraManager extends EventEmitter {
 
         const oldFollowOffsetX = this.camera.followOffset.x;
         const oldFollowOffsetY = this.camera.followOffset.y;
+        const oldInsets = this.coveredInsets;
 
         this.cameraOffsetCurrentTween = this.scene.tweens.addCounter({
             from: 0,
@@ -509,6 +552,14 @@ export class CameraManager extends EventEmitter {
                 }
                 const newOffsetX = oldFollowOffsetX + (this.targetFollowOffset.x - oldFollowOffsetX) * progress;
                 const newOffsetY = oldFollowOffsetY + (this.targetFollowOffset.y - oldFollowOffsetY) * progress;
+                const target = this.targetCoveredInsets;
+                const ease = (side: keyof Insets) => oldInsets[side] + (target[side] - oldInsets[side]) * progress;
+                this.coveredInsets = {
+                    left: ease("left"),
+                    right: ease("right"),
+                    top: ease("top"),
+                    bottom: ease("bottom"),
+                };
                 this.camera.setFollowOffset(newOffsetX, newOffsetY);
                 this.scene.markDirty();
             },
@@ -598,6 +649,7 @@ export class CameraManager extends EventEmitter {
         this.cameraAnimation?.onInterrupt();
         this.cameraAnimation = undefined;
         this.cancelOffsetTween();
+        this.coveredInsets = this.targetCoveredInsets;
         this.camera.setFollowOffset(0, 0);
 
         // this.camera.setBounds(

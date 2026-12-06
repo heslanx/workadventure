@@ -365,6 +365,106 @@ describe("manual camera pan", () => {
         expect(camera.midPoint.y).toBe(player.y);
     });
 
+    describe("with a side panel covering part of the view", () => {
+        function setupWithPanel() {
+            const game = document.createElement("div");
+            game.id = "game";
+            Object.defineProperties(game, { offsetWidth: { value: 800 }, offsetHeight: { value: 600 } });
+            document.body.append(game);
+            const context = setup(1, true);
+            const { camera, player, scene } = context;
+            return {
+                ...context,
+                renderFrame: () => {
+                    scene.events.emit(Phaser.Scenes.Events.POST_UPDATE);
+                    camera.preRender();
+                },
+                avatarScreenX: () => player.x - camera.worldView.x,
+            };
+        }
+
+        it("keeps the avatar beside a left panel at the map's left edge, and the map bounds once it closes", () => {
+            const { camera, manager, player, advanceTween, renderFrame, avatarScreenX } = setupWithPanel();
+            player.x = 48;
+
+            // The chat opens: a 300px panel on the left of the 800px view.
+            manager.updateCameraOffset({ xStart: 300, xEnd: 800, yStart: 0, yEnd: 600 });
+            advanceTween(0.5);
+            renderFrame();
+            expect(camera.followOffset.x).toBe(75);
+            expect(camera.getBounds().x).toBe(-150);
+
+            advanceTween(1);
+            renderFrame();
+            expect(avatarScreenX()).toBeGreaterThan(300);
+            expect(camera.getBounds()).toMatchObject({ x: -300, y: 0, width: 4300, height: 3000 });
+
+            manager.updateCameraOffset({ xStart: 0, xEnd: 800, yStart: 0, yEnd: 600 });
+            advanceTween(1);
+            renderFrame();
+            expect(camera.getBounds()).toMatchObject({ x: 0, y: 0, width: 4000, height: 3000 });
+            expect(camera.worldView.x).toBe(0);
+        });
+
+        it("keeps the map bounds while the view is dragged away, and the panel bounds on reattach", () => {
+            const { camera, manager, player, advanceTween, renderFrame, avatarScreenX } = setupWithPanel();
+            player.x = 48;
+
+            manager.updateCameraOffset({ xStart: 300, xEnd: 800, yStart: 0, yEnd: 600 });
+            advanceTween(1);
+            renderFrame();
+            expect(camera.getBounds()).toMatchObject({ x: -300, width: 4300 });
+
+            manager.startManualPan();
+            manager.panBy(-200, 0);
+            renderFrame();
+            expect(camera.getBounds()).toMatchObject({ x: 0, y: 0, width: 4000, height: 3000 });
+
+            manager.resumePlayerFollow();
+            advanceTween(1);
+            renderFrame();
+            expect(camera.getBounds()).toMatchObject({ x: -300, width: 4300 });
+            expect(avatarScreenX()).toBeGreaterThan(300);
+        });
+
+        it("keeps the avatar beside a right panel at the map's right edge as the panel resizes", () => {
+            const { camera, manager, player, advanceTween, renderFrame, avatarScreenX } = setupWithPanel();
+            player.x = 3950;
+
+            manager.updateCameraOffset({ xStart: 0, xEnd: 500, yStart: 0, yEnd: 600 });
+            advanceTween(1);
+            renderFrame();
+            expect(avatarScreenX()).toBeLessThan(500);
+            expect(camera.getBounds()).toMatchObject({ x: 0, width: 4300 });
+
+            manager.updateCameraOffset({ xStart: 0, xEnd: 600, yStart: 0, yEnd: 600 }, true);
+            renderFrame();
+            expect(avatarScreenX()).toBeLessThan(600);
+            expect(camera.getBounds()).toMatchObject({ x: 0, width: 4200 });
+        });
+
+        it("keeps the avatar between equal panels on both sides at either map edge", () => {
+            const { camera, manager, player, advanceTween, renderFrame, avatarScreenX } = setupWithPanel();
+
+            // Only 300..500 of the 800px view is uncovered: the follow offset stays 0.
+            manager.updateCameraOffset({ xStart: 300, xEnd: 500, yStart: 0, yEnd: 600 });
+            advanceTween(1);
+            expect(camera.followOffset.x).toBe(0);
+
+            for (const x of [48, 3950]) {
+                player.x = x;
+                renderFrame();
+                expect(avatarScreenX()).toBeGreaterThanOrEqual(300);
+                expect(avatarScreenX()).toBeLessThanOrEqual(500);
+            }
+
+            manager.updateCameraOffset({ xStart: 0, xEnd: 800, yStart: 0, yEnd: 600 });
+            advanceTween(1);
+            renderFrame();
+            expect(camera.getBounds()).toMatchObject({ x: 0, y: 0, width: 4000, height: 3000 });
+        });
+    });
+
     it("ignores cursor zoom-out at minimum zoom", () => {
         const { manager, addCounter, limits } = setup(1, true);
         manager.startManualPan();
