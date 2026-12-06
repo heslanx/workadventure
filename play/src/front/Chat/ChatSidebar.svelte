@@ -1,6 +1,9 @@
 <script lang="ts">
+    import { get } from "svelte/store";
     import { fly } from "../Utils/reducedMotion";
     import { chatVisibilityStore, INITIAL_SIDEBAR_WIDTH, INITIAL_SIDEBAR_WIDTH_MOBILE } from "../Stores/ChatStore";
+    import { menuVisiblilityStore } from "../Stores/MenuStore";
+    import { modalVisibilityStore } from "../Stores/ModalStore";
     import { isMediaBreakpointUp } from "../Utils/BreakpointsUtils";
     import { blocker } from "../Utils/screenBlocker";
     import LL from "../../i18n/i18n-svelte";
@@ -14,12 +17,61 @@
         snapChatSidebarWidth,
     } from "./ChatSidebarWidth";
     import { IconX } from "@wa-icons";
+    import { modals } from "@wa-modals";
 
     let container: HTMLElement | undefined = $state();
 
-    function closeChat() {
-        chatVisibilityStore.set(false);
+    let opener: HTMLElement | undefined;
+
+    function focusable(element: HTMLElement | null | undefined): HTMLElement | undefined {
+        if (!element || !element.isConnected || element === document.body || element === document.documentElement) {
+            return undefined;
+        }
+        return element.checkVisibility?.() === false ? undefined : element;
     }
+
+    function closeChat() {
+        const returnTo =
+            focusable(opener) ?? focusable(document.querySelector<HTMLElement>('button[data-testid="chat-btn"]'));
+        opener = undefined;
+        chatVisibilityStore.set(false);
+        returnTo?.focus();
+    }
+
+    // Runs before the panel mounts, so the composer has not taken the focus yet.
+    $effect.pre(() => {
+        if ($chatVisibilityStore) {
+            const active = document.activeElement;
+            opener = active instanceof HTMLElement ? focusable(active) : undefined;
+        }
+    });
+
+    function isAnotherOverlayOpen(): boolean {
+        return get(menuVisiblilityStore) || get(modalVisibilityStore) || modals.stack.length > 0;
+    }
+
+    // The capture listener sees the global menu or modal still open even when its own window listener hides it
+    // before ours. Chat overlays consume Escape with preventDefault, in capture when they listen on window.
+    $effect(() => {
+        if (!$chatVisibilityStore) return;
+        let escapeOwnedElsewhere = false;
+        const claim = (event: KeyboardEvent) => {
+            if (event.key === "Escape") escapeOwnedElsewhere = isAnotherOverlayOpen();
+        };
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || escapeOwnedElsewhere) {
+                return;
+            }
+            event.preventDefault();
+            closeChat();
+        };
+        window.addEventListener("keydown", claim, true);
+        window.addEventListener("keydown", closeOnEscape);
+        return () => {
+            window.removeEventListener("keydown", claim, true);
+            window.removeEventListener("keydown", closeOnEscape);
+        };
+    });
 
     let isInSpecificDiscussion = $derived($selectedRoomStore !== undefined);
 

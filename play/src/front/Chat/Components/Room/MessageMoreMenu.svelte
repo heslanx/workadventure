@@ -55,13 +55,18 @@
         onClose();
         action?.();
     }
-</script>
 
-<svelte:window
-    onkeydown={(event) => {
-        if (event.key === "Escape") onClose();
-    }}
-/>
+    // Capture runs before every bubbling Escape handler, including the chat sidebar's, whatever their order.
+    $effect(() => {
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+            event.preventDefault();
+            onClose();
+        };
+        window.addEventListener("keydown", closeOnEscape, true);
+        return () => window.removeEventListener("keydown", closeOnEscape, true);
+    });
+</script>
 
 <div
     bind:this={menu}

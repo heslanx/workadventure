@@ -24,7 +24,9 @@
     class="flex h-full min-h-0 flex-col text-white"
     data-testid="folderMembersPanel"
     onkeydown={(event) => {
-        if (event.key === "Escape" && !event.defaultPrevented) close();
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        close();
     }}
 >
     <div class="flex items-center gap-2 border border-solid border-x-0 border-t-0 border-white/10 p-2">
