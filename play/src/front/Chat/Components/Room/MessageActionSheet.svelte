@@ -58,13 +58,18 @@
             copyState = "failed";
         }
     }
-</script>
 
-<svelte:window
-    onkeydown={(event) => {
-        if (event.key === "Escape") onClose();
-    }}
-/>
+    // Capture runs before every bubbling Escape handler, including the shell panel's, whatever their order.
+    $effect(() => {
+        const closeOnEscape = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+            event.preventDefault();
+            onClose();
+        };
+        window.addEventListener("keydown", closeOnEscape, true);
+        return () => window.removeEventListener("keydown", closeOnEscape, true);
+    });
+</script>
 
 <div use:portal class="fixed inset-0 z-[3500] flex flex-col justify-end">
     <button

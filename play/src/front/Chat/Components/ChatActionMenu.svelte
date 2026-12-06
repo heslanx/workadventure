@@ -164,7 +164,12 @@
     <div
         class="fixed inset-0 z-40"
         onclick={() => (menuOpen = false)}
-        onkeydown={(e) => e.key === "Escape" && (menuOpen = false)}
+        onkeydown={(e) => {
+            if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) {
+                e.preventDefault();
+                menuOpen = false;
+            }
+        }}
         role="button"
         tabindex="-1"
         aria-label={$LL.chat.messageActions.close()}

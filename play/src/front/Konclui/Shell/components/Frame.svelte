@@ -281,7 +281,7 @@
     }
 
     function onkeydown(event: KeyboardEvent) {
-        if (!$shellActiveStore || event.key !== "Escape" || event.defaultPrevented) return;
+        if (!$shellActiveStore || event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
         if (!(event.target instanceof Node) || !panel?.contains(event.target)) return;
         const closed = closeSidePanel();
         if (closed === undefined) return;

@@ -101,7 +101,9 @@
     class="flex h-full min-h-0 flex-col text-(--k-fg)"
     data-testid="chatSettings"
     onkeydown={(event) => {
-        if (event.key === "Escape") back();
+        if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+        event.preventDefault();
+        back();
     }}
 >
     <div class="flex items-center gap-2 border border-solid border-x-0 border-t-0 border-(--k-border-subtle) p-2">
