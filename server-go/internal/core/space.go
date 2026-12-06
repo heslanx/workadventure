@@ -47,7 +47,7 @@ type SpaceUser struct {
 var clientMutableFields = []string{"microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld"}
 
 // Fields the server itself updates from SetPlayerDetailsMessage.
-var playerDetailFields = []string{"availabilityStatus", "chatID", "showVoiceIndicator"}
+var playerDetailFields = []string{"availabilityStatus", "chatID", "showVoiceIndicator", "characterTextures"}
 
 func (u *SpaceUser) apply(from SpaceUser, path string) {
 	switch path {
@@ -73,6 +73,8 @@ func (u *SpaceUser) apply(from SpaceUser, path string) {
 		u.ChatID = from.ChatID
 	case "showVoiceIndicator":
 		u.ShowVoiceIndicator = from.ShowVoiceIndicator
+	case "characterTextures":
+		u.Textures = slices.Clone(from.Textures)
 	}
 }
 
@@ -188,15 +190,16 @@ func (sp *Space) Stop() {
 func (sp *Space) Done() <-chan struct{} { return sp.a.Done() }
 
 type spaceState struct {
-	local     string
-	filter    FilterType
-	filterSet bool
-	media     bool // propertiesToSync has camera, microphone or screen sharing: members meet through WebRTC
-	members   map[string]*spaceMember
-	order     []string             // join order
-	conns     map[[2]string]string // WebRTC connections, (sender, receiver) -> connection id
-	state     spacestate.SpaceState
-	metadata  map[string]json.RawMessage // free key/values of the scripting API
+	local              string
+	filter             FilterType
+	filterSet          bool
+	media              bool // propertiesToSync has camera, microphone or screen sharing: members meet through WebRTC
+	showVoiceIndicator bool
+	members            map[string]*spaceMember
+	order              []string             // join order
+	conns              map[[2]string]string // WebRTC connections, (sender, receiver) -> connection id
+	state              spacestate.SpaceState
+	metadata           map[string]json.RawMessage // free key/values of the scripting API
 
 	// Media strategy (space_livekit.go).
 	mediaCfg      Media
@@ -324,6 +327,7 @@ func (s *spaceState) join(p Peer, j SpaceJoin, reply func(error)) {
 		s.media = slices.ContainsFunc(j.PropertiesToSync, func(p string) bool {
 			return p == "cameraState" || p == "microphoneState" || p == "screenSharingState"
 		})
+		s.showVoiceIndicator = s.media || slices.Contains(j.PropertiesToSync, "showVoiceIndicator")
 	}
 	m := &spaceMember{peer: p, user: j.User}
 	s.toMembers(func(o *spaceMember) bool { return o.watching && s.visible(&o.user, &m.user) }, NewMsg(SpaceUserAdded{Space: s.local, User: m.user}, true))
@@ -542,6 +546,9 @@ func (s *spaceState) update(id string, from SpaceUser, mask, allowed []string, o
 		if !slices.Contains(allowed, path) || slices.Contains(kept, path) {
 			continue
 		}
+		if onlyChanged && path == "showVoiceIndicator" && !s.showVoiceIndicator {
+			continue
+		}
 		if onlyChanged {
 			before := m.user
 			before.apply(from, path)
@@ -687,6 +694,8 @@ func fieldValue(u SpaceUser, path string) any {
 		return *u.ChatID
 	case "showVoiceIndicator":
 		return u.ShowVoiceIndicator
+	case "characterTextures":
+		return u.Textures
 	}
 	return "(not updatable)"
 }
@@ -734,7 +743,7 @@ func newUUID() string {
 func spaceUserEqual(a, b SpaceUser) bool {
 	same := func(x, y *string) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
 	return a.AvailabilityStatus == b.AvailabilityStatus && same(a.ChatID, b.ChatID) && a.ShowVoiceIndicator == b.ShowVoiceIndicator &&
-		a.CameraState == b.CameraState && a.MicrophoneState == b.MicrophoneState && a.ScreenSharingState == b.ScreenSharingState &&
+		slices.Equal(a.Textures, b.Textures) && a.CameraState == b.CameraState && a.MicrophoneState == b.MicrophoneState && a.ScreenSharingState == b.ScreenSharingState &&
 		a.Megaphone == b.Megaphone && a.AttendeesState == b.AttendeesState && a.CPULimited == b.CPULimited &&
 		a.CameraHeld == b.CameraHeld && a.MicrophoneHeld == b.MicrophoneHeld
 }

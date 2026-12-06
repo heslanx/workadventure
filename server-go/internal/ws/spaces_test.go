@@ -2,9 +2,12 @@ package ws
 
 import (
 	"testing"
+	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/auth"
+	"github.com/workadventure/workadventure/server-go/internal/core"
 	pb "github.com/workadventure/workadventure/server-go/internal/pb/messages"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
@@ -85,4 +88,78 @@ func joinFilteredSpaceClient(c *client, id int32, space string, filter pb.Filter
 		return userID != ""
 	})
 	return userID
+}
+
+func TestSpaceUserUpdatePayloadContainsOnlyMaskedFields(t *testing.T) {
+	user := core.SpaceUser{
+		ID: "room_7", Name: "private-name", PlayURI: "https://private.test/room", Color: "#ffffff",
+		Textures: []core.Texture{{ID: "private-texture", URL: "https://private.test/texture.png"}}, IsLogged: true,
+		AvailabilityStatus: core.StatusBusy, CameraState: true, MicrophoneState: true, ScreenSharingState: true,
+		Megaphone: true, ShowVoiceIndicator: true, AttendeesState: true, CPULimited: true, CameraHeld: true, MicrophoneHeld: true,
+	}
+	got := spaceSubMessage(core.SpaceUserUpdated{Space: "meeting", User: user, Mask: []string{"cameraState"}}).GetUpdateSpaceUserMessage()
+	want := &pb.SpaceUser{SpaceUserId: "room_7", CameraState: true}
+	if !proto.Equal(got.GetUser(), want) || !proto.Equal(got.GetUpdateMask(), &fieldmaskpb.FieldMask{Paths: []string{"cameraState"}}) {
+		t.Fatalf("an update includes its id and masked fields only, got user %v with mask %v", got.GetUser(), got.GetUpdateMask())
+	}
+}
+
+func TestClientSpaceUserUpdatesIgnoreMissingAndReadOnlyFields(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	bob := h.dialAs(auth.Token{Identifier: "bob"}, "c-bob")
+	const space = "meeting"
+	alice.joinSpace(1, space)
+	bobID := bob.joinSpace(1, space)
+	watchSpaceClient(alice, space)
+	alice.waitFor("the initial space user list", func(_ *pb.ServerToClientMessage, sub *pb.SubMessage) bool {
+		return sub.GetInitSpaceUsersMessage() != nil
+	})
+
+	bob.send(spaceUserUpdate(space, &pb.SpaceUser{CameraState: true}, "cameraState"))
+	alice.waitFor("bob's camera state", func(_ *pb.ServerToClientMessage, sub *pb.SubMessage) bool {
+		update := sub.GetUpdateSpaceUserMessage()
+		return update.GetUser().GetSpaceUserId() == bobID && update.GetUser().GetCameraState()
+	})
+
+	bob.send(spaceUserUpdate(space, nil, "cameraState"))
+	charlie := h.dialAs(auth.Token{Identifier: "charlie"}, "c-charlie")
+	charlie.joinSpace(1, space)
+	watchSpaceClient(charlie, space)
+	initial := expect(charlie, 3*time.Second, "space users with the unchanged camera state", func(_ *pb.ServerToClientMessage, sub *pb.SubMessage) (*pb.InitSpaceUsersMessage, bool) {
+		users := sub.GetInitSpaceUsersMessage()
+		return users, users != nil
+	})
+	found := false
+	for _, user := range initial.GetUsers() {
+		if user.GetSpaceUserId() == bobID {
+			found = user.GetCameraState() && user.GetName() == "bot"
+		}
+	}
+	if !found {
+		t.Fatalf("an absent user payload must not clear the camera or change server-owned fields: %+v", initial.GetUsers())
+	}
+
+	bob.send(spaceUserUpdate(space, &pb.SpaceUser{Name: "forged", CameraState: false, CharacterTextures: []*pb.CharacterTextureMessage{{Id: "forged"}}}, "cameraState", "name", "characterTextures"))
+	update := expect(charlie, 3*time.Second, "the camera update with a filtered mask", func(_ *pb.ServerToClientMessage, sub *pb.SubMessage) (*pb.UpdateSpaceUserPusherToFrontMessage, bool) {
+		value := sub.GetUpdateSpaceUserMessage()
+		return value, value.GetUser().GetSpaceUserId() == bobID
+	})
+	if !proto.Equal(update.GetUpdateMask(), &fieldmaskpb.FieldMask{Paths: []string{"cameraState"}}) || update.GetUser().GetCameraState() ||
+		update.GetUser().GetName() != "" || len(update.GetUser().GetCharacterTextures()) != 0 {
+		t.Fatalf("the client may update only cameraState, got user %v and mask %v", update.GetUser(), update.GetUpdateMask())
+	}
+}
+
+func watchSpaceClient(c *client, space string) {
+	c.t.Helper()
+	c.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_AddSpaceFilterMessage{AddSpaceFilterMessage: &pb.AddSpaceFilterMessage{
+		SpaceFilterMessage: &pb.SpaceFilterMessage{SpaceName: space},
+	}}})
+}
+
+func spaceUserUpdate(space string, user *pb.SpaceUser, paths ...string) *pb.ClientToServerMessage {
+	return &pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UpdateSpaceUserMessage{UpdateSpaceUserMessage: &pb.UpdateSpaceUserMessage{
+		SpaceName: space, User: user, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
+	}}}
 }

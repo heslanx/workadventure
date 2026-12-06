@@ -176,13 +176,14 @@ func (s *Session) leaveAllSpaces() {
 		metrics.Ignore("space.Leave", space.Leave(context.Background(), s.spaceUserID(), nil))
 		s.srv.spaces.Release(s.spaceKey(local))
 	}
+	clearAvatarState(s)
 }
 
 func (s *Session) spaceUser() core.SpaceUser {
 	name, status := s.presence.get()
 	u := core.SpaceUser{
 		ID: s.spaceUserID(), Name: name, PlayURI: s.info.roomID, Color: colorByString(name),
-		Textures: coreTextures(s.info.member.CharacterTextures), IsLogged: s.info.isLogged, AvailabilityStatus: status,
+		Textures: s.avatarTextures(), IsLogged: s.info.isLogged, AvailabilityStatus: status,
 		VisitCardURL: s.info.member.VisitCardURL, Tags: s.info.member.Tags, UUID: s.info.userUUID,
 	}
 	if s.info.roomName != "" {
@@ -216,8 +217,27 @@ func (s *Session) handleSpaceMessage(m *pb.ClientToServerMessage) bool {
 		}
 	case *pb.ClientToServerMessage_UpdateSpaceUserMessage:
 		u := msg.UpdateSpaceUserMessage
+		if u.GetUser() == nil || u.GetUpdateMask() == nil {
+			return true
+		}
+		var mask, rejected []string
+		for _, path := range u.GetUpdateMask().GetPaths() {
+			switch path {
+			case "microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld":
+				mask = append(mask, path)
+			default:
+				rejected = append(rejected, path)
+			}
+		}
+		if len(rejected) > 0 {
+			metrics.Unhandled("updateSpaceUser.readOnlyField")
+			slog.Warn("client attempted to update read-only space user fields", "space", u.GetSpaceName(), "fields", rejected)
+		}
+		if len(mask) == 0 {
+			return true
+		}
 		if space := s.joinedSpace(u.GetSpaceName()); space != nil {
-			metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), u.GetUpdateMask().GetPaths()))
+			metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), mask))
 		}
 	case *pb.ClientToServerMessage_PublicEvent:
 		s.onPublicEvent(msg.PublicEvent)
@@ -396,11 +416,21 @@ func (s *Session) updateSpacesWithPlayerDetails(d core.PlayerDetails) {
 	if d.ShowVoiceIndicator != nil {
 		u.ShowVoiceIndicator, mask = *d.ShowVoiceIndicator, append(mask, "showVoiceIndicator")
 	}
+	if d.SetVariable != nil {
+		s.handleAvatarVariable(d.SetVariable)
+	}
 	if len(mask) == 0 {
 		return
 	}
 	for _, sp := range s.memberships.all() {
 		metrics.Ignore("space.UpdatePlayerDetails", sp.UpdatePlayerDetails(s.ctx, s.spaceUserID(), u, mask))
+	}
+}
+
+func (s *Session) updateSpacesWithCharacterTextures(textures []core.Texture) {
+	u := core.SpaceUser{Textures: slices.Clone(textures)}
+	for _, sp := range s.memberships.all() {
+		metrics.Ignore("space.UpdatePlayerDetails", sp.UpdatePlayerDetails(s.ctx, s.spaceUserID(), u, []string{"characterTextures"}))
 	}
 }
 
@@ -441,6 +471,41 @@ func spaceUser(u core.SpaceUser) *pb.SpaceUser {
 	}
 }
 
+func maskedSpaceUser(u core.SpaceUser, mask []string) *pb.SpaceUser {
+	m := &pb.SpaceUser{SpaceUserId: u.ID}
+	for _, path := range mask {
+		switch path {
+		case "availabilityStatus":
+			m.AvailabilityStatus = int32(u.AvailabilityStatus)
+		case "chatID":
+			if u.ChatID != nil {
+				m.ChatID = wrapperspb.String(*u.ChatID)
+			}
+		case "showVoiceIndicator":
+			m.ShowVoiceIndicator = u.ShowVoiceIndicator
+		case "cameraState":
+			m.CameraState = u.CameraState
+		case "microphoneState":
+			m.MicrophoneState = u.MicrophoneState
+		case "screenSharingState":
+			m.ScreenSharingState = u.ScreenSharingState
+		case "megaphoneState":
+			m.MegaphoneState = u.Megaphone
+		case "attendeesState":
+			m.AttendeesState = u.AttendeesState
+		case "cpuLimited":
+			m.CpuLimited = u.CPULimited
+		case "cameraHeld":
+			m.CameraHeld = u.CameraHeld
+		case "microphoneHeld":
+			m.MicrophoneHeld = u.MicrophoneHeld
+		case "characterTextures":
+			m.CharacterTextures = characterTextures(u.Textures)
+		}
+	}
+	return m
+}
+
 // fromSpaceUser reads the fields a client may update on itself.
 func fromSpaceUser(m *pb.SpaceUser) core.SpaceUser {
 	return core.SpaceUser{
@@ -456,7 +521,7 @@ func spaceSubMessage(ev core.Event) *pb.SubMessage {
 		return &pb.SubMessage{Message: &pb.SubMessage_AddSpaceUserMessage{AddSpaceUserMessage: &pb.AddSpaceUserMessage{SpaceName: e.Space, User: spaceUser(e.User)}}}
 	case core.SpaceUserUpdated:
 		return &pb.SubMessage{Message: &pb.SubMessage_UpdateSpaceUserMessage{UpdateSpaceUserMessage: &pb.UpdateSpaceUserPusherToFrontMessage{
-			SpaceName: e.Space, User: spaceUser(e.User), UpdateMask: &fieldmaskpb.FieldMask{Paths: e.Mask}}}}
+			SpaceName: e.Space, User: maskedSpaceUser(e.User, e.Mask), UpdateMask: &fieldmaskpb.FieldMask{Paths: e.Mask}}}}
 	case core.SpaceUserRemoved:
 		return &pb.SubMessage{Message: &pb.SubMessage_RemoveSpaceUserMessage{RemoveSpaceUserMessage: &pb.RemoveSpaceUserPusherToFrontMessage{SpaceName: e.Space, SpaceUserId: e.UserID}}}
 	case core.SpaceUsersInit:
