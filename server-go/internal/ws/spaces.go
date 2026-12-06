@@ -281,6 +281,12 @@ func (s *Session) onPrivateEvent(e *pb.PrivateEventFrontToPusher) {
 	case *pb.PrivateSpaceEvent_ProximityFileTransferOffer:
 		u := s.spaceUser()
 		v.ProximityFileTransferOffer.CharacterTextures, v.ProximityFileTransferOffer.Name = characterTextures(u.Textures), proto.String(u.Name)
+	case *pb.PrivateSpaceEvent_WebRtcSignal, *pb.PrivateSpaceEvent_WebRtcScreenSharingSignal,
+		*pb.PrivateSpaceEvent_BlockUserMessage, *pb.PrivateSpaceEvent_UnblockUserMessage,
+		*pb.PrivateSpaceEvent_ProximityFileTransferSignal, *pb.PrivateSpaceEvent_ProximityFileTransferDecline:
+	default:
+		slog.Debug("client private event dropped", "space", e.GetSpaceName())
+		return
 	}
 	payload, _ := proto.Marshal(ev)
 	metrics.Ignore("space.PrivateEvent", space.PrivateEvent(s.ctx, s.spaceUserID(), e.GetReceiverUserId(), payload, s.notPartOf(e.GetSpaceName())))
@@ -330,7 +336,8 @@ func (s *Session) spaceStateQuery(id int32, q *pb.SpaceStateQueryFrontToPusher) 
 			return
 		}
 	}
-	metrics.Ignore("space.Query", space.Query(s.ctx, s.spaceUserID(), query, func(err error) {
+	canModerate := core.NeedsModeration(query) && s.canModerate(q.GetSpaceName())
+	metrics.Ignore("space.Query", space.Query(s.ctx, s.spaceUserID(), query, canModerate, func(err error) {
 		if err != nil {
 			s.answerError(id, err.Error())
 			return

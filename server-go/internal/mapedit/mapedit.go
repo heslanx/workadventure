@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/workadventure/workadventure/server-go/internal/core"
@@ -36,7 +37,11 @@ type Result struct {
 	Areas []core.Area    // the areas of the map after a WAM command; nil when the map was not touched
 }
 
-var errNotEditor = errors.New("You are not allowed to edit this map")
+var (
+	errNotEditor  = errors.New("You are not allowed to edit this map")
+	errNoMap      = errors.New("This room has no map to edit")
+	errUnreadable = errors.New("The map of this room cannot be read")
+)
 
 // Apply runs one command of ed on the map stored at key; id is the command's id, which the map keeps as its
 // lastCommandId. Map editors may do anything. The others may place, move and delete entities where they may write,
@@ -44,29 +49,45 @@ var errNotEditor = errors.New("You are not allowed to edit this map")
 // personal area (map-storage's COMMANDS_ACCESSIBLE_WITHOUT_CAN_EDIT). Who may do what is decided on the version of the map being changed.
 func Apply(maps Maps, key string, ed Editor, id string, cmd any) (Result, error) {
 	if key == "" {
-		return Result{}, errors.New("This room has no map to edit")
-	}
-	switch cmd.(type) {
-	case UploadEntity, UploadFile:
-		if err := mayUpload(maps, key, ed); err != nil {
-			return Result{}, err
-		}
+		return Result{}, errNoMap
 	}
 	switch c := cmd.(type) {
 	case UploadEntity:
-		return Result{}, uploadEntity(maps, ed, c)
+		if err := mayUpload(maps, key, ed); err != nil {
+			return Result{}, err
+		}
+		file, err := readIfExists(maps, key)
+		if err != nil {
+			return Result{}, err
+		}
+		return Result{}, uploadEntity(maps, ed, c, file)
+	case UploadFile:
+		if err := mayUpload(maps, key, ed); err != nil {
+			return Result{}, err
+		}
+		return Result{}, uploadFile(maps, c)
 	case ModifyCustomEntity:
 		return Result{}, modifyCustomEntity(maps, ed, c)
 	case DeleteCustomEntity:
+		file, err := readIfExists(maps, key)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := usedByAnotherCollection(file, c.ID); err != nil {
+			return Result{}, err
+		}
 		if err := deleteCustomEntity(maps, ed, c.ID); err != nil {
 			return Result{}, err
 		}
 		cmd = wam.DeleteEntitiesOf{PrefabID: c.ID}
-	case UploadFile:
-		return Result{}, uploadFile(maps, c)
 	}
 	var res wam.Result
 	err := maps.Edit(key, func(file []byte) ([]byte, error) {
+		if d, ok := cmd.(wam.DeleteEntitiesOf); ok {
+			if err := usedByAnotherCollection(file, d.PrefabID); err != nil {
+				return nil, err
+			}
+		}
 		allowed, err := allow(file, key, ed, cmd)
 		if err != nil {
 			return nil, err
@@ -144,6 +165,20 @@ func mayUpload(maps Maps, key string, ed Editor) error {
 		return nil
 	}
 	return fmt.Errorf("User %s has no editor access and is not allowed to upload on map %s", ed.UUID, key)
+}
+
+// readIfExists reads a document of the store, nil when there is none. The reason another failure gives is generic:
+// the store's error names a path of its disk, which the editor is not to see.
+func readIfExists(maps Maps, key string) ([]byte, error) {
+	file, err := maps.Read(key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		slog.Warn("cannot read a map document", "key", key, "error", err)
+		return nil, errUnreadable
+	}
+	return file, nil
 }
 
 // RoomAreas is what a room needs of the areas of a map: where they are, and their lock and capacity.

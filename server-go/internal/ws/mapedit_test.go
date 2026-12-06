@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/workadventure/workadventure/server-go/internal/auth"
 	"github.com/workadventure/workadventure/server-go/internal/mapstorage"
@@ -43,6 +44,34 @@ func createArea(id, cmd string) *pb.ClientToServerMessage {
 	return &pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_EditMapCommandMessage{EditMapCommandMessage: &pb.EditMapCommandMessage{
 		Id: cmd, EditMapMessage: &pb.EditMapMessage{Message: &pb.EditMapMessage_CreateAreaMessage{CreateAreaMessage: &pb.CreateAreaMessage{
 			Id: id, Name: "Hall", X: 10, Y: 10, Width: 32, Height: 32}}}}}}
+}
+
+func TestRefusedMapCommandDoesNotRunResourceHook(t *testing.T) {
+	h := editorHarness(t)
+	visitor := h.dialWAM(auth.Token{Identifier: "visitor"})
+	calls := make(chan struct{}, 1)
+	resource := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls <- struct{}{}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chat","type":"matrixRoomPropertyData"}`)
+	}))
+	defer resource.Close()
+	h.srv.cfg.WhitelistedResourceURLs = []string{resource.URL}
+	property, err := structpb.NewValue(map[string]any{"id": "chat", "type": "matrixRoomPropertyData", "resourceUrl": resource.URL + "/roomArea"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	visitor.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_EditMapCommandMessage{EditMapCommandMessage: &pb.EditMapCommandMessage{
+		Id: "denied-area", EditMapMessage: &pb.EditMapMessage{Message: &pb.EditMapMessage_CreateAreaMessage{CreateAreaMessage: &pb.CreateAreaMessage{
+			Id: "a-denied", Name: "Hall", X: 10, Y: 10, Width: 32, Height: 32, Properties: []*structpb.Value{property}}}}}}})
+	visitor.waitFor("the refusal", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+		return s.GetEditMapCommandMessage().GetId() == "denied-area" && s.GetEditMapCommandMessage().GetEditMapMessage().GetErrorCommandMessage() != nil
+	})
+	select {
+	case <-calls:
+		t.Fatal("a refused map command must not call its resource URL")
+	default:
+	}
 }
 
 // An edit of the map editor is stored, then reaches every player of the room; a player who may not edit gets the

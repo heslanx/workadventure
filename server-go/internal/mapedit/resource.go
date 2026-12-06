@@ -16,25 +16,40 @@ import (
 // Resource calls a resourceUrl with a property; the answer is the property to keep, or nil.
 type Resource func(method, url string, property map[string]any) (map[string]any, error)
 
-// Resources runs the hooks an area edit asks for, before it is applied; after is to run once it was, for the
-// properties of a deleted area. Only a map editor's edits call them: a claim never touches a resourceUrl.
-func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out any, after func()) {
+// Resources runs hooks for authorized area edits before Apply; after runs once a deleted area's edit is applied.
+// Apply checks authorization again on the version it writes. Uploads and custom entities pass through untouched.
+func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out any, after func(), err error) {
 	after = func() {}
+	if key == "" {
+		return nil, nil, errNoMap
+	}
+	switch cmd.(type) {
+	case UploadEntity, UploadFile, ModifyCustomEntity, DeleteCustomEntity:
+		return cmd, after, nil
+	}
+	file, err := maps.Read(key)
+	if err != nil {
+		slog.Warn("cannot read a map before its edit", "key", key, "error", err)
+		return nil, nil, errUnreadable
+	}
+	if _, err := allow(file, key, ed, cmd); err != nil {
+		return nil, nil, err
+	}
 	switch c := cmd.(type) {
 	case wam.CreateArea:
 		c.Properties = added(maps, call, c.Properties, true)
-		return c, after
+		return c, after, nil
 	case wam.CreateEntity:
 		c.Properties = added(maps, call, c.Properties, false)
-		return c, after
+		return c, after, nil
 	}
 	if call == nil || !ed.CanEdit {
-		return cmd, after
+		return cmd, after, nil
 	}
 	switch c := cmd.(type) {
 	case wam.ModifyArea:
 		if !c.ModifyProperties {
-			return cmd, after
+			return cmd, after, nil
 		}
 		old := areaProperties(maps, key, c.ID)
 		props := make([]any, len(c.Properties))
@@ -62,7 +77,7 @@ func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out an
 			}
 		}
 		c.Properties = props
-		return c, after
+		return c, after, nil
 	case wam.DeleteArea:
 		old := areaProperties(maps, key, c.ID)
 		return cmd, func() {
@@ -71,9 +86,9 @@ func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out an
 					hook(call, "DELETE", url, p)
 				}
 			}
-		}
+		}, nil
 	}
-	return cmd, after
+	return cmd, after, nil
 }
 
 // added runs the "property added" hooks of a new area or entity (CreateAreaMapStorageCommand), as ModifyArea does

@@ -6,9 +6,11 @@ import (
 	"context"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
@@ -312,7 +314,7 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 		// Give the close frame a moment, not the whole handshake: until the readers stop, the player is still in
 		// the room and its spaces, visible to everybody.
 		closed := make(chan struct{})
-		go func() { _ = conn.Close(code, reason); close(closed) }()
+		go func() { _ = conn.Close(code, truncateCloseReason(reason)); close(closed) }()
 		select {
 		case <-closed:
 		case <-time.After(closeGrace):
@@ -327,8 +329,8 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	s.presence.mu.Lock()
 	joined := s.presence.joined
 	s.presence.mu.Unlock()
+	metrics.Ignore("room.Leave", s.room.Leave(context.Background(), s))
 	if joined {
-		metrics.Ignore("room.Leave", s.room.Leave(context.Background(), s))
 		metrics.ClientLeft(s.info.roomID)
 	}
 	s.srv.rooms.Release(s.info.roomID)
@@ -372,8 +374,11 @@ func (s *Session) query(q *pb.QueryMessage) {
 	case *pb.QueryMessage_RoomsFromSameWorldQuery:
 		s.roomsFromSameWorld(q.GetId())
 	case *pb.QueryMessage_RoomTagsQuery:
-		s.answer(q.GetId(), &pb.AnswerMessage{Answer: &pb.AnswerMessage_RoomTagsAnswer{RoomTagsAnswer: &pb.RoomTagsAnswer{
-			Tags: s.srv.admin.RoomTags(s.ctx, s.info.roomID)}}})
+		go func() {
+			defer s.recoverPanic()
+			s.answer(q.GetId(), &pb.AnswerMessage{Answer: &pb.AnswerMessage_RoomTagsAnswer{RoomTagsAnswer: &pb.RoomTagsAnswer{
+				Tags: s.srv.admin.RoomTags(s.ctx, s.info.roomID)}}})
+		}()
 	case *pb.QueryMessage_BanIpPreviewQuery:
 		s.banIPPreview(q.GetId(), query.BanIpPreviewQuery.GetBanUserUuid())
 	case *pb.QueryMessage_GetRecordingsQuery:
@@ -385,7 +390,10 @@ func (s *Session) query(q *pb.QueryMessage) {
 	case *pb.QueryMessage_GetSignedUrlQuery:
 		go s.signedURL(q.GetId(), query.GetSignedUrlQuery.GetKey())
 	case *pb.QueryMessage_IceServersQuery:
-		s.iceServers(q.GetId())
+		go func() {
+			defer s.recoverPanic()
+			s.iceServers(q.GetId())
+		}()
 	default:
 		name := "unknown"
 		if f := q.ProtoReflect().WhichOneof(q.ProtoReflect().Descriptor().Oneofs().ByName("query")); f != nil {
@@ -435,6 +443,15 @@ func closing(m *core.Msg) (closeAfter, bool) {
 	e, _ := m.Event.(core.External)
 	c, ok := e.Value.(closeAfter)
 	return c, ok
+}
+
+func truncateCloseReason(reason string) string {
+	reason = strings.ToValidUTF8(reason, "�")
+	for len(reason) > 123 {
+		_, size := utf8.DecodeLastRuneInString(reason)
+		reason = reason[:len(reason)-size]
+	}
+	return reason
 }
 
 func items(list []core.ItemState) []*pb.ItemStateMessage {

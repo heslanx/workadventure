@@ -66,6 +66,7 @@ type Writer struct {
 	h       Hash
 	mu      sync.Mutex
 	pending map[field]write
+	reads   map[*readSnapshot]struct{}
 	order   []field       // pending fields, oldest first
 	wake    chan struct{} // a write arrived
 }
@@ -77,11 +78,16 @@ type write struct {
 	ttl   time.Duration
 }
 
+type readSnapshot struct {
+	key    string
+	writes map[string]write
+}
+
 // retryDelay bounds the delay between two attempts to store a write while Redis is down.
 const retryDelay = 5 * time.Second
 
 func NewWriter(h Hash) *Writer {
-	w := &Writer{h: h, pending: map[field]write{}, wake: make(chan struct{}, 1)}
+	w := &Writer{h: h, pending: map[field]write{}, reads: map[*readSnapshot]struct{}{}, wake: make(chan struct{}, 1)}
 	go w.run()
 	return w
 }
@@ -93,7 +99,13 @@ func (w *Writer) Set(key, name, value string, ttl time.Duration) {
 	if _, queued := w.pending[f]; !queued {
 		w.order = append(w.order, f)
 	}
-	w.pending[f] = write{value, ttl}
+	current := write{value, ttl}
+	w.pending[f] = current
+	for read := range w.reads {
+		if read.key == key {
+			read.writes[name] = current
+		}
+	}
 	w.mu.Unlock()
 	select {
 	case w.wake <- struct{}{}:
@@ -170,22 +182,30 @@ func (w *Writer) Flush(ctx context.Context) error {
 // even while Redis is down or the write waits for its next attempt (node-redis queues a read behind the writes
 // sent before it). Without Redis, it is the pending writes alone, and the error.
 func (w *Writer) Read(key string) (map[string]string, error) {
+	w.mu.Lock()
+	snapshot := &readSnapshot{key: key, writes: map[string]write{}}
+	for f, wr := range w.pending {
+		if f.key == key {
+			snapshot.writes[f.name] = wr
+		}
+	}
+	w.reads[snapshot] = struct{}{}
+	w.mu.Unlock()
+
 	m, err := LoadOrFail(w.h, key)
 	if m == nil {
 		m = map[string]string{}
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	for f, wr := range w.pending {
-		if f.key != key {
-			continue
-		}
+	for name, wr := range snapshot.writes {
 		if wr.value == "" {
-			delete(m, f.name)
+			delete(m, name)
 		} else {
-			m[f.name] = wr.value
+			m[name] = wr.value
 		}
 	}
+	delete(w.reads, snapshot)
+	w.mu.Unlock()
 	return m, err
 }
 

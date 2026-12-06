@@ -78,6 +78,68 @@ func has[T any](events []any, match func(T) bool) bool {
 
 func any_[T any](T) bool { return true }
 
+func TestStatsOnAStoppedRoomReturnsAnError(t *testing.T) {
+	r := NewRoom("room", cfg)
+	r.Stop()
+	<-r.Done()
+	if _, err := r.Stats(ctx); err == nil {
+		t.Fatal("stats on a stopped room must not post to its closed actor")
+	}
+}
+
+type observedContext struct {
+	context.Context
+	called chan struct{}
+	once   sync.Once
+}
+
+func (c *observedContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.called) })
+	return c.Context.Done()
+}
+
+func TestStatsDoesNotHoldTheLifecycleLockWhileWaitingForTheActor(t *testing.T) {
+	r := NewRoom("room", cfg)
+	actorEntered, releaseActor := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(releaseActor)
+		}
+		r.Stop()
+		<-r.Done()
+	}()
+	if err := r.a.Post(ctx, func() {
+		close(actorEntered)
+		<-releaseActor
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-actorEntered
+
+	statsDone := make(chan struct{})
+	statsContext := &observedContext{Context: context.Background(), called: make(chan struct{})}
+	go func() {
+		_, _ = r.Stats(statsContext)
+		close(statsDone)
+	}()
+	<-statsContext.called
+
+	stopDone := make(chan struct{})
+	go func() {
+		r.Stop()
+		close(stopDone)
+	}()
+	select {
+	case <-stopDone:
+	case <-time.After(time.Second):
+		t.Fatal("Stop waited for the actor to answer Stats")
+	}
+	close(releaseActor)
+	released = true
+	<-statsDone
+}
+
 func TestTwoPlayersFormABubbleThenBurstIt(t *testing.T) {
 	r := NewRoom("http://play/_/global/maps/empty.json", cfg)
 	defer r.Stop()

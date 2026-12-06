@@ -315,8 +315,6 @@ func (s *Store) Handler(o Options) http.Handler {
 	mux.HandleFunc("PATCH /", auth(func(w http.ResponseWriter, r *http.Request) { s.patch(w, r, o) }))
 	mux.HandleFunc("DELETE /", auth(s.remove))
 	mux.HandleFunc("GET /private/files/", func(w http.ResponseWriter, r *http.Request) { s.privateFile(w, r, o.SecretKey) })
-	// Any other method reaches the plain file route of map-storage, without a token.
-	mux.HandleFunc("POST /private/files/", func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, o.CacheControl) })
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, o.CacheControl) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// cors() of map-storage: every origin, any requested header.

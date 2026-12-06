@@ -176,7 +176,10 @@ func NewSpaceWithMedia(k SpaceKey, media Media) *Space {
 }
 
 func (sp *Space) Stop() {
-	_ = sp.a.Post(context.Background(), func() { sp.s.closeMeeting("closed") }) // the last closure before the actor ends
+	_ = sp.a.Post(context.Background(), func() {
+		sp.s.closeMeeting("closed")
+		sp.s.handoffRecording()
+	}) // the last closure before the actor ends
 	sp.a.Stop()
 	if sp.calls != nil {
 		go func() { <-sp.a.Done(); close(sp.calls) }() // the last closures may still queue a call

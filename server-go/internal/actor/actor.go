@@ -5,6 +5,7 @@ package actor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime/debug"
 	"strings"
@@ -16,16 +17,26 @@ import (
 
 type Actor struct {
 	name   string
-	inbox  chan func()
 	done   chan struct{}
 	timers Timers
 	// onPanic runs on the actor after a closure panicked: the state it left half-changed cannot be trusted.
-	onPanic func()
-	// Later and the timers post from other goroutines, which may outlive the actor: stopped keeps them from
-	// posting on a closed inbox.
-	mu      sync.RWMutex
-	stopped bool
+	onPanic  func()
+	mu       sync.Mutex
+	stopped  bool
+	queue    []queued
+	posted   int
+	capacity int
+	waiting  bool
+	wake     chan struct{}
+	space    chan struct{}
 }
+
+type queued struct {
+	f      func()
+	posted bool
+}
+
+var errStopped = errors.New("actor stopped")
 
 // Timers schedules f after d; stop cancels it and says whether it did. A core.Clock is one: the real clock, or a
 // fake one that tests advance by hand.
@@ -37,23 +48,74 @@ type realTimers struct{}
 
 func (realTimers) AfterFunc(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
 
-// Start launches the owner goroutine. The inbox holds at most size closures. name starts with the kind of actor
-// and a space ("room …"), the label of its panics. timers runs After; nil is the real clock. onPanic, when not nil,
-// runs after a closure panicked.
+// Start launches the owner goroutine. size bounds queued Post closures; zero waits for the actor to be ready to
+// receive one. name starts with the kind of actor and a space ("room …"), the label of its panics. timers runs After;
+// nil is the real clock. onPanic, when not nil, runs after a closure panicked.
 func Start(name string, size int, timers Timers, onPanic func()) *Actor {
+	if size < 0 {
+		panic("actor: negative queue size")
+	}
 	if timers == nil {
 		timers = realTimers{}
 	}
-	a := &Actor{name: name, inbox: make(chan func(), size), done: make(chan struct{}), timers: timers, onPanic: onPanic}
+	a := &Actor{name: name, done: make(chan struct{}), timers: timers, onPanic: onPanic, capacity: size,
+		wake: make(chan struct{}, 1), space: make(chan struct{})}
 	go a.run()
 	return a
 }
 
 func (a *Actor) run() {
 	defer close(a.done)
-	for f := range a.inbox {
-		a.safely(f)
+	for {
+		a.mu.Lock()
+		if len(a.queue) == 0 {
+			if a.stopped {
+				a.mu.Unlock()
+				return
+			}
+			a.waiting = true
+			a.notifySpaceLocked()
+			a.mu.Unlock()
+			<-a.wake
+			continue
+		}
+		task := a.queue[0]
+		a.queue[0] = queued{}
+		a.queue = a.queue[1:]
+		if task.posted {
+			a.posted--
+			a.notifySpaceLocked()
+		}
+		a.mu.Unlock()
+		a.safely(task.f)
 	}
+}
+
+func (a *Actor) notifySpaceLocked() {
+	close(a.space)
+	a.space = make(chan struct{})
+}
+
+func (a *Actor) notify() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *Actor) canPostLocked() bool {
+	if a.capacity == 0 {
+		return a.waiting
+	}
+	return a.posted < a.capacity
+}
+
+func (a *Actor) enqueueLocked(f func(), posted bool) {
+	a.queue = append(a.queue, queued{f: f, posted: posted})
+	if posted {
+		a.posted++
+	}
+	a.waiting = false
 }
 
 // safely keeps one faulty message from killing the whole process (and every other room with it), like the
@@ -79,35 +141,54 @@ func (a *Actor) recovered(f func()) (panicked bool) {
 	return false
 }
 
-// Post queues f, blocking while the inbox is full. A connection reader that blocks here stops reading its socket,
-// which pushes back on that client through TCP instead of buffering without bound.
+// Post queues f, blocking while the queue has size normal closures. A connection reader that blocks here stops
+// reading its socket, which pushes back on that client through TCP instead of buffering without bound.
 func (a *Actor) Post(ctx context.Context, f func()) error {
-	select {
-	case a.inbox <- f:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		a.mu.Lock()
+		if a.stopped {
+			a.mu.Unlock()
+			return errStopped
+		}
+		if a.canPostLocked() {
+			a.enqueueLocked(f, true)
+			a.mu.Unlock()
+			a.notify()
+			return nil
+		}
+		space := a.space
+		a.mu.Unlock()
+		select {
+		case <-space:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
 // TryPost queues f only if there is room. For senders that must never block, such as another actor.
 func (a *Actor) TryPost(f func()) bool {
-	select {
-	case a.inbox <- f:
-		return true
-	default:
+	a.mu.Lock()
+	if a.stopped || !a.canPostLocked() {
+		a.mu.Unlock()
 		return false
 	}
+	a.enqueueLocked(f, true)
+	a.mu.Unlock()
+	a.notify()
+	return true
 }
 
-// Later queues f from any goroutine, a timer or an answer from the network, unless the actor stopped: then f is
-// dropped, as the state it would touch is gone.
+// Later queues f in order without waiting for the normal queue capacity, unless the actor stopped: then f is dropped.
 func (a *Actor) Later(f func()) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if !a.stopped {
-		_ = a.Post(context.Background(), f) // without a deadline, Post cannot fail
+	a.mu.Lock()
+	if a.stopped {
+		a.mu.Unlock()
+		return
 	}
+	a.enqueueLocked(f, false)
+	a.mu.Unlock()
+	a.notify()
 }
 
 // After runs f on the actor once d has passed, unless the actor stopped by then. stop cancels it; f may still run
@@ -121,9 +202,13 @@ func (a *Actor) After(d time.Duration, f func()) (stop func()) {
 // is posted after Stop (see registry.Refs), except through Later and After, which drop what comes too late.
 func (a *Actor) Stop() {
 	a.mu.Lock()
-	a.stopped = true
+	if !a.stopped {
+		a.stopped = true
+		a.waiting = false
+		a.notifySpaceLocked()
+	}
 	a.mu.Unlock()
-	close(a.inbox)
+	a.notify()
 }
 
 // Done is closed when the actor has stopped.

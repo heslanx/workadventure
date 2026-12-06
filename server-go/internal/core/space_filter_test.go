@@ -94,9 +94,13 @@ func TestMetadataGoesToEveryMemberAndToNewWatchers(t *testing.T) {
 }
 
 func query(t *testing.T, sp *Space, id string, q any) error {
+	return queryWithModeration(t, sp, id, false, q)
+}
+
+func queryWithModeration(t *testing.T, sp *Space, id string, canModerate bool, q any) error {
 	t.Helper()
 	res := make(chan error, 1)
-	if err := sp.Query(ctx, id, q, func(err error) { res <- err }); err != nil {
+	if err := sp.Query(ctx, id, q, canModerate, func(err error) { res <- err }); err != nil {
 		t.Fatal(err)
 	}
 	return <-res
@@ -152,7 +156,7 @@ func TestRaiseHandAndFloor(t *testing.T) {
 	if query(t, sp, "guest", LowerHand{Target: "guest"}) == nil {
 		t.Fatal("a listener cannot moderate")
 	}
-	if err := query(t, sp, "host", GiveFloor{Target: "guest"}); err != nil {
+	if err := queryWithModeration(t, sp, "host", true, GiveFloor{Target: "guest"}); err != nil {
 		t.Fatal(err)
 	}
 	if p := lastPatch(t, guest); !strings.Contains(p, `{"op":"replace","path":"/floorHolders","value":[{"name":"Guest","spaceUserId":"guest"}]}`) ||

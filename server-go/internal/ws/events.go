@@ -53,15 +53,22 @@ func (srv *Server) Rooms(w http.ResponseWriter, r *http.Request) {
 	if !srv.adminToken(w, r) {
 		return
 	}
+	out := roomCounts(r.Context(), srv.rooms.Keys(), srv.rooms.Get)
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func roomCounts(ctx context.Context, keys []string, get func(string) (*core.Room, bool)) map[string]int {
 	out := map[string]int{}
-	for _, roomURL := range srv.rooms.Keys() {
-		room := srv.rooms.Acquire(roomURL)
-		if st, err := room.Stats(r.Context()); err == nil {
+	for _, roomURL := range keys {
+		room, ok := get(roomURL)
+		if !ok {
+			continue
+		}
+		if st, err := room.Stats(ctx); err == nil {
 			out[roomURL] = st.Users
 		}
-		srv.rooms.Release(roomURL)
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	return out
 }
 
 // GlobalEvent is POST /global/event of the pusher: an administration tool sends a scripting event to every room.

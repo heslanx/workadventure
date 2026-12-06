@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,6 +48,67 @@ func TestRoomVariables(t *testing.T) {
 	_ = r.SetVariable(ctx, guest, Variable{Name: "new", Value: "1"}, nil, true, func(s bool) { stale <- s })
 	if !<-stale {
 		t.Fatal("an undeclared variable on an old map asks for the map again")
+	}
+}
+
+func TestInitVariablesRetriesAfterPostContextIsCanceled(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+
+	blocked := make(chan struct{})
+	if err := r.a.Post(ctx, func() { <-blocked }); err != nil {
+		t.Fatal(err)
+	}
+	for range inboxSize {
+		if err := r.a.Post(ctx, func() {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	r.InitVariables(canceled, func() RoomVariables {
+		return RoomVariables{Defs: map[string]VarDef{"door": {}}, Values: map[string]string{"door": `"open"`}}
+	})
+	close(blocked)
+
+	r.InitVariables(ctx, func() RoomVariables {
+		return RoomVariables{Defs: map[string]VarDef{"door": {}}, Values: map[string]string{"door": `"open"`}}
+	})
+	if value, ok, err := r.ReadVariable(ctx, "door"); err != nil || !ok || value != `"open"` {
+		t.Fatalf("the retry initializes variables after the first post was canceled: %q, %v, %v", value, ok, err)
+	}
+}
+
+func TestReloadVariablesDoesNotPostAfterRoomStops(t *testing.T) {
+	previousRetry := varsRetry
+	varsRetry = time.Millisecond
+	defer func() { varsRetry = previousRetry }()
+
+	r := NewRoom("room", cfg)
+	started, resume, result := make(chan struct{}), make(chan struct{}), make(chan any, 1)
+	go func() {
+		var panicValue any
+		func() {
+			defer func() { panicValue = recover() }()
+			r.reloadVariables(func() (map[string]string, bool) {
+				close(started)
+				<-resume
+				return map[string]string{"door": `"open"`}, true
+			})
+		}()
+		result <- panicValue
+	}()
+	<-started
+	r.Stop()
+	<-r.Done()
+	close(resume)
+	select {
+	case panicValue := <-result:
+		if panicValue != nil {
+			t.Fatalf("a successful reload after stop did not panic: %v", panicValue)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the reload did not exit")
 	}
 }
 

@@ -46,6 +46,22 @@ func TestAScriptingEventReachesTheRoomOrItsTarget(t *testing.T) {
 	})
 }
 
+func TestRoomCountsSkipAKeyThatDisappearedAfterListing(t *testing.T) {
+	h := newHarness(t)
+	key := "room-that-disappeared"
+	h.rooms.Acquire(key)
+	keys := h.rooms.Keys()
+	h.rooms.Release(key)
+
+	got := roomCounts(httptest.NewRequest("GET", "/rooms", nil).Context(), keys, h.rooms.Get)
+	if len(got) != 0 {
+		t.Fatalf("a disappeared room was counted: %v", got)
+	}
+	if keys := h.rooms.Keys(); len(keys) != 0 {
+		t.Fatalf("reading the stale key recreated the room: %v", keys)
+	}
+}
+
 // The administration routes want ADMIN_API_TOKEN: a global event then reaches every room, and /rooms counts players.
 func TestTheAdminsGlobalEventAndRoomCount(t *testing.T) {
 	h := newHarness(t)

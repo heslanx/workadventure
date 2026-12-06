@@ -50,9 +50,19 @@ const senderNameMaxLength = 256
 
 var ErrNoRecording = errors.New("Recording is not available on this server")
 
-// Query runs a state query of member userID. reply runs on the space's goroutine, after the patch was sent: when
-// the sender reads the answer, its copy of the state already has the change.
-func (sp *Space) Query(ctx context.Context, userID string, q any, reply func(error)) error {
+// NeedsModeration says whether the server must grant this state query a moderation capability.
+func NeedsModeration(q any) bool {
+	switch q.(type) {
+	case LowerHand, GiveFloor, RevokeFloor, AnswerQuestion:
+		return true
+	default:
+		return false
+	}
+}
+
+// Query runs a state query of member userID. canModerate is the server's permission decision for this query, not
+// client state. reply runs on the space's goroutine, after the patch was sent.
+func (sp *Space) Query(ctx context.Context, userID string, q any, canModerate bool, reply func(error)) error {
 	return sp.a.Post(ctx, func() {
 		sender := sp.s.members[userID]
 		if sender == nil {
@@ -63,23 +73,23 @@ func (sp *Space) Query(ctx context.Context, userID string, q any, reply func(err
 			sp.s.startRecording(&sender.user, reply) // answered once the egress runs
 			return
 		}
-		reply(sp.s.query(&sender.user, q))
+		reply(sp.s.query(&sender.user, canModerate, q))
 	})
 }
 
 // query runs a space state query of sender (raised hands, floor, polls, questions, kind, recording): one method each.
-func (s *spaceState) query(sender *SpaceUser, q any) error {
+func (s *spaceState) query(sender *SpaceUser, canModerate bool, q any) error {
 	switch q := q.(type) {
 	case SetKind:
 		return s.setKind(sender, q)
 	case RaiseHand:
 		return s.raiseHand(sender, q)
 	case LowerHand:
-		return s.lowerHand(sender, q)
+		return s.lowerHand(sender, canModerate, q)
 	case GiveFloor:
-		return s.giveFloor(sender, q)
+		return s.giveFloor(sender, canModerate, q)
 	case RevokeFloor:
-		return s.revokeFloor(sender, q)
+		return s.revokeFloor(sender, canModerate, q)
 	case CreatePoll:
 		return s.createPoll(sender, q)
 	case VotePoll:
@@ -93,7 +103,7 @@ func (s *spaceState) query(sender *SpaceUser, q any) error {
 	case UpvoteQuestion:
 		return s.upvoteQuestion(sender, q)
 	case AnswerQuestion:
-		return s.answerQuestion(sender, q)
+		return s.answerQuestion(sender, canModerate, q)
 	case DeleteQuestion:
 		return s.deleteQuestion(sender, q)
 	case StopRecording:
@@ -131,9 +141,12 @@ func (s *spaceState) raiseHand(sender *SpaceUser, q RaiseHand) error {
 	})
 }
 
-func (s *spaceState) lowerHand(sender *SpaceUser, q LowerHand) error {
-	if err := s.canModerate(sender); err != nil {
-		return err
+func (s *spaceState) lowerHand(sender *SpaceUser, canModerate bool, q LowerHand) error {
+	selfInAllUsersSpace := q.Target == sender.ID && s.filter == FilterAllUsers
+	if !selfInAllUsersSpace {
+		if err := s.canModerate(sender, canModerate); err != nil {
+			return err
+		}
 	}
 	return s.updateState(func(st *spacestate.SpaceState) error {
 		st.RaisedHands = removeHand(st.RaisedHands, q.Target)
@@ -141,8 +154,8 @@ func (s *spaceState) lowerHand(sender *SpaceUser, q LowerHand) error {
 	})
 }
 
-func (s *spaceState) giveFloor(sender *SpaceUser, q GiveFloor) error {
-	if err := s.canModerate(sender); err != nil {
+func (s *spaceState) giveFloor(sender *SpaceUser, canModerate bool, q GiveFloor) error {
+	if err := s.canModerate(sender, canModerate); err != nil {
 		return err
 	}
 	target := s.members[q.Target]
@@ -159,9 +172,9 @@ func (s *spaceState) giveFloor(sender *SpaceUser, q GiveFloor) error {
 	})
 }
 
-func (s *spaceState) revokeFloor(sender *SpaceUser, q RevokeFloor) error {
+func (s *spaceState) revokeFloor(sender *SpaceUser, canModerate bool, q RevokeFloor) error {
 	if q.Target != sender.ID {
-		if err := s.canModerate(sender); err != nil {
+		if err := s.canModerate(sender, canModerate); err != nil {
 			return err
 		}
 	}
@@ -266,8 +279,8 @@ func (s *spaceState) upvoteQuestion(sender *SpaceUser, q UpvoteQuestion) error {
 	})
 }
 
-func (s *spaceState) answerQuestion(sender *SpaceUser, q AnswerQuestion) error {
-	if !isAdmin(sender) && !sender.Megaphone {
+func (s *spaceState) answerQuestion(sender *SpaceUser, canModerate bool, q AnswerQuestion) error {
+	if !isAdmin(sender) && !canModerate {
 		return errors.New("Only moderators can mark a question as answered")
 	}
 	return s.updateState(func(st *spacestate.SpaceState) error {
@@ -297,17 +310,12 @@ func (s *spaceState) deleteQuestion(sender *SpaceUser, q DeleteQuestion) error {
 	})
 }
 
-// canModerate is RaiseHandManager.assertCanModerate: admins always; anyone in a proximity (ALL_USERS) space; in a
-// broadcast space a speaker, unless it only holds the floor it was given.
-func (s *spaceState) canModerate(sender *SpaceUser) error {
-	if isAdmin(sender) || s.filter == FilterAllUsers {
+// canModerate trusts the server's grant, not the client's media state. Only server-owned roles may moderate others.
+func (s *spaceState) canModerate(sender *SpaceUser, canModerate bool) error {
+	if isAdmin(sender) || canModerate {
 		return nil
 	}
-	promoted := slices.ContainsFunc(s.state.FloorHolders, func(e spacestate.FloorHolderEntry) bool { return e.SpaceUserID == sender.ID })
-	if sender.Megaphone && !promoted {
-		return nil
-	}
-	return errors.New("Only a speaker or an admin can manage the floor")
+	return errors.New("Only moderators or admins can manage the floor")
 }
 
 // updateState is the only way to change the state: mutate works on a copy, which must pass the schema the front

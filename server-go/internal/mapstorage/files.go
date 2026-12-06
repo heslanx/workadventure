@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -46,6 +47,11 @@ func walk(dir string) []string {
 
 // upload replaces a directory with the content of a zip (POST /upload of map-storage).
 func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
+	if o.MaxUncompressed < 0 {
+		slog.Error("map upload: the maximum unzipped size is negative", "max", o.MaxUncompressed)
+		http.Error(w, "Invalid server configuration", http.StatusInternalServerError)
+		return
+	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		http.Error(w, "No file was uploaded.", http.StatusBadRequest)
 		return
@@ -69,7 +75,7 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 	}
 	contents := map[string][]byte{}
 	var names []string
-	var total uint64
+	limit, total := uint64(o.MaxUncompressed), uint64(0)
 	for _, e := range archive.File {
 		if e.FileInfo().IsDir() || hidden(e.Name) {
 			continue
@@ -78,15 +84,16 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 			http.Error(w, "Invalid path in the zip file: "+e.Name, http.StatusBadRequest)
 			return
 		}
-		if total += e.UncompressedSize64; total > uint64(o.MaxUncompressed) { //nolint:gosec // MaxUncompressed is a positive size
+		data, err := unzip(e, limit-total)
+		if errors.Is(err, errTooLarge) {
 			http.Error(w, fmt.Sprintf("File too large. Unzipped files should be less than %d bytes.", o.MaxUncompressed), http.StatusRequestEntityTooLarge)
 			return
 		}
-		data, err := unzip(e)
 		if err != nil {
 			http.Error(w, "Invalid zip file: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		total += e.UncompressedSize64
 		contents[e.Name] = data
 		names = append(names, e.Name)
 	}
@@ -111,9 +118,9 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 		}
 	}
 	s.tree.Lock()
-	defer s.tree.Unlock()
 	root, err := s.folder(directory)
 	if err != nil {
+		s.tree.Unlock()
 		http.Error(w, "Invalid directory", http.StatusBadRequest)
 		return
 	}
@@ -128,6 +135,7 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 	}
 	for _, name := range names {
 		if err := writeFile(filepath.Join(root, filepath.FromSlash(path.Clean("/"+name))), contents[name]); err != nil {
+			s.tree.Unlock()
 			slog.Error("map upload", "file", name, "error", err)
 			http.Error(w, "Cannot store "+name, http.StatusInternalServerError)
 			return
@@ -150,6 +158,7 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 		}
 	}
 	s.forget(directory)
+	s.tree.Unlock()
 	for _, name := range names {
 		if path.Ext(name) == ".wam" {
 			s.changed(path.Join(directory, name), false)
@@ -162,17 +171,26 @@ func (s *Store) upload(w http.ResponseWriter, r *http.Request, o Options) {
 // baseName is path.parse(p).name: the file name without its extension (directories are ignored, like map-storage).
 func baseName(p string) string { return strings.TrimSuffix(path.Base(p), path.Ext(p)) }
 
-func unzip(e *zip.File) ([]byte, error) {
+// errTooLarge: the files of a zip announce more than the space left for them.
+var errTooLarge = errors.New("too large")
+
+// unzip reads an entry that announces at most left bytes. The announced size is compared without an addition, so that
+// a ZIP64 size cannot wrap the total, and kept below MaxInt64, since one byte past it is read.
+func unzip(e *zip.File, left uint64) ([]byte, error) {
+	size := e.UncompressedSize64
+	if size > left || size >= math.MaxInt64 {
+		return nil, errTooLarge
+	}
 	in, err := e.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer in.Close()
-	data, err := io.ReadAll(io.LimitReader(in, int64(e.UncompressedSize64)+1)) //nolint:gosec // the total, checked first, is at most MaxUncompressed
+	data, err := io.ReadAll(io.LimitReader(in, int64(size)+1))
 	if err != nil {
 		return nil, err
 	}
-	if uint64(len(data)) > e.UncompressedSize64 {
+	if uint64(len(data)) > size {
 		return nil, fmt.Errorf("%s is bigger than announced", e.Name)
 	}
 	return data, nil

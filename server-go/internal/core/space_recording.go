@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/metrics"
@@ -47,17 +48,121 @@ type RecordingEnded struct {
 }
 
 // recordingPoll is how often a running egress is asked for its status.
-const recordingPoll = time.Second
+const (
+	recordingPoll       = time.Second
+	recordingDrainPolls = 600
+)
+
+var (
+	errRecordingStartFailed = errors.New("Failed to start recording")
+	errRecordingStopped     = errors.New("Space stopped while recording was starting")
+)
+
+type egressStartResult struct {
+	id  string
+	err error
+}
+
+type recordingHandoff struct {
+	egress      Egress
+	egressID    string
+	startResult <-chan egressStartResult
+	sessionID   string
+	recorder    SpaceUser
+	reporter    RecordingReporter
+	reportOnce  *sync.Once
+	stopping    bool
+}
 
 type recording struct {
-	recorder  SpaceUser
-	sessionID string // recordingSessionId, for the admin
-	egress    Egress // of the LiveKit the room is on (the world's, with A24)
-	egressID  string
-	status    spacestate.RecordingStatus
-	stopAsked bool // stop asked while starting
-	starting  []func(error)
-	gen       int
+	recorder    SpaceUser
+	sessionID   string // recordingSessionId, for the admin
+	egress      Egress // of the LiveKit the room is on (the world's, with A24)
+	egressID    string
+	status      spacestate.RecordingStatus
+	stopAsked   bool // stop asked while starting
+	starting    []func(error)
+	startResult chan egressStartResult
+	reportOnce  sync.Once
+	handedOff   bool
+	gen         int
+}
+
+func reportRecordingEnded(once *sync.Once, reporter RecordingReporter, ended RecordingEnded) {
+	if reporter != nil {
+		once.Do(func() { reporter.RecordingEnded(ended) })
+	}
+}
+
+func egressEnded(status string) bool {
+	switch status {
+	case "EGRESS_COMPLETE", "EGRESS_FAILED", "EGRESS_ABORTED", "EGRESS_LIMIT_REACHED":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h recordingHandoff) run() {
+	id := h.egressID
+	if id == "pending" {
+		result := <-h.startResult
+		if result.err != nil {
+			return
+		}
+		id = result.id
+	}
+	if h.egress == nil || id == "" {
+		return
+	}
+	if !h.stopping {
+		if err := h.egress.Stop(context.Background(), id); err != nil {
+			slog.Warn("cannot stop the recording while closing its space", "error", err)
+		}
+	}
+	for attempt := 0; attempt < recordingDrainPolls; attempt++ {
+		if attempt > 0 {
+			time.Sleep(recordingPoll)
+		}
+		info, err := h.egress.Status(context.Background(), id)
+		if err != nil {
+			slog.Warn("cannot read the recording status while closing its space", "error", err)
+			continue
+		}
+		if info.Status == "EGRESS_ACTIVE" {
+			if err := h.egress.Stop(context.Background(), id); err != nil {
+				slog.Warn("cannot retry stopping the recording while closing its space", "error", err)
+			}
+		}
+		if egressEnded(info.Status) {
+			reportRecordingEnded(h.reportOnce, h.reporter, RecordingEnded{
+				SessionID: h.sessionID, EgressID: id, Recorder: h.recorder, Info: info,
+			})
+			return
+		}
+	}
+	slog.Warn("recording did not finish before the space shutdown drain limit", "egressID", id)
+}
+
+// handoffRecording moves outstanding egress cleanup and reporting off the actor before it exits.
+func (s *spaceState) handoffRecording() {
+	r := s.rec
+	if r == nil {
+		return
+	}
+	handoff := recordingHandoff{
+		egress: r.egress, egressID: r.egressID, startResult: r.startResult,
+		sessionID: r.sessionID, recorder: r.recorder, reporter: s.mediaCfg.Recordings,
+		reportOnce: &r.reportOnce, stopping: r.status == spacestate.RecordingStatusStopping,
+	}
+	r.handedOff = true
+	s.rec = nil
+	for _, reply := range r.starting {
+		reply(errRecordingStopped)
+	}
+	if handoff.egressID != "" {
+		s.call(func() { handoff.run() })
+	}
 }
 
 func (s *spaceState) publishRecording(status spacestate.RecordingStatus, recorder string) {
@@ -112,24 +217,28 @@ func (s *spaceState) recordWhenReady() {
 	}
 	egress := s.mediaCfg.Provider.EgressFor(s.lk.client)
 	if egress == nil {
-		s.endRecording(errors.New("Failed to start recording"))
+		s.endRecording(errRecordingStartFailed)
 		return
 	}
 	r.egressID, r.egress = "pending", egress
+	result := make(chan egressStartResult, 1)
+	r.startResult = result
+	recording := r
 	gen, room, recorder := r.gen, s.roomName, r.recorder
 	s.call(func() {
 		id, err := egress.Start(context.Background(), room, recorder)
+		result <- egressStartResult{id: id, err: err}
 		s.later(func() {
 			r := s.rec
 			if r == nil || r.gen != gen {
-				if err == nil {
+				if err == nil && !recording.handedOff {
 					s.call(func() { metrics.Ignore("egress.Stop", egress.Stop(context.Background(), id)) }) // the space moved on meanwhile
 				}
 				return
 			}
 			if err != nil {
 				slog.Error("cannot start the recording", "room", room, "error", err)
-				s.endRecording(errors.New("Failed to start recording"))
+				s.endRecording(errRecordingStartFailed)
 				return
 			}
 			r.egressID = id
@@ -146,9 +255,14 @@ func (s *spaceState) watchEgress(gen int) {
 			return
 		}
 		id, egress := r.egressID, r.egress
+		sessionID, recorder, reporter, reportOnce := r.sessionID, r.recorder, s.mediaCfg.Recordings, &r.reportOnce
 		s.call(func() {
 			info, err := egress.Status(context.Background(), id)
 			status := info.Status
+			ended := err == nil && egressEnded(status)
+			if ended {
+				reportRecordingEnded(reportOnce, reporter, RecordingEnded{SessionID: sessionID, EgressID: id, Recorder: recorder, Info: info})
+			}
 			s.later(func() {
 				r := s.rec
 				if r == nil || r.gen != gen {
@@ -169,14 +283,15 @@ func (s *spaceState) watchEgress(gen int) {
 					}
 				case status == "EGRESS_ACTIVE" && r.status == spacestate.RecordingStatusStopping: // the stop was lost
 					s.sendStop(r.egress, r.egressID)
-				case status == "EGRESS_COMPLETE" || status == "EGRESS_FAILED" || status == "EGRESS_ABORTED" || status == "EGRESS_LIMIT_REACHED":
+				case ended:
 					if r.status != spacestate.RecordingStatusStopping {
 						slog.Warn("the recording ended by itself", "room", s.roomName, "status", status)
 					}
-					if s.mediaCfg.Recordings != nil {
-						s.mediaCfg.Recordings.RecordingEnded(RecordingEnded{SessionID: r.sessionID, EgressID: r.egressID, Recorder: r.recorder, Info: info})
+					startErr := error(nil)
+					if r.status == spacestate.RecordingStatusStarting {
+						startErr = errRecordingStartFailed
 					}
-					s.endRecording(nil)
+					s.endRecording(startErr)
 					return
 				}
 				s.watchEgress(gen)
@@ -185,7 +300,7 @@ func (s *spaceState) watchEgress(gen int) {
 	})
 }
 
-// endRecording goes back to idle; the recorder stays in the state, which is how the front tells it its file is ready.
+// endRecording goes back to idle; the recorder stays in the state only when a file may be ready.
 func (s *spaceState) endRecording(startErr error) {
 	r := s.rec
 	if r == nil {
@@ -195,7 +310,11 @@ func (s *spaceState) endRecording(startErr error) {
 	for _, reply := range r.starting {
 		reply(startErr)
 	}
-	s.publishRecording(spacestate.RecordingStatusIdle, r.recorder.ID)
+	recorder := r.recorder.ID
+	if startErr != nil {
+		recorder = ""
+	}
+	s.publishRecording(spacestate.RecordingStatusIdle, recorder)
 	s.evaluate() // the space may go back to WebRTC now
 }
 

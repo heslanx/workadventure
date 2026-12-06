@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -19,13 +20,18 @@ type Config struct {
 // saturated room slows its own clients down instead of growing in memory.
 const inboxSize = 1024
 
+var errRoomStopped = errors.New("room stopped")
+
 // Room is a map instance (GameRoom in the back, PusherRoom in the pusher). It is an actor: its state lives on one
 // goroutine and every method below only posts a closure to it. Different rooms run in parallel.
 type Room struct {
-	URL      string
-	a        *actor.Actor
-	s        *state
-	varsOnce sync.Once
+	URL             string
+	a               *actor.Actor
+	s               *state
+	lifeMu          sync.RWMutex
+	stopped         bool
+	varsMu          sync.Mutex
+	varsInitialized bool
 }
 
 func NewRoom(url string, cfg Config) *Room {
@@ -54,7 +60,15 @@ func (s *state) breakDown() {
 }
 
 // Stop ends the room once its pending messages are processed. Nothing may be posted after Stop.
-func (r *Room) Stop()                 { r.a.Stop() }
+func (r *Room) Stop() {
+	r.lifeMu.Lock()
+	defer r.lifeMu.Unlock()
+	if r.stopped {
+		return
+	}
+	r.stopped = true
+	r.a.Stop()
+}
 func (r *Room) Done() <-chan struct{} { return r.a.Done() }
 
 // Join adds the player behind p. Before anything else, p receives RoomJoined with its id in the room.
@@ -151,16 +165,23 @@ func (r *Room) MapEdited(ctx context.Context, announce MapEdit, areas []Area, lo
 	})
 }
 
-// Stats is a consistent snapshot of a room, for metrics and tests.
+// Stats is a consistent snapshot of a live room for metrics and room listings. It errors after Stop.
 type Stats struct {
 	Users, Groups, Zones int
 }
 
 func (r *Room) Stats(ctx context.Context) (Stats, error) {
+	r.lifeMu.RLock()
+	if r.stopped {
+		r.lifeMu.RUnlock()
+		return Stats{}, errRoomStopped
+	}
 	ch := make(chan Stats, 1)
-	if err := r.a.Post(ctx, func() {
+	err := r.a.Post(ctx, func() {
 		ch <- Stats{Users: len(r.s.users), Groups: len(r.s.groups), Zones: len(r.s.zones)}
-	}); err != nil {
+	})
+	r.lifeMu.RUnlock()
+	if err != nil {
 		return Stats{}, err
 	}
 	select {

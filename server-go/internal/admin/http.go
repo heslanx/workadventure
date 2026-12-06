@@ -81,7 +81,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return err
+		return hideAccessToken(err, query)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -94,7 +94,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return err
+		return hideAccessToken(err, query)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -108,6 +108,15 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+func hideAccessToken(err error, query url.Values) error {
+	token := query.Get("accessToken")
+	var ue *url.Error
+	if token != "" && errors.As(err, &ue) {
+		ue.URL = strings.ReplaceAll(ue.URL, url.QueryEscape(token), "REDACTED")
+	}
+	return err
 }
 
 func orEN(locale string) string {
@@ -161,11 +170,13 @@ func (a *HTTP) MemberData(ctx context.Context, q MemberQuery) (MemberData, error
 	var m struct {
 		MemberData
 		AnalyticsEventsEnabled *bool `json:"analyticsEventsEnabled"`
+		ActivatedInviteUser    *bool `json:"activatedInviteUser"`
 	}
 	if !valid("MemberAccessGranted", generic) || json.Unmarshal(raw, &m) != nil || m.UserUUID == "" || m.World == "" {
 		return MemberData{}, refusal("ROOM_ACCESS_VALIDATION", "Invalid answer", "The admin's answer to /api/room/access does not follow the contract")
 	}
 	m.MemberData.AnalyticsEventsEnabled = m.AnalyticsEventsEnabled == nil || *m.AnalyticsEventsEnabled // on unless said otherwise
+	m.MemberData.ActivatedInviteUser = m.ActivatedInviteUser == nil || *m.ActivatedInviteUser
 	if m.Tags == nil {
 		m.Tags = []string{}
 	}

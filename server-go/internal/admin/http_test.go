@@ -103,6 +103,38 @@ func TestAnUnreachableOrConfusedAdminIsAnErrorScreenNotACrash(t *testing.T) {
 	}
 }
 
+func TestAnAdminConnectionErrorDoesNotShowTheAccessToken(t *testing.T) {
+	const token = "secret-access-token"
+	a, _ := fakeAdmin(t, func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler) // the connection drops: a transport error
+	})
+	_, err := a.MemberData(context.Background(), MemberQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: token})
+	var refused *Refusal
+	if !errors.As(err, &refused) || refused.Data["code"] != "ROOM_ACCESS_ERROR" {
+		t.Fatalf("transport error: %v", err)
+	}
+	if details, _ := refused.Data["details"].(string); strings.Contains(details, token) || !strings.Contains(details, "/api/room/access") {
+		t.Fatalf("the request is named, its token hidden: %q", details)
+	}
+	d, _ := a.MapDetails(context.Background(), MapQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: token})
+	if details, _ := d.Raw["details"].(string); d.Raw["code"] != "ROOM_ACCESS_ERROR" || strings.Contains(details, token) || !strings.Contains(details, "/api/map") {
+		t.Fatalf("the request is named, its token hidden: %v", d.Raw)
+	}
+}
+
+func TestTheInviteButtonIsOnUnlessTheAdminTurnsItOff(t *testing.T) {
+	for answer, want := range map[string]bool{``: true, `,"activatedInviteUser":null`: true, `,"activatedInviteUser":false`: false, `,"activatedInviteUser":true`: true} {
+		a, _ := fakeAdmin(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"ok","email":null,"userUuid":"u-1","tags":[],"visitCardUrl":null,"isCharacterTexturesValid":true,` +
+				`"characterTextures":[],"isCompanionTextureValid":true,"world":"org/w"` + answer + `}`))
+		})
+		m, err := a.MemberData(context.Background(), MemberQuery{PlayURI: "https://world.test/@/org/w/r"})
+		if err != nil || m.ActivatedInviteUser != want {
+			t.Fatalf("answer %q: activatedInviteUser %v, want %v (%v)", answer, m.ActivatedInviteUser, want, err)
+		}
+	}
+}
+
 func TestTheAdminDescribesTheMap(t *testing.T) {
 	a, _ := fakeAdmin(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("userId") != "a@b.c" || r.Header.Get("Accept-Language") != "en" {

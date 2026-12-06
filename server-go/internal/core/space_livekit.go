@@ -205,10 +205,10 @@ func (s *spaceState) cancelBack() {
 	}
 }
 
-// switchTo moves the space to target: the members are told, the new strategy starts, the old one is finalized later.
+// switchTo tells the members to start the target strategy and finalizes the old one after the target settles.
 func (s *spaceState) switchTo(target string) {
 	if s.finalizing != "" {
-		s.finalize()
+		s.finalize(target == strategyLiveKit && s.finalizing == strategyLiveKit)
 	}
 	s.cancelBack()
 	old := s.strategy
@@ -230,16 +230,25 @@ func (s *spaceState) switchTo(target string) {
 		}
 	}
 	s.finalizing = old
+	if target == strategyWebRTC {
+		s.scheduleFinalize()
+	}
+}
+
+func (s *spaceState) scheduleFinalize() {
+	if s.finalizing == "" || s.finalizeTimer != nil {
+		return
+	}
 	gen := s.finalizeGen
 	s.finalizeTimer = s.after(s.mediaCfg.FinalizeAfter, func() {
 		if gen == s.finalizeGen {
-			s.finalize()
+			s.finalize(false)
 		}
 	})
 }
 
-// finalize ends the strategy the space left: the fronts drop its connections; a LiveKit room is deleted.
-func (s *spaceState) finalize() {
+// finalize ends the strategy the space left: the fronts drop its connections; a LiveKit room is deleted unless reused.
+func (s *spaceState) finalize(reuseLiveKitRoom bool) {
 	old := s.finalizing
 	s.finalizing = ""
 	s.finalizeGen++
@@ -256,7 +265,11 @@ func (s *spaceState) finalize() {
 	case strategyWebRTC:
 		clear(s.conns)
 	case strategyLiveKit:
-		s.lkDelete() // the back left it to LiveKit's empty timeout: an orphan room meanwhile
+		if reuseLiveKitRoom {
+			clear(s.lk.invited)
+		} else {
+			s.lkDelete()
+		}
 	}
 }
 
@@ -281,6 +294,7 @@ func (s *spaceState) lkSync() {
 			}
 		}
 		s.lkDelete()
+		s.scheduleFinalize()
 		return
 	}
 	switch s.lk.room {
@@ -303,6 +317,7 @@ func (s *spaceState) lkSync() {
 				if err != nil {
 					slog.Error("cannot create the LiveKit room", "room", room, "error", err)
 					s.lk.room = lkNone // tried again at the next change
+					s.scheduleFinalize()
 					return
 				}
 				s.lk.room, s.lk.client = lkReady, lk
@@ -330,6 +345,7 @@ func (s *spaceState) lkSync() {
 			m.peer.Send(NewMsg(SpacePrivateEvent{Space: s.local, ReceiverID: id, Sender: m.user, Event: LiveKitDisconnect{}}, true))
 		}
 	}
+	s.scheduleFinalize()
 }
 
 func (s *spaceState) lkInvite(m *spaceMember) {

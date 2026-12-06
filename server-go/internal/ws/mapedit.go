@@ -137,7 +137,11 @@ func (s *Session) editMap(m *pb.EditMapCommandMessage) {
 		maps, mapKey = worldMaps{store: s.srv.maps, folder: folder}, rest
 	}
 	err = s.srv.edits.Run(key, func() {
-		hooked, after := mapedit.Resources(maps, mapKey, ed, cmd, s.srv.resource)
+		hooked, after, err := mapedit.Resources(maps, mapKey, ed, cmd, s.srv.resource)
+		if err != nil {
+			refuse(err)
+			return
+		}
 		res, err := mapedit.Apply(maps, mapKey, ed, m.GetId(), hooked)
 		if err != nil {
 			refuse(err)
