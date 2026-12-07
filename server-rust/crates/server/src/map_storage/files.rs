@@ -19,7 +19,11 @@ pub(super) fn decode(raw: &str, plus_is_space: bool) -> String {
     percent_encoding::percent_decode_str(&raw).decode_utf8_lossy().into_owned()
 }
 
-pub(super) async fn authorized_rel_path(state: &AppState, headers: &HeaderMap, path: &str) -> Result<(), Box<Response>> {
+pub(super) async fn authorized_rel_path(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<(), Box<Response>> {
     if let Some(refused) = unauthorized(state, headers).await {
         return Err(Box::new(refused));
     }
