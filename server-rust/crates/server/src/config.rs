@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use wa_core::viewer_budget::ViewerLimits;
 
+use crate::local_admin::LocalAdminRoomMetadata;
 use crate::outbox::BatchTiming;
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,9 @@ pub struct Config {
     pub assets_url: Option<String>,
     pub assets_internal_url: Option<String>,
     pub start_room_url: String,
+    pub local_admin_room_metadata: LocalAdminRoomMetadata,
+    pub posthog_replay_enabled: bool,
+    pub posthog_replay_sample_rate: f64,
 
     /// Every variable, for the parts that pass values through untouched (the front configuration).
     pub raw: HashMap<String, String>,
@@ -129,6 +133,23 @@ impl Env {
     }
 }
 
+pub(crate) fn js_number(value: &str) -> f64 {
+    let value = value.trim();
+    if value.is_empty() {
+        return 0.0;
+    }
+    let radix_value = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .map(|digits| (16, digits))
+        .or_else(|| value.strip_prefix("0b").or_else(|| value.strip_prefix("0B")).map(|digits| (2, digits)))
+        .or_else(|| value.strip_prefix("0o").or_else(|| value.strip_prefix("0O")).map(|digits| (8, digits)));
+    if let Some((radix, digits)) = radix_value {
+        return u64::from_str_radix(digits, radix).map_or(f64::NAN, |number| number as f64);
+    }
+    value.parse::<f64>().unwrap_or(f64::NAN)
+}
+
 impl Config {
     pub fn load(mut env: Env) -> Result<Self, Vec<String>> {
         // SERVER_HTTP_PORT is the socle's name for it (dev/stack.yaml).
@@ -143,10 +164,26 @@ impl Config {
         let full_rate_peers = env.saturating_digits("PUSHER_VIEWER_FULL_RATE_PEERS", 150);
         let max_peers = env.saturating_digits("PUSHER_VIEWER_MAX_PEERS", 400);
         let viewer_budget = viewer_budget_enabled.then(|| ViewerLimits::new(full_rate_peers, max_peers));
+        let posthog_replay_enabled = env.bool("POSTHOG_REPLAY_ENABLED", false);
+        let posthog_replay_sample_rate = env
+            .str("POSTHOG_REPLAY_SAMPLE_RATE")
+            .map(|value| js_number(&value))
+            .filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate))
+            .unwrap_or(0.1);
         let batch = BatchTiming::new(
             env.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100),
             env.saturating_digits("PUSHER_BATCH_EARLY_FLUSH_MS", 0),
         );
+        let local_admin_room_metadata = match env.str("LOCAL_ADMIN_ROOM_METADATA") {
+            Some(raw) => match LocalAdminRoomMetadata::parse(&raw) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    env.errors.push(error);
+                    LocalAdminRoomMetadata::default()
+                }
+            },
+            None => LocalAdminRoomMetadata::default(),
+        };
         let config = Config {
             http_port,
             prometheus_port: if prometheus_port == http_port { 0 } else { prometheus_port },
@@ -183,6 +220,9 @@ impl Config {
             start_room_url: env
                 .str("START_ROOM_URL")
                 .unwrap_or_else(|| "/_/global/maps.workadventu.re/starter/map.json".to_owned()),
+            local_admin_room_metadata,
+            posthog_replay_enabled,
+            posthog_replay_sample_rate,
             raw: env.vars.clone(),
         };
         if env.errors.is_empty() { Ok(config) } else { Err(env.errors) }
@@ -278,6 +318,51 @@ mod tests {
     fn invalid_values_are_all_reported() {
         let errors = Config::load(env(&[("PUSHER_HTTP_PORT", "abc"), ("DISABLE_ANONYMOUS", "yes")])).unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}"); // + missing SECRET_KEY
+    }
+
+    #[test]
+    fn local_admin_room_metadata_defaults_to_empty_and_rejects_invalid_schemas() {
+        let empty = Config::load(env(&[("SECRET_KEY", "s"), ("LOCAL_ADMIN_ROOM_METADATA", "  ")])).unwrap();
+        assert!(empty.local_admin_room_metadata.is_empty());
+
+        let valid = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("LOCAL_ADMIN_ROOM_METADATA", r#"{"/room.json":{"arbitrary":[1,{"nested":true}]}}"#),
+        ]))
+        .unwrap();
+        assert_eq!(
+            valid.local_admin_room_metadata.get("/room.json"),
+            Some(&serde_json::json!({"arbitrary":[1,{"nested":true}]}))
+        );
+
+        for value in
+            ["{", "[]", r#"{"/room.json":[]}"#, r#"{"/room.json?token=x":{"x":true}}"#, r#"{"room.json":{"x":true}}"#]
+        {
+            let errors = Config::load(env(&[("SECRET_KEY", "s"), ("LOCAL_ADMIN_ROOM_METADATA", value)])).unwrap_err();
+            assert!(errors.iter().any(|error| error.starts_with("LOCAL_ADMIN_ROOM_METADATA:")), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn posthog_replay_settings_validate_boolean_and_fall_back_for_invalid_rates() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert!(!defaults.posthog_replay_enabled);
+        assert_eq!(defaults.posthog_replay_sample_rate, 0.1);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("POSTHOG_REPLAY_ENABLED", "1"),
+            ("POSTHOG_REPLAY_SAMPLE_RATE", "0.75"),
+        ]))
+        .unwrap();
+        assert!(configured.posthog_replay_enabled);
+        assert_eq!(configured.posthog_replay_sample_rate, 0.75);
+
+        let zero = Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_SAMPLE_RATE", " ")])).unwrap();
+        assert_eq!(zero.posthog_replay_sample_rate, 0.0);
+        let invalid = Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_SAMPLE_RATE", "1.1")])).unwrap();
+        assert_eq!(invalid.posthog_replay_sample_rate, 0.1);
+        assert!(Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_ENABLED", "yes")])).is_err());
     }
 
     #[test]

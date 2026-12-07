@@ -145,9 +145,9 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
             code: Some("NEW_VERSION".into()),
             title: Some("Please refresh".into()),
             subtitle: Some("New version available".into()),
-            details: Some("A new version of WorkAdventure is available. Please refresh your window".into()),
+            details: Some("A new version is available. Please refresh your window".into()),
             image: Some("/resources/icons/new_version.png".into()),
-            image_logo: Some("/static/images/logo.png".into()),
+            image_logo: None,
             can_retry_manual: Some(true),
             button_title: Some("Refresh".into()),
             time_to_retry: Some(999_999),
@@ -339,6 +339,21 @@ mod tests {
             },
             _ => panic!("not a rejection"),
         }
+    }
+
+    #[tokio::test]
+    async fn new_version_rejection_matches_the_konclui_payload() {
+        let state = state(&[("API_VERSION_HASH", "expected-version")]);
+        let error = screen(prepare(&state, Some(BASE), "", &HeaderMap::new()).await);
+        assert_eq!(error.code.as_deref(), Some("NEW_VERSION"));
+        assert_eq!(error.title.as_deref(), Some("Please refresh"));
+        assert_eq!(error.subtitle.as_deref(), Some("New version available"));
+        assert_eq!(error.image.as_deref(), Some("/resources/icons/new_version.png"));
+        assert_eq!(error.details.as_deref(), Some("A new version is available. Please refresh your window"));
+        assert_eq!(error.can_retry_manual, Some(true));
+        assert_eq!(error.button_title.as_deref(), Some("Refresh"));
+        assert_eq!(error.time_to_retry, Some(999_999));
+        assert!(error.image_logo.is_none());
     }
 
     #[tokio::test]

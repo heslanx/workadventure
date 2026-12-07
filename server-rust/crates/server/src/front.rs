@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::config::Config;
+use crate::content_encoding::{Compression, send_document};
 use crate::jwt::{self, Claims};
 use crate::local_admin;
 use crate::mustache::{Context, Template, Value as V};
@@ -122,16 +123,16 @@ pub async fn poll_template(state: AppState) {
 
 pub fn default_meta() -> Value {
     json!({
-        "title": "WorkAdventure",
-        "description": "Organize your online event in WorkAdventure to recreate spontaneous social interactions. Connect, collaborate and have fun with your teammates and attendees.",
-        "author": "WorkAdventure team",
-        "provider": "WorkAdventure",
-        "favIcons": [{"rel": "icon", "sizes": "512x512", "src": "/static/images/favicons/favicon-512x512.svg"}],
-        "manifestIcons": [{"src": "/static/images/favicons/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
-        "appName": "WorkAdventure",
-        "shortAppName": "WA",
-        "themeColor": "#1B2A41",
-        "cardImage": "https://workadventu.re/images/general/logo-og.png",
+        "title": "Koncluí",
+        "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+        "author": "Koncluí",
+        "provider": "Koncluí",
+        "favIcons": [{"rel": "icon", "sizes": "512x512", "src": "/static/images/konclui/icon.svg"}],
+        "manifestIcons": [{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
+        "appName": "Koncluí",
+        "shortAppName": "Koncluí",
+        "themeColor": "#03051A",
+        "cardImage": "",
     })
 }
 
@@ -235,6 +236,27 @@ fn page_script(c: &Config, capabilities: Option<&Value>) -> String {
     format!("window.env = {}\nwindow.capabilities = {}", front_env(c), capabilities.unwrap_or(&local))
 }
 
+fn posthog_browser_context(config: &Config) -> String {
+    let environment = config
+        .raw
+        .get("OBSERVABILITY_ENVIRONMENT")
+        .filter(|value| !value.is_empty())
+        .or_else(|| config.raw.get("NODE_ENV").filter(|value| !value.is_empty()))
+        .map(String::as_str)
+        .unwrap_or("development");
+    let release = config
+        .raw
+        .get("OBSERVABILITY_RELEASE")
+        .filter(|value| !value.is_empty())
+        .map(String::as_str)
+        .unwrap_or("unknown");
+    let service = serde_json::to_string("browser").expect("serializing a string cannot fail");
+    let environment = serde_json::to_string(environment).expect("serializing a string cannot fail");
+    let release = serde_json::to_string(release).expect("serializing a string cannot fail");
+    let serialized = format!(r#"{{"service":{service},"environment":{environment},"release":{release}}}"#);
+    serialized.replace('<', &format!("{}u003c", char::from(92)))
+}
+
 /// GenerateCustomColors.getStringPalette: `chroma.scale(["white", color, "black"]).colors(12)` as HSL CSS
 /// variables, 50 and 100 to 900 (500 unsuffixed). Empty for no colour or an unreadable one.
 pub fn string_palette(hex: Option<&str>, prefix: &str) -> String {
@@ -299,32 +321,46 @@ fn full_url(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
     format!("{proto}://{host}{path}")
 }
 
+fn host_origin(headers: &HeaderMap) -> String {
+    let protocol = headers.get("x-forwarded-proto").and_then(|value| value.to_str().ok()).unwrap_or("http");
+    let authority = headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let Ok(url) = reqwest::Url::parse(&format!("{protocol}://{authority}")) else {
+        return format!("{protocol}://{authority}");
+    };
+    let hostname = url.host_str().unwrap_or_default();
+    let hostname = if hostname.contains(':') { format!("[{hostname}]") } else { hostname.to_owned() };
+    format!("{protocol}://{hostname}")
+}
+
+fn apply_map_preview(meta: &mut Value, map: &Value) {
+    let property =
+        |name: &str| map["properties"].as_array()?.iter().find(|property| property["name"] == name)?["value"].as_str();
+    if let Some(name) = property("mapName") {
+        meta["title"] = format!("Koncluí - {name}").into();
+    }
+    if let Some(description) = property("mapDescription") {
+        meta["description"] = description.into();
+    }
+}
+
 /// MetaTagsBuilder.getMeta: the admin's metatags (white label), else for a link preview the map's name and
 /// description, else the defaults.
 async fn meta_tags(state: &AppState, url: &str, map_details: Option<&Value>, user_agent: &str) -> Value {
     let mut meta = default_meta();
-    let admin_meta = map_details.and_then(|d| d["metatags"].as_object());
+    let admin_meta = map_details.and_then(|details| details["metatags"].as_object());
     if let Some(tags) = admin_meta {
-        for (k, v) in tags {
-            if !v.is_null() {
-                meta[k] = v.clone();
+        for (key, value) in tags {
+            if !value.is_null() {
+                meta[key] = value.clone();
             }
         }
     }
     let user_agent = user_agent.to_lowercase();
     if admin_meta.is_none()
-        && ["bot", "facebook", "preview"].iter().any(|b| user_agent.contains(b))
+        && ["bot", "facebook", "preview"].iter().any(|bot| user_agent.contains(bot))
         && let Some(map) = crate::room_map::tmj_of_page(state, url).await
     {
-        let property = |name: &str| {
-            map["properties"].as_array()?.iter().find(|p| p["name"] == name)?["value"].as_str().map(str::to_owned)
-        };
-        if let Some(name) = property("mapName") {
-            meta["title"] = format!("WorkAdventure - {name}").into();
-        }
-        if let Some(description) = property("mapDescription") {
-            meta["description"] = description.into();
-        }
+        apply_map_preview(&mut meta, &map);
     }
     meta
 }
@@ -340,36 +376,29 @@ async fn manifest(State(state): State<AppState>, headers: HeaderMap, RawQuery(q)
     };
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let meta = meta_tags(&state, &url, details.as_ref(), ua).await;
-    let origin = full_url(&headers, &axum::http::Uri::from_static("/"));
+    let origin = host_origin(&headers);
     let manifest = json!({
         "short_name": meta["title"], "name": meta["title"], "icons": meta["manifestIcons"],
-        "start_url": url.replace(origin.trim_end_matches('/'), ""),
+        "start_url": url.replacen(&origin, "", 1),
         "background_color": meta["themeColor"],
         "display_override": ["window-control-overlay", "minimal-ui"],
         "display": "standalone", "orientation": "portrait-primary", "scope": "/", "lang": "en",
         "theme_color": meta["themeColor"],
         "shortcuts": [{
             "name": meta["title"], "short_name": meta["title"], "description": meta["description"], "url": "/",
-            "icons": [{"src": "/static/images/favicons/android-icon-192x192.png", "sizes": "192x192", "type": "image/png"}],
+            "icons": [{"src": "/static/images/konclui/icon-192x192.png", "sizes": "192x192", "type": "image/png"}],
         }],
         "description": meta["description"], "screenshots": [],
-        "related_applications": [{"platform": "web", "url": "https://workadventu.re"}, {"platform": "play", "url": "https://play.workadventu.re"}],
     });
     ([(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")], manifest.to_string()).into_response()
 }
 
 /// `/server.json`: who this server is.
 async fn server_json(State(state): State<AppState>) -> Response {
-    let raw = |k: &str| state.config.raw.get(k).filter(|v| !v.is_empty()).cloned();
-    let pusher = raw("PUSHER_URL");
-    let dev = raw("NODE_ENV").as_deref() != Some("production");
+    let production = state.config.raw.get("NODE_ENV").is_some_and(|value| value == "production");
     axum::Json(json!({
-        "domain": pusher,
-        "name": raw("SERVER_NAME").unwrap_or_else(|| "WorkAdventure Server".into()),
-        "motd": raw("SERVER_MOTD").unwrap_or_else(|| "A WorkAdventure Server".into()),
-        "icon": raw("SERVER_ICON").unwrap_or_else(|| format!("{}/static/images/favicons/icon-512x512.png", pusher.as_deref().unwrap_or("undefined"))),
         // The pusher's package version.
-        "version": if dev { "1.0.0-dev" } else { "1.0.0" },
+        "version": if production { "1.0.0" } else { "1.0.0-dev" },
     }))
     .into_response()
 }
@@ -440,7 +469,15 @@ async fn page(State(state): State<AppState>, request: Request) -> Response {
     let env = |k: &str| state.config.raw.get(k).cloned().unwrap_or_default();
     ctx.insert("posthogApiKey", V::Str(env("POSTHOG_API_KEY")));
     ctx.insert("posthogUrl", V::Str(env("POSTHOG_URL")));
+    ctx.insert("posthogReplayDisabled", V::Bool(!state.config.posthog_replay_enabled));
+    ctx.insert("posthogReplaySampleRate", V::Number(state.config.posthog_replay_sample_rate));
+    ctx.insert("posthogContext", V::Str(posthog_browser_context(&state.config)));
     ctx.insert("googleDrivePickerClientId", V::Str(env("GOOGLE_DRIVE_PICKER_CLIENT_ID")));
+    let compression = if auth_token.as_deref().is_some_and(|token| !token.is_empty()) {
+        Compression::Forbidden
+    } else {
+        Compression::Allowed
+    };
     ctx.insert("authToken", V::Str(auth_token.unwrap_or_default()));
     ctx.insert(
         "assetsOrigin",
@@ -457,8 +494,7 @@ async fn page(State(state): State<AppState>, request: Request) -> Response {
         String::new()
     };
     ctx.insert("cssVariablesOverride", V::Str(css));
-    ([(header::CACHE_CONTROL, "no-cache"), (header::CONTENT_TYPE, "text/html; charset=utf-8")], template.render(&ctx))
-        .into_response()
+    send_document(&parts.headers, template.render(&ctx), compression)
 }
 
 async fn map(State(state): State<AppState>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
@@ -841,5 +877,199 @@ mod tests {
             --contrast-700: 216 40% 13%;\n--contrast-800: 216 40% 10%;\n--contrast-900: 219 41% 7%;\n";
         assert_eq!(string_palette(Some("#1b2a41"), "contrast"), expected);
         assert_eq!(string_palette(Some("not a colour"), "x"), "");
+    }
+
+    #[test]
+    fn konclui_brand_defaults_are_exact() {
+        assert_eq!(
+            default_meta(),
+            json!({
+                "title": "Koncluí",
+                "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                "author": "Koncluí",
+                "provider": "Koncluí",
+                "favIcons": [{"rel": "icon", "sizes": "512x512", "src": "/static/images/konclui/icon.svg"}],
+                "manifestIcons": [{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
+                "appName": "Koncluí",
+                "shortAppName": "Koncluí",
+                "themeColor": "#03051A",
+                "cardImage": ""
+            })
+        );
+    }
+
+    #[test]
+    fn posthog_browser_context_preserves_field_order_and_escapes_less_than() {
+        let config = Config::load(Env::new(
+            [("SECRET_KEY", "s"), ("OBSERVABILITY_ENVIRONMENT", "prod"), ("OBSERVABILITY_RELEASE", "release-<script>")]
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        ))
+        .unwrap();
+        let context = posthog_browser_context(&config);
+        let escaped_less_than = [char::from(92), 'u', '0', '0', '3', 'c'].into_iter().collect::<String>();
+        let expected =
+            [r#"{"service":"browser","environment":"prod","release":"release-"#, &escaped_less_than, r#"script>"}"#]
+                .concat();
+        assert_eq!(context, expected);
+    }
+
+    #[test]
+    fn map_preview_properties_override_only_title_and_description() {
+        let mut meta = default_meta();
+        apply_map_preview(
+            &mut meta,
+            &json!({"properties": [
+                {"name": "mapName", "value": "Team room"},
+                {"name": "mapDescription", "value": "Meet here"}
+            ]}),
+        );
+        assert_eq!(meta["title"], "Koncluí - Team room");
+        assert_eq!(meta["description"], "Meet here");
+        assert_eq!(meta["provider"], "Koncluí");
+        assert_eq!(meta["themeColor"], "#03051A");
+    }
+
+    #[tokio::test]
+    async fn manifest_and_server_json_expose_the_konclui_response_shapes() {
+        let config = Config::load(Env::new(
+            [("SECRET_KEY", "test")].iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
+        ))
+        .unwrap();
+        let state = AppState::new(config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_url = format!("http://{address}");
+        let task = tokio::spawn(async move { axum::serve(listener, crate::router(state)).await.unwrap() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+        let server: Value = client.get(format!("{server_url}/server.json")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(server, json!({"version": "1.0.0-dev"}));
+
+        let room_url = "http://127.0.0.1/_/global/maps.test/room.json";
+        let manifest_response =
+            client.get(format!("{server_url}/manifest.json")).query(&[("url", room_url)]).send().await.unwrap();
+        assert_eq!(manifest_response.status(), StatusCode::OK);
+        let manifest: Value = manifest_response.json().await.unwrap();
+        assert_eq!(
+            manifest,
+            json!({
+                "short_name": "Koncluí",
+                "name": "Koncluí",
+                "icons": [{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
+                "start_url": "/_/global/maps.test/room.json",
+                "background_color": "#03051A",
+                "display_override": ["window-control-overlay", "minimal-ui"],
+                "display": "standalone",
+                "orientation": "portrait-primary",
+                "scope": "/",
+                "lang": "en",
+                "theme_color": "#03051A",
+                "shortcuts": [{
+                    "name": "Koncluí",
+                    "short_name": "Koncluí",
+                    "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                    "url": "/",
+                    "icons": [{"src": "/static/images/konclui/icon-192x192.png", "sizes": "192x192", "type": "image/png"}]
+                }],
+                "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                "screenshots": []
+            })
+        );
+
+        let redirect = client.get(format!("{server_url}/index.html")).send().await.unwrap();
+        assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+        assert_eq!(redirect.headers()[header::LOCATION], "/");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn page_compresses_only_without_auth_token_and_keeps_direct_access_key_branch() {
+        use std::io::Read;
+
+        let config = Config::load(Env::new(
+            [
+                ("SECRET_KEY", "test"),
+                ("ALLOWED_CORS_ORIGIN", "https://origin.test"),
+                ("AUTOLOGIN_URL", "https://login.test"),
+                ("POSTHOG_REPLAY_ENABLED", "1"),
+                ("POSTHOG_REPLAY_SAMPLE_RATE", "0.75"),
+                ("OBSERVABILITY_ENVIRONMENT", "page-<env"),
+                ("OBSERVABILITY_RELEASE", "release-42"),
+            ]
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+        ))
+        .unwrap();
+        let expected_context = posthog_browser_context(&config);
+        let state = AppState::new(config);
+        let mut source =
+            "<html><body>{{{authToken}}}|{{posthogReplayDisabled}}|{{posthogReplaySampleRate}}|{{{posthogContext}}}|"
+                .to_owned();
+        source.push_str(&"repeated compressible page content ".repeat(100));
+        source.push_str("</body></html>");
+        *state.front.template.write() = Some(Template::parse(&source).unwrap());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::router(state);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let page_url = format!("{server_url}/_/global/maps.test/room.json");
+        let client = reqwest::Client::new();
+
+        let compressed = client
+            .get(&page_url)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::ORIGIN, "https://origin.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        let vary = compressed
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(vary.contains("Accept-Encoding"), "{vary}");
+        assert!(vary.contains("Origin"), "{vary}");
+        let compressed_body = compressed.bytes().await.unwrap();
+        let mut decoder = flate2::read::GzDecoder::new(compressed_body.as_ref());
+        let mut decoded = String::new();
+        decoder.read_to_string(&mut decoded).unwrap();
+        assert!(decoded.contains("repeated compressible page content"));
+        assert!(decoded.contains(&format!("false|0.75|{expected_context}|")), "{decoded}");
+
+        let authenticated = client
+            .post(&page_url)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body("authToken=private-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authenticated.status(), StatusCode::OK);
+        assert!(authenticated.headers().get(header::CONTENT_ENCODING).is_none());
+        assert!(authenticated.text().await.unwrap().contains("private-token"));
+
+        let direct = client
+            .get(format!("{page_url}?access_key=map-key"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert!(direct.headers().get(header::CONTENT_ENCODING).is_none());
+        let vary = direct
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(!vary.contains("Accept-Encoding"), "{vary}");
     }
 }

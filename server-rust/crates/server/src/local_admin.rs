@@ -1,6 +1,7 @@
 //! The OSS mode, when ADMIN_API_URL is empty (the pusher's LocalAdmin, LocalWokaService, IceServersService).
 //! The SaaS admin API will be a second implementation of the same calls.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use base64::Engine;
@@ -11,6 +12,43 @@ use wa_core::user::Texture;
 use wa_proto::messages as pb;
 
 use crate::config::Config;
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalAdminRoomMetadata(HashMap<String, Value>);
+
+impl LocalAdminRoomMetadata {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let root: Value =
+            serde_json::from_str(raw).map_err(|_| "LOCAL_ADMIN_ROOM_METADATA: expected valid JSON".to_owned())?;
+        let rooms = root
+            .as_object()
+            .ok_or_else(|| "LOCAL_ADMIN_ROOM_METADATA: expected an object keyed by room path".to_owned())?;
+        let mut parsed = HashMap::with_capacity(rooms.len());
+        for (path, metadata) in rooms {
+            if !path.starts_with('/') || path.contains('?') || path.contains('#') {
+                return Err(
+                    "LOCAL_ADMIN_ROOM_METADATA: room paths must begin with '/' and omit query or fragment".into()
+                );
+            }
+            if !metadata.is_object() {
+                return Err("LOCAL_ADMIN_ROOM_METADATA: each room value must be a metadata object".into());
+            }
+            parsed.insert(path.clone(), metadata.clone());
+        }
+        Ok(Self(parsed))
+    }
+
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        self.0.get(path)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 pub static WOKA_JSON: &str = include_str!(concat!(env!("WA_PUSHER_DATA_DIR"), "/woka.json"));
 pub static COMPANIONS_JSON: &str = include_str!(concat!(env!("WA_PUSHER_DATA_DIR"), "/companions.json"));
@@ -151,6 +189,13 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
     let woka_policy = env("OPENID_WOKA_NAME_POLICY")
         .or_else(|| env("OPID_WOKA_NAME_POLICY"))
         .filter(|p| matches!(p.as_str(), "user_input" | "allow_override_opid" | "force_opid"));
+    let metadata_path = reqwest::Url::parse(play_uri).map(|url| url.path().to_owned()).unwrap_or_default();
+    let mut metadata = serde_json::Map::from_iter([("enableTutorial".into(), flag("ENABLE_TUTORIAL", true).into())]);
+    if let Some(overrides) = config.local_admin_room_metadata.get(&metadata_path).and_then(Value::as_object) {
+        for (key, value) in overrides {
+            metadata.insert(key.clone(), value.clone());
+        }
+    }
     let rest = json!({
         "canEdit": wam && flag("ENABLE_MAP_EDITOR", false),
         "authenticationMandatory": config.disable_anonymous,
@@ -178,7 +223,7 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         "provideDefaultWokaTexture": env("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "metatags": crate::front::default_meta(),
         "recording": { "buttonState": if s3 { "enabled" } else { "hidden" }, "disabledReason": null },
-        "metadata": { "enableTutorial": flag("ENABLE_TUTORIAL", true) },
+        "metadata": Value::Object(metadata),
     });
     for (k, v) in rest.as_object().expect("object literal") {
         // JSON.stringify drops undefined values.
@@ -314,6 +359,28 @@ mod tests {
         );
         assert_eq!(map_details(&c, "http://play.localhost/@/org/world/room")["code"], "UNSUPPORTED_URL_FORMAT");
         assert_eq!(world_of("http://play.localhost/_/global/x.json").as_deref(), Some("http://play.localhost"));
+    }
+
+    #[test]
+    fn local_room_metadata_is_a_shallow_path_keyed_override() {
+        let config = config(&[
+            ("ENABLE_TUTORIAL", "true"),
+            (
+                "LOCAL_ADMIN_ROOM_METADATA",
+                r#"{"/_/global/maps.test/room.json":{"enableTutorial":false,"custom":{"nested":[1,true]}}}"#,
+            ),
+        ]);
+        let matched = map_details(&config, "https://play.test/_/global/maps.test/room.json?token=ignored#fragment");
+        assert_eq!(
+            matched["metadata"],
+            json!({
+                "enableTutorial": false,
+                "custom": {"nested": [1, true]}
+            })
+        );
+
+        let unmatched = map_details(&config, "https://play.test/_/global/maps.test/other.json");
+        assert_eq!(unmatched["metadata"], json!({"enableTutorial": true}));
     }
 
     #[test]

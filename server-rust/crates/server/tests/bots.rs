@@ -3268,7 +3268,7 @@ async fn the_profile_pages_ask_the_provider_who_the_token_is() {
         page.contains("a@b.c")
             && page.contains("admin, x")
             && page.contains("&lt;b&gt;Al&lt;")
-            && page.contains(&issuer.replace('/', "&#x2F;")),
+            && page.contains(&issuer),
         "{page}"
     );
     assert_eq!(http.get(format!("{server}/profile?accessToken=bad")).send().await.unwrap().status(), 500);
@@ -3306,7 +3306,7 @@ async fn only_the_page_service_worker_comes_from_the_front_container() {
 }
 
 #[tokio::test]
-async fn the_manifest_and_the_server_card_describe_this_server() {
+async fn the_manifest_uses_konclui_brand_and_server_json_contains_only_version() {
     let server =
         start_with(&[("SECRET_KEY", "test"), ("PUSHER_URL", "http://play.test"), ("SERVER_NAME", "Ours")]).await.0;
     let http = reqwest::Client::new();
@@ -3318,15 +3318,11 @@ async fn the_manifest_and_the_server_card_describe_this_server() {
         .unwrap();
     assert_eq!(r.headers()["content-type"], "application/manifest+json; charset=utf-8");
     let m: serde_json::Value = r.json().await.unwrap();
-    assert_eq!(
-        (m["name"].as_str(), m["start_url"].as_str()),
-        (Some("WorkAdventure"), Some("/_/global/maps.test/m.json"))
-    );
-    assert_eq!(m["icons"][0]["src"], "/static/images/favicons/icon-512x512.png");
+    assert_eq!((m["name"].as_str(), m["start_url"].as_str()), (Some("Koncluí"), Some("/_/global/maps.test/m.json")));
+    assert_eq!(m["icons"][0]["src"], "/static/images/konclui/icon-512x512.png");
     assert_eq!(http.get(format!("{server}/manifest.json")).send().await.unwrap().status(), 400);
     let card: serde_json::Value = http.get(format!("{server}/server.json")).send().await.unwrap().json().await.unwrap();
-    assert_eq!((card["name"].as_str(), card["domain"].as_str()), (Some("Ours"), Some("http://play.test")));
-    assert_eq!(card["icon"], "http://play.test/static/images/favicons/icon-512x512.png");
+    assert_eq!(card, serde_json::json!({"version": "1.0.0-dev"}));
 }
 
 #[tokio::test]

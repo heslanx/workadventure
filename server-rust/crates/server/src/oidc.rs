@@ -658,20 +658,50 @@ async fn profile_callback(State(state): State<AppState>, RawQuery(q): RawQuery) 
     redirect(&format!("{screen}?accessToken={access_token}&playUri={play_uri}"), &[])
 }
 
-/// `/profile?accessToken`: what the provider says of the user (OpenIdProfileController), escaped here.
-async fn profile(State(state): State<AppState>, RawQuery(q): RawQuery) -> Response {
-    let pairs = query_pairs(q.as_deref());
-    let Some(access_token) = pairs.iter().find(|(n, _)| n == "accessToken").map(|(_, v)| v.clone()) else {
-        return (StatusCode::BAD_REQUEST, "accessToken is required").into_response();
+const PROFILE_IMAGE_FALLBACK: &str = "/static/images/konclui/icon-192x192.png";
+
+fn escape_profile_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn profile_image_url(value: Option<&str>) -> String {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return PROFILE_IMAGE_FALLBACK.to_owned();
     };
-    let Some(info) = check_access_token(&state, &access_token).await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Token cannot be checked on OpenID connect provider")
-            .into_response();
+    if value.starts_with('/') && !value.starts_with("//") {
+        return value.to_owned();
+    }
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return PROFILE_IMAGE_FALLBACK.to_owned();
     };
-    let field = |label: &str, v: Option<String>| {
-        v.map(|v| format!(r#"<p style="margin: 0;font-size: 12px;">{label}</p><p style="margin: 0 0 5px 0;font-weight: bold;">{}</p>"#, escape_html(&v)))
+    if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() {
+        url.to_string()
+    } else {
+        PROFILE_IMAGE_FALLBACK.to_owned()
+    }
+}
+
+fn profile_html(issuer: &str, info: &Value) -> String {
+    let field = |label: &str, value: Option<String>| {
+        value.map(|value| {
+            format!(
+                r#"<p style="margin: 0;font-size: 12px;">{label}</p><p style="margin: 0 0 5px 0;font-weight: bold;">{}</p>"#,
+                escape_profile_html(&value)
+            )
+        })
     };
-    let tags = info["tags"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+    let tags = info["tags"].as_array().map(|tags| tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
     let lines: Vec<String> = [
         field("Your email or application id:", info["email"].as_str().map(str::to_owned)),
         field("Your name:", info["name"].as_str().map(str::to_owned)),
@@ -685,14 +715,27 @@ async fn profile(State(state): State<AppState>, RawQuery(q): RawQuery) -> Respon
     } else {
         lines.concat()
     };
-    let picture = escape_html(info["profile"].as_str().unwrap_or("/static/images/logo-WA-min.png"));
-    let domain = escape_html(state.oidc.as_ref().map_or("", |o| o.issuer.as_str()));
-    let html = format!(
+    let picture = escape_profile_html(&profile_image_url(info["profile"].as_str()));
+    let domain = escape_profile_html(issuer);
+    format!(
         r#"<!DOCTYPE html><html><head><style>*{{font-family: Roboto, monospace;}} body{{text-align: center;}} section{{margin: 20px;}}</style></head>
 <body><div class="container"><section><img src="{picture}"></section>
 <section>Profile validated by domain: <span style="font-weight: bold">{domain}</span></section><section>{body}</section></div></body></html>"#
-    );
-    ([(header::CONTENT_TYPE, "text/html")], html).into_response()
+    )
+}
+
+async fn profile(State(state): State<AppState>, RawQuery(q): RawQuery) -> Response {
+    let pairs = query_pairs(q.as_deref());
+    let Some(access_token) = pairs.iter().find(|(name, _)| name == "accessToken").map(|(_, value)| value.clone())
+    else {
+        return (StatusCode::BAD_REQUEST, "accessToken is required").into_response();
+    };
+    let Some(info) = check_access_token(&state, &access_token).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Token cannot be checked on OpenID connect provider")
+            .into_response();
+    };
+    let issuer = state.oidc.as_ref().map_or("", |oidc| oidc.issuer.as_str());
+    ([(header::CONTENT_TYPE, "text/html")], profile_html(issuer, &info)).into_response()
 }
 
 pub fn routes() -> Router<AppState> {
@@ -718,6 +761,50 @@ mod tests {
         h.insert(header::COOKIE, format!("other=1; {value}").parse().unwrap());
         assert_eq!(cookie(&h, "playUri").as_deref(), Some("http://play.x/_/g/m.json?a=1&b=2"));
         assert_eq!(cookie(&h, "missing"), None);
+    }
+
+    #[test]
+    fn profile_html_uses_only_the_five_required_entities() {
+        assert_eq!(escape_profile_html("&<>\"'/`="), "&amp;&lt;&gt;&quot;&#39;/`=");
+    }
+
+    #[test]
+    fn profile_image_urls_allow_local_paths_and_only_http_schemes() {
+        assert_eq!(profile_image_url(Some(" /avatar.png ")), "/avatar.png");
+        assert_eq!(profile_image_url(Some(r"/\\host")), r"/\\host");
+        assert_eq!(profile_image_url(Some(" https://EXAMPLE.test/avatar.png ")), "https://example.test/avatar.png");
+        for invalid in [
+            "//evil.test/image.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,abc",
+            "ftp://example.test/i.png",
+            "http://[:::",
+        ] {
+            assert_eq!(profile_image_url(Some(invalid)), "/static/images/konclui/icon-192x192.png", "{invalid}");
+        }
+        assert_eq!(profile_image_url(None), "/static/images/konclui/icon-192x192.png");
+    }
+
+    #[test]
+    fn profile_page_escapes_claims_and_renders_empty_profile_text() {
+        let html = profile_html(
+            "https://identity.test",
+            &serde_json::json!({
+                "email": "a<&>\"'",
+                "name": "<script>alert(1)</script>",
+                "tags": ["admin&<"],
+                "profile": "javascript:alert(1)"
+            }),
+        );
+        assert!(html.contains("Profile validated by domain:"));
+        assert!(html.contains("a&lt;&amp;&gt;&quot;&#39;"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("admin&amp;&lt;"));
+        assert!(html.contains("src=\"/static/images/konclui/icon-192x192.png\""));
+        assert!(!html.contains("javascript:"));
+
+        let empty = profile_html("https://identity.test", &serde_json::json!({}));
+        assert!(empty.contains("No information about your profile provided 😱"));
     }
 
     #[test]

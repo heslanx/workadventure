@@ -747,3 +747,31 @@ a6de39cab) : **51 contrôles sur 51**, deux fois de suite.
 La bannière du premier passage commence quand la socket TS se ferme (+27,7 s du scénario) et finit à +34,3 s, alors
 que le pod Rust ne répond à `/ping` qu'à +33,2 s : pendant tout ce temps, les joueurs ne parlaient qu'au TS en
 train de s'arrêter. Une fois sur deux : arrêt du TS, pas un défaut Rust. Ni rechargement ni reconnexion à zéro.
+
+## Tranche C — B12 à B19 (2026-12-07)
+
+**Périmètre :** parité Koncluí du profil OIDC, du contexte front et du manifest, des métadonnées locales, de la compression HTML, des événements de qualité vidéo et du transfert d'erreurs vers PostHog/Sentry. Aucun commit créé.
+
+**Choix et écarts :**
+- `ApiError` enveloppe une réponse Axum déjà construite. Le middleware envoie le rapport sans remplacer statut ni corps ; tous les appels Admin ne sont pas migrés.
+- Sentry utilise une enveloppe envoyée par `reqwest`, sans ajouter le SDK. La configuration OTLP et ses endpoints sont validés, mais aucun exporter OpenTelemetry n'est ajouté.
+
+**Itérations :**
+- Le premier test serveur complet a révélé une attente B13 obsolète : le test attendait encore « WorkAdventure », les anciennes icônes et un objet `/server.json` riche. Les assertions vérifient maintenant le manifest Koncluí exact et `{version}` seul.
+- Clippy a trouvé deux problèmes de production (`BrotliEncoderParams` réassigné après `Default` et un `if` imbriqué), puis deux problèmes dans les tests (`SessionInfo` réassigné après `Default` et comparaison booléenne avec `true`). Ils ont été corrigés avant la vérification verte.
+- Une revue des commentaires a supprimé deux commentaires de fonctions privées ; le seuil UTF-16 de l'ID vidéo est maintenant nommé `MAX_EVENT_ID_LENGTH_UTF16`. Le commentaire public sur l'allowlist PostHog reste, car il décrit le contrat de la fonction.
+- La revue finale a aussi trouvé que le middleware ne capturait que les réponses portant `ErrorReport`, alors qu'aucun handler de production ne construit `ApiError`. Le test a d'abord échoué avec deux événements au lieu de trois. Le middleware capture maintenant les réponses HTTP 5xx non typées par un rapport générique contenant uniquement le statut, puis conserve statut et corps. Le test d'intégration passe après ce changement.
+
+**Ce qui est en place :**
+- `/profile` exige `accessToken`, échappe les cinq caractères demandés et limite l'URL d'image à un chemin local ou HTTP(S), avec l'icône Koncluí en repli.
+- Le front expose le contexte PostHog/replay, le manifest exact, `/server.json` limité à `version`, `/index.html` en 303, les defaults Koncluí et `NEW_VERSION` sans `imageLogo`.
+- `LOCAL_ADMIN_ROOM_METADATA` est validé au démarrage et fusionné à plat par pathname uniquement sans admin distante. Avec admin, ses métadonnées restent prioritaires.
+- La page HTML négocie Brotli/gzip/identity selon q-values, conserve `Vary`, et désactive la compression quand elle reflète un `authToken` non vide.
+- Les IDs `media.video_quality.sample` gardent la séquence vide et basculent vers SHA-256 après 255 unités UTF-16.
+- Les rapports d'erreur sont expurgés avant PostHog, envoyés aux transports configurés, dédupliqués et vidés au seuil, au timer et à l'arrêt. Le middleware capture aussi les réponses HTTP 5xx sans rapport typé, avec uniquement le statut et un type générique, sans lire le corps ni l'URL. Aucun handler de production ne crée encore `ApiError` : le détail source manque dans ces cas. Les panics passent par le hook global.
+
+**Vérification :**
+- `cargo test -p wa-server` : **194 réussis, 0 échec**.
+- `./verify.sh` : **code 0** ; build et Clippy réussis ; **284 tests réussis, 0 échec** (90 `wa-core`, 194 `wa-server`).
+- `cargo build --release --bin workadventure-server` : **code 0** après le correctif 5xx ; binaire `target/release/workadventure-server` de **34 749 976 octets**.
+- QA dans Orca sur un serveur local et des faux fournisseurs : le titre Koncluí, le contexte replay échappé et les claims de profil échappés sont visibles ; aucune balise script n'est créée ni exécutée. L'URL de repli d'image est correcte, mais le faux serveur d'assets ne fournit pas l'image, donc son emplacement apparaît cassé dans la capture. Aucun service partagé n'a été démarré ou arrêté ; le navigateur et les processus de test ont été fermés.

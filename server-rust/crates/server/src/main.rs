@@ -70,6 +70,8 @@ fn main() {
 
 async fn serve(config: Config) {
     let mut state = AppState::new(config);
+    wa_server::observability::install_panic_hook(state.observability.clone());
+    let observability_task = state.observability.clone().spawn(state.shutdown.subscribe());
     // Like the pusher and the back: nothing listens before the admin gave its capabilities.
     state.admin = wa_server::admin_api::AdminApi::connect(&state.config, state.http.clone()).await;
     if let Some(admin) = &state.admin {
@@ -121,6 +123,7 @@ async fn serve(config: Config) {
         .expect("HTTP server");
     // Like the pusher and the back on SIGTERM: open intervals end, then what is queued goes out.
     stopping.shutdown.send_replace(true);
+    let _ = observability_task.await;
     if let Some(a) = &stopping.analytics {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let drain = stopping.config.raw.get("DRAIN_TIMEOUT_MS").and_then(|v| v.parse().ok()).unwrap_or(20_000);

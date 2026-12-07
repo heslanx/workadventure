@@ -11,8 +11,10 @@ pub mod avatar;
 pub mod budget;
 pub mod clock;
 pub mod config;
+pub mod content_encoding;
 pub mod custom_entities;
 pub mod embed;
+pub mod error;
 pub mod front;
 pub mod http;
 pub mod json_patch;
@@ -25,6 +27,7 @@ pub mod matrix;
 pub mod metrics;
 pub mod move_limiter;
 pub mod mustache;
+pub mod observability;
 pub mod oidc;
 pub mod openapi;
 pub mod outbox;
@@ -79,6 +82,7 @@ pub struct AppState {
     pub admin: Option<Arc<admin_api::AdminApi>>,
     /// A22, when the admin takes analytics.
     pub analytics: Option<Arc<analytics::Analytics>>,
+    pub observability: Arc<observability::Observability>,
     /// Turns true on SIGTERM: sessions and spaces end their intervals before the queue is drained.
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     /// Synapse, when MATRIX_* is set: the chat rooms of the areas.
@@ -96,6 +100,8 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         install_jwt_crypto();
         session::set_idle_timer(config.socket_idle_timer);
+        let http = reqwest::Client::new();
+        let observability = Arc::new(observability::Observability::new(&config.raw, http.clone()));
         Self {
             room_config: RoomConfig {
                 minimum_distance: config.minimum_distance,
@@ -109,7 +115,7 @@ impl AppState {
             front: Arc::new(FrontAssets::new(&config)),
             page_script: front::script(&config, None),
             matrix: matrix::Matrix::from_config(&config, reqwest::Client::new()),
-            http: reqwest::Client::new(),
+            http,
             oidc: oidc::OidcConfig::from(&config).map(Arc::new),
             oidc_provider: Arc::new(parking_lot::Mutex::new(None)),
             budgets: session::Budgets {
@@ -121,6 +127,7 @@ impl AppState {
             redis: redis_store::RedisStore::new(&config),
             admin: None,
             analytics: None,
+            observability,
             shutdown: Arc::new(tokio::sync::watch::Sender::new(false)),
             config: Arc::new(config),
         }
@@ -142,6 +149,7 @@ pub fn router(state: AppState) -> Router {
         .merge(matrix::routes())
         .route("/ws/room", get(ws::ws_room))
         .route("/ws/admin/rooms", get(admin_socket::ws_admin_rooms))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), observability::capture_errors))
         .layer(axum::middleware::from_fn_with_state(state.clone(), http::cors))
         .with_state(state)
 }

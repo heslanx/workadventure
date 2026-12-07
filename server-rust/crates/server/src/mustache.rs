@@ -16,6 +16,8 @@ pub struct Template(Vec<Token>);
 pub enum Value {
     Str(String),
     List(Vec<HashMap<&'static str, String>>),
+    Bool(bool),
+    Number(f64),
 }
 
 pub type Context = HashMap<&'static str, Value>;
@@ -72,10 +74,24 @@ impl Template {
 
 fn render(tokens: &[Token], ctx: &Context, item: Option<&HashMap<&'static str, String>>, out: &mut String) {
     let lookup = |name: &str| -> Option<String> {
-        item.and_then(|i| i.get(name).cloned()).or_else(|| match ctx.get(name) {
-            Some(Value::Str(s)) => Some(s.clone()),
+        item.and_then(|values| values.get(name).cloned()).or_else(|| match ctx.get(name) {
+            Some(Value::Str(value)) => Some(value.clone()),
+            Some(Value::Bool(value)) => Some(value.to_string()),
+            Some(Value::Number(value)) => Some(number_to_string(*value)),
             _ => None,
         })
+    };
+    let truthy = |name: &str| -> bool {
+        if let Some(value) = item.and_then(|values| values.get(name)) {
+            return !value.is_empty();
+        }
+        match ctx.get(name) {
+            Some(Value::Str(value)) => !value.is_empty(),
+            Some(Value::List(values)) => !values.is_empty(),
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Number(value)) => value.is_finite() && *value != 0.0,
+            None => false,
+        }
     };
     for t in tokens {
         match t {
@@ -95,12 +111,26 @@ fn render(tokens: &[Token], ctx: &Context, item: Option<&HashMap<&'static str, S
                     }
                 }
                 _ => {
-                    if lookup(name).is_some_and(|v| !v.is_empty()) {
+                    if truthy(name) {
                         render(inner, ctx, item, out);
                     }
                 }
             },
         }
+    }
+}
+
+fn number_to_string(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".into()
+    } else if value == f64::INFINITY {
+        "Infinity".into()
+    } else if value == f64::NEG_INFINITY {
+        "-Infinity".into()
+    } else if value == 0.0 {
+        "0".into()
+    } else {
+        value.to_string()
     }
 }
 
@@ -138,6 +168,21 @@ mod tests {
         ctx.insert("x", Value::Str("1".into()));
         ctx.insert("items", Value::List(vec![HashMap::from([("src", "s1".to_owned())])]));
         assert_eq!(t.render(&ctx), "<t>a&#x2F;b</t><s>[1]<i s1/>");
+    }
+
+    #[test]
+    fn renders_boolean_and_number_values_with_mustache_truthiness() {
+        let template = Template::parse(
+            "{{disabled}}|{{sample}}|{{#disabled}}bad{{/disabled}}{{#zero}}bad{{/zero}}{{#enabled}}yes{{/enabled}}",
+        )
+        .unwrap();
+        let context = Context::from([
+            ("disabled", Value::Bool(false)),
+            ("sample", Value::Number(0.1)),
+            ("zero", Value::Number(0.0)),
+            ("enabled", Value::Bool(true)),
+        ]);
+        assert_eq!(template.render(&context), "false|0.1|yes");
     }
 
     #[test]

@@ -25,6 +25,7 @@ const MAX_EVENTS_PER_REPORT: usize = 100;
 const MAX_PROPERTIES_BYTES: usize = 8 * 1024;
 const MAX_OPEN_HANDLES: usize = 32;
 const MAX_TIMESTAMP_MS: f64 = 8.64e15;
+const MAX_EVENT_ID_LENGTH_UTF16: usize = 255;
 const END_REASONS: [&str; 5] =
     ["closed_by_client", "socket_closed", "join_failed", "pusher_shutdown", "pusher_crashed"];
 
@@ -257,6 +258,16 @@ impl Context<'_> {
     }
 }
 
+fn video_quality_event_id(user_uuid: &str, stream_id: &str, sample_seq: Option<u64>, client_ms: u64) -> String {
+    let sequence = sample_seq.map_or_else(String::new, |sequence| sequence.to_string());
+    let readable = format!("{user_uuid}:{stream_id}:{sequence}:{client_ms}");
+    if readable.encode_utf16().count() <= MAX_EVENT_ID_LENGTH_UTF16 {
+        readable
+    } else {
+        Sha256::digest(readable.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
 /// A time a client sent as a number, if a Date can hold it.
 fn client_time(ms: u64) -> Option<u64> {
     ((ms as f64) <= MAX_TIMESTAMP_MS).then_some(ms)
@@ -405,12 +416,8 @@ impl Analytics {
     pub fn video_quality(&self, ctx: &Context, report: pb::VideoQualityReportMessage, in_space: impl Fn(&str) -> bool) {
         for s in report.samples {
             if let Some(p) = video_sample(&s).filter(|_| in_space(&s.space_name)) {
-                let id = format!(
-                    "{}:{}:{}",
-                    ctx.info.user_uuid,
-                    s.stream_id,
-                    s.sample_seq.unwrap_or(s.client_event_time_ms)
-                );
+                let id =
+                    video_quality_event_id(&ctx.info.user_uuid, &s.stream_id, s.sample_seq, s.client_event_time_ms);
                 self.enqueue_opt(ctx.envelope("media.video_quality.sample", "pusher", s.client_event_time_ms, id, p));
             }
         }
@@ -531,5 +538,25 @@ mod tests {
         let inbound = video_sample(&sample(pb::VideoQualityStreamDirection::Inbound)).expect("a valid sample");
         assert!(inbound["captureWidth"].is_null());
         assert!(inbound["qualitySetting"].is_null());
+    }
+
+    #[test]
+    fn video_quality_ids_preserve_empty_sequences_and_hash_after_255_utf16_units() {
+        assert_eq!(video_quality_event_id("uuid", "stream", None, 12345), "uuid:stream::12345");
+        assert_eq!(video_quality_event_id("uuid", "stream", Some(0), 12345), "uuid:stream:0:12345");
+
+        let at_limit = video_quality_event_id(&"u".repeat(250), "s", None, 1);
+        assert_eq!(at_limit.encode_utf16().count(), 255);
+        assert_eq!(at_limit, format!("{}:s::1", "u".repeat(250)));
+
+        let over_limit = video_quality_event_id(&"u".repeat(251), "s", None, 1);
+        assert_eq!(over_limit, "22a200107db468233519c037b29c523eb266061a501e0eaa71705107d4e4fd17");
+        assert!(over_limit.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+
+        let unicode_uuid = "😀".repeat(124);
+        let unicode_readable = video_quality_event_id(&unicode_uuid, "s", None, 12);
+        assert_eq!(unicode_readable.encode_utf16().count(), 254);
+        assert!(unicode_readable.len() > 255);
+        assert_eq!(unicode_readable, format!("{unicode_uuid}:s::12"));
     }
 }
