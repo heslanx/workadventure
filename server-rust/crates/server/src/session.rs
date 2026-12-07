@@ -50,7 +50,7 @@ pub struct SessionInfo {
     pub is_logged: bool,
     pub ip_address: String,
     pub tags: Vec<String>,
-    pub textures: Vec<Texture>,
+    pub initial_textures: Vec<Texture>,
     pub companion: Option<Texture>,
     pub visit_card_url: Option<String>,
     pub can_edit: bool,

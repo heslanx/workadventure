@@ -63,7 +63,7 @@ impl Logic {
                     r#type: m.r#type,
                     message: m.content,
                     sender_name: self.name.clone(),
-                    sender_textures: wire::textures_to(&session.info.textures),
+                    sender_textures: wire::textures_to(&self.textures),
                     broadcast_to_world: m.broadcast_to_world,
                     join_url: same_origin_join_url(&m.join_url, &session.info.room_id),
                 };

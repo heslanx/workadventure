@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 /// Availability status, by its wire code (the values of the `AvailabilityStatus` enum). The core only needs
 /// to know which ones keep a player out of proximity bubbles; the others pass through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,10 +45,35 @@ impl Availability {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Texture {
     pub id: String,
     pub url: String,
+}
+
+pub const AVATAR_VARIABLE: &str = "konclui.avatar";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvatarTextures(Vec<Texture>);
+
+impl AvatarTextures {
+    pub const MAX: usize = 7;
+
+    pub fn new(textures: Vec<Texture>) -> Option<Self> {
+        (1..=Self::MAX).contains(&textures.len()).then_some(Self(textures))
+    }
+
+    pub fn as_slice(&self) -> &[Texture] {
+        &self.0
+    }
+
+    pub fn to_vec(&self) -> Vec<Texture> {
+        self.0.clone()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(&self.0).expect("textures serialize to JSON")
+    }
 }
 
 /// What does not change while the player is in the room.

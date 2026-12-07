@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::geometry::{Position, Viewport, ZoneKey, ZoneRect, distance, viewport_zones, zone_of};
 use crate::spatial::Grid;
-use crate::user::{Appearance, Availability, DetailsChange, Profile};
+use crate::user::{AVATAR_VARIABLE, Appearance, Availability, AvatarTextures, DetailsChange, PlayerVariable, Profile};
 use crate::viewer_budget::{MoveDelivery, PeerSnapshot, Seat, ViewerBudgets, ViewerLimits};
 
 pub type UserId = i32;
 pub type GroupId = i32;
+
+const AVATAR_SNAPSHOT_MAX_UTF16: usize = 16_384;
 
 /// Time source, for the bubble space names.
 pub trait Clock: Send {
@@ -565,6 +567,37 @@ impl Room {
         } else if was_silent && !is_silent {
             // Back from a silent status: join whoever is next to us without waiting for a move.
             self.update_user_group(id, sink);
+        }
+    }
+
+    pub fn update_avatar(&mut self, id: UserId, textures: AvatarTextures, sink: &mut impl Sink) {
+        let value = textures.to_json();
+        let refresh_snapshot = value.encode_utf16().count() <= AVATAR_SNAPSHOT_MAX_UTF16;
+        let Some(user) = self.users.get_mut(&id) else { return };
+        user.appearance.variables.insert(AVATAR_VARIABLE.to_owned(), value.clone());
+        if refresh_snapshot {
+            user.profile.textures = textures.to_vec();
+        }
+        let zone = user.zone;
+        let watchers: Vec<UserId> = self.watchers(zone).filter(|watcher| *watcher != id).collect();
+        let recipients: Vec<UserId> = match &self.viewer_budgets {
+            Some(budgets) => watchers.into_iter().filter(|watcher| budgets.knows(*watcher, id)).collect(),
+            None => watchers,
+        };
+        let change = DetailsChange {
+            variable: Some(PlayerVariable {
+                name: AVATAR_VARIABLE.to_owned(),
+                value,
+                public: true,
+                persist: false,
+                ttl: None,
+                scope: 0,
+            }),
+            ..DetailsChange::default()
+        };
+        emit(sink, &recipients, Event::DetailsUpdated(id, &change));
+        if refresh_snapshot {
+            emit(sink, &recipients, Event::UserJoined(&self.users[&id]));
         }
     }
 

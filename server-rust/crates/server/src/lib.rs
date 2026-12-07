@@ -7,6 +7,7 @@ pub mod admin_queries;
 pub mod admin_socket;
 pub mod admin_types;
 pub mod analytics;
+pub mod avatar;
 pub mod budget;
 pub mod clock;
 pub mod config;

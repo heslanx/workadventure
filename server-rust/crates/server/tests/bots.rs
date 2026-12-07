@@ -81,11 +81,750 @@ async fn bot_with_ids(
     (bot, Inbox::spawn(stream))
 }
 
+async fn start_with_avatar_admin() -> (String, std::sync::Arc<parking_lot::Mutex<Vec<String>>>) {
+    use axum::extract::RawQuery;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let woka_queries = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let query_log = woka_queries.clone();
+    let next_user = std::sync::Arc::new(AtomicUsize::new(0));
+    let next_access = next_user.clone();
+    let catalog = serde_json::json!({
+        "woka": {"collections": [{"textures": [{"id": "shared", "url": "/first-shared.png"}]}]},
+        "body": {"collections": [{"textures": [
+            {"id": "body", "url": "/body.png"},
+            {"id": "shared", "url": "/later-shared.png"}
+        ]}]},
+        "eyes": {"collections": [{"textures": [{"id": "eyes", "url": "/eyes.png"}]}]}
+    });
+    let app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(move || {
+                let id = next_access.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    axum::Json(serde_json::json!({
+                        "status": "ok", "email": null, "userUuid": format!("avatar-user-{id}"), "tags": [],
+                        "visitCardUrl": null, "isCharacterTexturesValid": true,
+                        "characterTextures": [{"id": "initial", "url": "/initial.png"}],
+                        "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"group": "acme", "mapUrl": "http://maps.test/m.json"}))
+            }),
+        )
+        .route(
+            "/api/woka/list",
+            axum::routing::get(move |RawQuery(query): RawQuery| {
+                if let Some(query) = query {
+                    query_log.lock().push(query);
+                }
+                let catalog = catalog.clone();
+                async move { axum::Json(catalog) }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(admin_listener, app).await.unwrap() });
+
+    let config = Config::load(Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into_iter().collect())).unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "admin-token",
+        serde_json::json!({"api/woka/list": "v1"}),
+        reqwest::Client::new(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    (server, woka_queries)
+}
+
+async fn start_with_gated_avatar_admin() -> (
+    String,
+    std::sync::Arc<tokio::sync::Semaphore>,
+    std::sync::Arc<tokio::sync::Notify>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let started = std::sync::Arc::new(tokio::sync::Notify::new());
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let gate_admin = gate.clone();
+    let started_admin = started.clone();
+    let calls_admin = calls.clone();
+    let next_user = std::sync::Arc::new(AtomicUsize::new(0));
+    let next_access = next_user.clone();
+    let catalog = serde_json::json!({
+        "body": {"collections": [{"textures": [{"id": "body", "url": "/body.png"}]}]},
+        "eyes": {"collections": [{"textures": [{"id": "eyes", "url": "/eyes.png"}]}]}
+    });
+    let app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(move || {
+                let id = next_access.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    axum::Json(serde_json::json!({
+                        "status": "ok", "email": null, "userUuid": format!("gated-user-{id}"), "tags": [],
+                        "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                        "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"group": "acme", "mapUrl": "http://maps.test/m.json"}))
+            }),
+        )
+        .route(
+            "/api/woka/list",
+            axum::routing::get(move || {
+                let call = calls_admin.fetch_add(1, Ordering::SeqCst);
+                let gate = gate_admin.clone();
+                let started = started_admin.clone();
+                let catalog = catalog.clone();
+                async move {
+                    if call == 0 {
+                        started.notify_one();
+                        let permit = gate.acquire().await.unwrap();
+                        permit.forget();
+                    }
+                    axum::Json(catalog)
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(admin_listener, app).await.unwrap() });
+
+    let config = Config::load(Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into_iter().collect())).unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "admin-token",
+        serde_json::json!({"api/woka/list": "v1"}),
+        reqwest::Client::new(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+    (server, gate, started, calls)
+}
+
 fn private_event(m: &Incoming) -> Option<(&pb::SpaceUser, &pb::private_space_event::Event)> {
     match m {
         Incoming::Sub(Sub::PrivateEvent(e)) => Some((e.sender.as_ref()?, e.space_event.as_ref()?.event.as_ref()?)),
         _ => None,
     }
+}
+
+fn player_details_variable_message(message: &Incoming, name: &str) -> Option<pb::SetPlayerVariableMessage> {
+    match message {
+        Incoming::Sub(Sub::PlayerDetailsUpdatedMessage(update)) => {
+            update.details.as_ref()?.set_variable.as_ref().filter(|variable| variable.name == name).cloned()
+        }
+        _ => None,
+    }
+}
+
+fn player_details_variable(message: &Incoming, name: &str) -> Option<String> {
+    player_details_variable_message(message, name).map(|variable| variable.value)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn avatar_resolution_updates_zone_and_space_snapshots_and_filters_client_masks() {
+    use pb::client_to_server_message::Message as M;
+
+    let (server, woka_queries) = start_with_avatar_admin().await;
+    let room = "http://play.test/avatar-slice";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut bob_inbox) = bot(&server, room, "Bob", 200, 100).await;
+    let alice_id = alice.user_id;
+    let alice_space_user_id = alice.space_user_id();
+    let space = "avatar-space";
+
+    let alice_join = alice.join_space(space, &["cameraState", "showVoiceIndicator"]).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == alice_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    alice.watch_space(space).await.unwrap();
+    let bob_join = bob.join_space(space, &["cameraState", "showVoiceIndicator"]).await.unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == bob_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    bob.watch_space(space).await.unwrap();
+
+    let request = serde_json::json!({"requestId": "avatar-ok", "textureIds": ["body", "shared"]}).to_string();
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: request,
+                public: true,
+                persist: true,
+                scope: pb::set_player_variable_message::Scope::World as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+
+    let ack = alice_inbox
+        .expect(WAIT, |message| {
+            player_details_variable(message, "konclui.avatar.ack").filter(|value| {
+                serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "avatar-ok")
+            })
+        })
+        .await
+        .unwrap();
+    let expected = serde_json::json!([
+        {"id": "body", "url": "/body.png"},
+        {"id": "shared", "url": "/first-shared.png"}
+    ]);
+    let ack: serde_json::Value = serde_json::from_str(&ack).unwrap();
+    assert_eq!(ack["requestId"], "avatar-ok");
+    assert_eq!(ack["textures"], expected);
+
+    let public_variable =
+        bob_inbox.expect(WAIT, |message| player_details_variable_message(message, "konclui.avatar")).await.unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&public_variable.value).unwrap(), expected);
+    assert!(public_variable.public);
+    assert!(!public_variable.persist);
+    assert_eq!(public_variable.scope, pb::set_player_variable_message::Scope::Room as i32);
+    let snapshot = bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user))
+                if user.user_id == alice_id
+                    && user.character_textures.iter().map(|texture| texture.id.as_str()).collect::<Vec<_>>()
+                        == ["body", "shared"] =>
+            {
+                Some(user.clone())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert!(snapshot.variables.iter().any(|(name, _)| name == "konclui.avatar"));
+    let texture_update = bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::UpdateSpaceUserMessage(update))
+                if update.space_name == space
+                    && update.update_mask.as_ref().is_some_and(|mask| mask.paths == ["characterTextures"]) =>
+            {
+                update.user.clone()
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(texture_update.space_user_id, alice_space_user_id);
+    assert_eq!(
+        texture_update.character_textures.iter().map(|texture| texture.id.as_str()).collect::<Vec<_>>(),
+        ["body", "shared"]
+    );
+
+    let later_space = "space-joined-after-avatar";
+    let alice_join = alice.join_space(later_space, &[]).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == alice_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    alice.watch_space(later_space).await.unwrap();
+    let bob_join = bob.join_space(later_space, &[]).await.unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == bob_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    bob.watch_space(later_space).await.unwrap();
+    let later_users = bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::InitSpaceUsersMessage(update)) if update.space_name == later_space => {
+                Some(update.users.clone())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let alice_later = later_users.iter().find(|user| user.space_user_id == alice_space_user_id).unwrap();
+    assert_eq!(
+        alice_later.character_textures.iter().map(|texture| texture.id.as_str()).collect::<Vec<_>>(),
+        ["body", "shared"]
+    );
+
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            show_voice_indicator: Some(true),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    let voice = bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::UpdateSpaceUserMessage(update))
+                if update.space_name == space
+                    && update.update_mask.as_ref().is_some_and(|mask| mask.paths == ["showVoiceIndicator"]) =>
+            {
+                update.user.clone()
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert!(voice.show_voice_indicator);
+    assert_eq!(voice.space_user_id, alice_space_user_id);
+
+    alice
+        .send(M::UpdateSpaceUserMessage(pb::UpdateSpaceUserMessage {
+            space_name: space.into(),
+            user: Some(pb::SpaceUser {
+                space_user_id: "forged-id".into(),
+                name: "forged name".into(),
+                camera_state: true,
+                availability_status: 3,
+                character_textures: vec![pb::CharacterTextureMessage { id: "forged".into(), url: "/forged".into() }],
+                ..Default::default()
+            }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: ["cameraState", "availabilityStatus", "characterTextures", "name", "unknownField"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            }),
+        }))
+        .await
+        .unwrap();
+    let masked = bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::UpdateSpaceUserMessage(update))
+                if update.space_name == space
+                    && update.update_mask.as_ref().is_some_and(|mask| mask.paths == ["cameraState"]) =>
+            {
+                update.user.clone()
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(masked.space_user_id, alice_space_user_id);
+    assert!(masked.camera_state);
+    assert!(masked.name.is_empty());
+    assert_eq!(masked.availability_status, 0);
+    assert!(masked.character_textures.is_empty());
+
+    bob_inbox.clear();
+    alice
+        .send(M::UpdateSpaceUserMessage(pb::UpdateSpaceUserMessage {
+            space_name: space.into(),
+            user: Some(pb::SpaceUser { camera_state: false, ..Default::default() }),
+            update_mask: None,
+        }))
+        .await
+        .unwrap();
+    assert!(
+        bob_inbox
+            .expect(Duration::from_millis(100), |message| match message {
+                Incoming::Sub(Sub::UpdateSpaceUserMessage(update)) if update.space_name == space => Some(()),
+                _ => None,
+            })
+            .await
+            .is_err()
+    );
+
+    alice
+        .send(M::UpdateSpaceUserMessage(pb::UpdateSpaceUserMessage {
+            space_name: space.into(),
+            user: None,
+            update_mask: Some(prost_types::FieldMask { paths: vec!["cameraState".into()] }),
+        }))
+        .await
+        .unwrap();
+    assert!(
+        bob_inbox
+            .expect(Duration::from_millis(100), |message| match message {
+                Incoming::Sub(Sub::UpdateSpaceUserMessage(update)) if update.space_name == space => Some(()),
+                _ => None,
+            })
+            .await
+            .is_err()
+    );
+
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            chat_id: Some("ordinary-details-survive".into()),
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: serde_json::json!({"requestId": "bad-list", "textureIds": []}).to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    let rejected = alice_inbox
+        .expect(WAIT, |message| {
+            player_details_variable(message, "konclui.avatar.ack").filter(|value| {
+                serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "bad-list")
+            })
+        })
+        .await
+        .unwrap();
+    let rejected: serde_json::Value = serde_json::from_str(&rejected).unwrap();
+    assert_eq!(rejected, serde_json::json!({"requestId": "bad-list"}));
+    bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::PlayerDetailsUpdatedMessage(update))
+                if update.details.as_ref().and_then(|details| details.chat_id.as_deref())
+                    == Some("ordinary-details-survive") =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(woka_queries.lock().len(), 1, "invalid texture arrays must not query the catalog");
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: serde_json::json!({"requestId": "unknown-id", "textureIds": ["not-in-catalog"]}).to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    let unknown = alice_inbox
+        .expect(WAIT, |message| {
+            player_details_variable(message, "konclui.avatar.ack").filter(|value| {
+                serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "unknown-id")
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&unknown).unwrap(),
+        serde_json::json!({"requestId": "unknown-id"})
+    );
+    {
+        let queries = woka_queries.lock();
+        assert_eq!(queries.len(), 2);
+        assert!(queries[0].contains("roomUrl=http%3A%2F%2Fplay.test%2Favatar-slice"), "{}", queries[0]);
+        assert!(queries[0].contains("uuid=avatar-user-1"), "{}", queries[0]);
+    }
+    assert!(bob_inbox.seen().iter().all(|message| player_details_variable(message, "konclui.avatar.ack").is_none()));
+
+    alice.close().await;
+    bob.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_avatar_request_rejects_the_old_lookup_and_ignores_its_late_result() {
+    use pb::client_to_server_message::Message as M;
+
+    let (server, gate, started, calls) = start_with_gated_avatar_admin().await;
+    let room = "http://play.test/avatar-stale";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (bob, mut bob_inbox) = bot(&server, room, "Bob", 200, 100).await;
+    let alice_id = alice.user_id;
+
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: serde_json::json!({"requestId": "old", "textureIds": ["body"]}).to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    started.notified().await;
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: serde_json::json!({"requestId": "new", "textureIds": ["eyes"]}).to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+
+    let old_ack = alice_inbox
+        .expect(WAIT, |message| {
+            player_details_variable(message, "konclui.avatar.ack")
+                .filter(|value| serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "old"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&old_ack).unwrap(), serde_json::json!({"requestId": "old"}));
+    let new_ack = alice_inbox
+        .expect(WAIT, |message| {
+            player_details_variable(message, "konclui.avatar.ack")
+                .filter(|value| serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "new"))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&new_ack).unwrap(),
+        serde_json::json!({"requestId": "new", "textures": [{"id": "eyes", "url": "/eyes.png"}]})
+    );
+    bob_inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user))
+                if user.user_id == alice_id
+                    && user.character_textures.iter().map(|texture| texture.id.as_str()).collect::<Vec<_>>()
+                        == ["eyes"] =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+
+    gate.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(
+        bob_inbox
+            .expect(Duration::from_millis(100), |message| match message {
+                Incoming::Sub(Sub::UserJoinedMessage(user))
+                    if user.user_id == alice_id
+                        && user.character_textures.iter().any(|texture| texture.id == "body") =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await
+            .is_err()
+    );
+    alice.close().await;
+    bob.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn avatar_catalog_lookup_times_out_and_rejects_without_changing_textures() {
+    use pb::client_to_server_message::Message as M;
+
+    let (server, gate, started, calls) = start_with_gated_avatar_admin().await;
+    let room = "http://play.test/avatar-timeout";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (bob, mut bob_inbox) = bot(&server, room, "Bob", 200, 100).await;
+    let alice_id = alice.user_id;
+    let sent_at = tokio::time::Instant::now();
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            set_variable: Some(pb::SetPlayerVariableMessage {
+                name: "konclui.avatar".into(),
+                value: serde_json::json!({"requestId": "slow", "textureIds": ["body"]}).to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    started.notified().await;
+
+    let ack = alice_inbox
+        .expect(Duration::from_secs(12), |message| {
+            player_details_variable(message, "konclui.avatar.ack").filter(|value| {
+                serde_json::from_str::<serde_json::Value>(value).is_ok_and(|v| v["requestId"] == "slow")
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&ack).unwrap(), serde_json::json!({"requestId": "slow"}));
+    assert!(sent_at.elapsed() >= Duration::from_secs(7));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    gate.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        bob_inbox
+            .expect(Duration::from_millis(100), |message| match message {
+                Incoming::Sub(Sub::UserJoinedMessage(user))
+                    if user.user_id == alice_id
+                        && user.character_textures.iter().any(|texture| texture.id == "body") =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await
+            .is_err()
+    );
+    alice.close().await;
+    bob.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn prejoin_avatar_requests_are_rejected_before_catalog_lookup() {
+    use futures_util::{SinkExt, StreamExt};
+    use prost::Message as _;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let (server, woka_queries) = start_with_avatar_admin().await;
+    let token: serde_json::Value =
+        reqwest::Client::new().post(format!("{server}/anonymLogin")).send().await.unwrap().json().await.unwrap();
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("roomId", "http://play.test/prejoin-avatar")
+        .append_pair("characterTextureIds", "male1")
+        .append_pair("version", "dev")
+        .append_pair("chatID", "")
+        .append_pair("roomName", "")
+        .append_pair("cameraState", "false")
+        .append_pair("microphoneState", "false")
+        .append_pair("tabId", "prejoin-tab")
+        .append_pair("connectionId", "prejoin-connection");
+    let url = format!("{}/ws/room?{}", server.replacen("http", "ws", 1), query.finish());
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_str(token["authToken"].as_str().unwrap()).unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let WsMessage::Binary(bytes) = tokio::time::timeout(WAIT, socket.next()).await.unwrap().unwrap().unwrap() else {
+        panic!("the server must send RoomConnected before any join request");
+    };
+    let connected = pb::PusherToFrontWebSocketMessage::decode(bytes).unwrap();
+    assert!(matches!(connected.message.and_then(|message| message.message), Some(Top::RoomConnectedMessage(_))));
+
+    let request = pb::FrontToPusherWebSocketMessage {
+        nonce: 1,
+        message: Some(pb::ClientToServerMessage {
+            message: Some(pb::client_to_server_message::Message::SetPlayerDetailsMessage(
+                pb::SetPlayerDetailsMessage {
+                    set_variable: Some(pb::SetPlayerVariableMessage {
+                        name: "konclui.avatar".into(),
+                        value: serde_json::json!({"requestId": "prejoin", "textureIds": ["body"]}).to_string(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+        }),
+    };
+    socket.send(WsMessage::Binary(request.encode_to_vec().into())).await.unwrap();
+
+    let mut ack = None;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while ack.is_none() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let WsMessage::Binary(bytes) = tokio::time::timeout(left, socket.next()).await.unwrap().unwrap().unwrap()
+        else {
+            continue;
+        };
+        let frame = pb::PusherToFrontWebSocketMessage::decode(bytes).unwrap();
+        if let Some(Top::BatchMessage(batch)) = frame.message.and_then(|message| message.message) {
+            for entry in batch.payload {
+                if let Some(message) = entry.message {
+                    let incoming = Incoming::Sub(message);
+                    ack = player_details_variable(&incoming, "konclui.avatar.ack");
+                }
+                if ack.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&ack.unwrap()).unwrap(),
+        serde_json::json!({"requestId": "prejoin"})
+    );
+    assert!(woka_queries.lock().is_empty(), "prejoin requests must not query the catalog");
+    socket.close(None).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_video_spaces_do_not_forward_voice_indicator_changes() {
+    use pb::client_to_server_message::Message as M;
+
+    let server = start().await;
+    let room = "http://play.test/non-video-voice";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut bob_inbox) = bot(&server, room, "Bob", 200, 100).await;
+    let alice_join = alice.join_space("plain-space", &[]).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == alice_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    alice.watch_space("plain-space").await.unwrap();
+    let bob_join = bob.join_space("plain-space", &[]).await.unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == bob_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    bob.watch_space("plain-space").await.unwrap();
+
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            show_voice_indicator: Some(true),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+
+    let update = bob_inbox
+        .expect(Duration::from_millis(150), |message| match message {
+            Incoming::Sub(Sub::UpdateSpaceUserMessage(update))
+                if update.update_mask.as_ref().is_some_and(|mask| mask.paths == ["showVoiceIndicator"]) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    assert!(update.is_err(), "a space without video properties must not receive this update");
+    alice.close().await;
+    bob.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

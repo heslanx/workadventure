@@ -19,7 +19,11 @@ static WOKA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(WOKA_JSON).
 static COMPANIONS: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(COMPANIONS_JSON).expect("companions.json is valid"));
 
-const WOKA_PARTS: [&str; 7] = ["woka", "body", "eyes", "hair", "clothes", "hat", "accessory"];
+pub(crate) const WOKA_PARTS: [&str; 7] = ["woka", "body", "eyes", "hair", "clothes", "hat", "accessory"];
+
+pub(crate) fn woka_catalog() -> &'static Value {
+    &WOKA
+}
 
 fn texture(t: &Value) -> Option<Texture> {
     Some(Texture { id: t["id"].as_str()?.to_owned(), url: t["url"].as_str()?.to_owned() })

@@ -4,9 +4,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use wa_core::space::{FilterType, JoinError, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser};
+use wa_core::space::{
+    ClientPatch, DetailsUpdate, FilterType, JoinError, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser,
+};
 use wa_core::space_state::StateQuery;
-use wa_core::user::Availability;
 use wa_proto::messages as pb;
 
 use crate::AppState;
@@ -40,14 +41,11 @@ pub enum SpaceCmd {
     },
     Update {
         id: String,
-        from: SpaceUser,
-        paths: Vec<String>,
+        patch: ClientPatch,
     },
     Details {
         id: String,
-        availability: Availability,
-        chat_id: Option<String>,
-        show_voice_indicator: Option<bool>,
+        update: DetailsUpdate,
     },
     Metadata {
         id: String,
@@ -239,12 +237,8 @@ impl SpaceSink for Out<'_> {
                 space_name: name,
                 user: Some(wire::space_user_to(u)),
             })),
-            SpaceEvent::UserUpdated(u, paths) => {
-                wire::sub(Sub::UpdateSpaceUserMessage(pb::UpdateSpaceUserPusherToFrontMessage {
-                    space_name: name,
-                    user: Some(wire::space_user_to(u)),
-                    update_mask: Some(prost_types::FieldMask { paths: paths.to_vec() }),
-                }))
+            SpaceEvent::UserUpdated(user, fields) => {
+                wire::sub(Sub::UpdateSpaceUserMessage(wire::space_user_update(name, user, fields)))
             }
             SpaceEvent::UserRemoved(id) => {
                 wire::sub(Sub::RemoveSpaceUserMessage(pb::RemoveSpaceUserPusherToFrontMessage {
@@ -524,17 +518,14 @@ async fn run(
             SpaceCmd::Unwatch { id } => {
                 space.unwatch(&id, &mut Out { name: &local_name, sessions: &sessions, media: &media })
             }
-            SpaceCmd::Update { id, from, paths } => space.update_from_client(
+            SpaceCmd::Update { id, patch } => space.update_from_client(
                 &id,
-                &from,
-                &paths,
+                &patch,
                 &mut Out { name: &local_name, sessions: &sessions, media: &media },
             ),
-            SpaceCmd::Details { id, availability, chat_id, show_voice_indicator } => space.update_from_details(
+            SpaceCmd::Details { id, update } => space.update_from_details(
                 &id,
-                availability,
-                chat_id.as_deref(),
-                show_voice_indicator,
+                &update,
                 &mut Out { name: &local_name, sessions: &sessions, media: &media },
             ),
             SpaceCmd::Metadata { id, delta } => {

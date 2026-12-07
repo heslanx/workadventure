@@ -4,8 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wa_core::room::Clock;
-use wa_core::space::{Comm, FilterType, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser};
+use wa_core::space::{
+    ClientField, ClientPatch, Comm, DetailsUpdate, FilterType, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser,
+    SpaceUserField,
+};
 use wa_core::space_state::{SpaceState, StateQuery};
+use wa_core::user::{Availability, AvatarTextures, Texture};
 
 #[derive(Default)]
 struct Rec {
@@ -13,6 +17,7 @@ struct Rec {
     events: Vec<(Vec<String>, String)>,
     /// The last state patched.
     state: Option<SpaceState>,
+    user_updates: Vec<(Vec<String>, SpaceUser)>,
 }
 
 impl SpaceSink for Rec {
@@ -21,7 +26,10 @@ impl SpaceSink for Rec {
         to.sort();
         let what = match event {
             SpaceEvent::UserAdded(u) => format!("add {}", u.space_user_id),
-            SpaceEvent::UserUpdated(u, _) => format!("update {}", u.space_user_id),
+            SpaceEvent::UserUpdated(u, fields) => {
+                self.user_updates.push((fields.iter().map(|field| field.path().to_owned()).collect(), u.clone()));
+                format!("update {}", u.space_user_id)
+            }
             SpaceEvent::UserRemoved(id) => format!("remove {id}"),
             SpaceEvent::InitUsers(users, _) => {
                 let ids: Vec<&str> = users.iter().map(|u| u.space_user_id.as_str()).collect();
@@ -44,6 +52,10 @@ impl Rec {
     fn take(&mut self) -> Vec<(Vec<String>, String)> {
         std::mem::take(&mut self.events)
     }
+
+    fn take_user_updates(&mut self) -> Vec<(Vec<String>, SpaceUser)> {
+        std::mem::take(&mut self.user_updates)
+    }
 }
 
 fn user(id: &str) -> SpaceUser {
@@ -53,6 +65,14 @@ fn user(id: &str) -> SpaceUser {
         uuid: format!("uuid-{id}"),
         ..SpaceUser::default()
     }
+}
+
+fn texture(id: &str, url: &str) -> Texture {
+    Texture { id: id.into(), url: url.into() }
+}
+
+fn client_patch(entries: &[(ClientField, bool)]) -> ClientPatch {
+    ClientPatch::new(entries.iter().copied())
 }
 
 fn space(filter: FilterType) -> Space {
@@ -122,12 +142,12 @@ fn only_speakers_and_admins_manage_the_floor_of_a_broadcast() {
     // On stage, the promoted guest still cannot hand the floor around, but may give it back.
     let mut on_air = user("guest");
     on_air.megaphone_state = true;
-    s.update_from_client("guest", &on_air, &["megaphoneState".into()], &mut r);
+    s.update_from_client("guest", &client_patch(&[(ClientField::MegaphoneState, on_air.megaphone_state)]), &mut r);
     assert!(query(&mut s, &mut r, "guest", StateQuery::GiveFloor("other".into())).is_err());
     assert!(query(&mut s, &mut r, "admin", StateQuery::GiveFloor("nobody".into())).is_err());
 
     // Leaving the stage ends the floor.
-    s.update_from_client("guest", &user("guest"), &["megaphoneState".into()], &mut r);
+    s.update_from_client("guest", &client_patch(&[(ClientField::MegaphoneState, false)]), &mut r);
     assert!(s.state().floor_holders.is_empty());
 }
 
@@ -258,7 +278,7 @@ fn with_feedback_the_audience_only_sees_the_speakers() {
     // l2 goes on stage: everyone now sees it, and it now sees the audience. About itself it gets an update: like
     // the pusher, the change is judged with the watcher's role as it is now.
     l2.megaphone_state = true;
-    s.update_from_client("l2", &l2, &["megaphoneState".into()], &mut r);
+    s.update_from_client("l2", &client_patch(&[(ClientField::MegaphoneState, l2.megaphone_state)]), &mut r);
     assert_eq!(
         r.take(),
         vec![
@@ -296,7 +316,7 @@ fn the_audience_is_connected_to_a_speaker_only_while_on_stage() {
 
     // a leaves the stage: its link to the listener closes, the one to the other speaker stays.
     speaker.megaphone_state = false;
-    s.update_from_client("a", &speaker, &["megaphoneState".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::MegaphoneState, speaker.megaphone_state)]), &mut r);
     assert_eq!(
         p2p(&mut r),
         vec![(to(&["d"]), "WebRtcDisconnect".to_owned()), (to(&["a"]), "WebRtcDisconnect".to_owned())]
@@ -304,7 +324,7 @@ fn the_audience_is_connected_to_a_speaker_only_while_on_stage() {
     // Back on stage: a new link to the listener, and the one the other speaker dropped (a had left its list)
     // is restarted.
     speaker.megaphone_state = true;
-    s.update_from_client("a", &speaker, &["megaphoneState".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::MegaphoneState, speaker.megaphone_state)]), &mut r);
     assert_eq!(
         p2p(&mut r),
         vec![
@@ -338,13 +358,13 @@ fn a_member_back_in_a_list_gets_a_new_link_since_the_front_closed_the_old_one() 
     // a leaves the stage but stays in the audience: bob no longer lists it and its front drops the link,
     // so nothing is sent about the connection...
     a.megaphone_state = false;
-    s.update_from_client("a", &a, &["megaphoneState".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::MegaphoneState, a.megaphone_state)]), &mut r);
     let events = r.take();
     assert!(events.iter().any(|(to, e)| e == "remove a" && to.contains(&"bob".to_owned())), "{events:?}");
     assert!(!events.iter().any(|(_, e)| e.starts_with("WebRtc")), "{events:?}");
     // ...and back on stage, the link is restarted on both sides, once.
     a.megaphone_state = true;
-    s.update_from_client("a", &a, &["megaphoneState".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::MegaphoneState, a.megaphone_state)]), &mut r);
     let p2p: Vec<_> = r.take().into_iter().filter(|(_, e)| e.starts_with("WebRtc")).collect();
     assert_eq!(
         p2p,
@@ -430,16 +450,154 @@ fn a_fifth_user_moves_the_bubble_to_livekit_and_it_comes_back_after_a_quiet_dela
 }
 
 #[test]
+fn slice_b_avatar_textures_are_bounded_and_serialize_in_order() {
+    assert!(AvatarTextures::new(Vec::new()).is_none());
+
+    let textures = vec![texture("eyes", "/eyes.png"), texture("body", "/body.png")];
+    let avatar = AvatarTextures::new(textures.clone()).unwrap();
+    assert_eq!(avatar.as_slice(), textures);
+    assert_eq!(avatar.to_vec(), textures);
+    assert_eq!(avatar.to_json(), r#"[{"id":"eyes","url":"/eyes.png"},{"id":"body","url":"/body.png"}]"#);
+
+    let seven = (0..7).map(|n| texture(&format!("id{n}"), &format!("/{n}.png"))).collect();
+    assert_eq!(AvatarTextures::new(seven).unwrap().as_slice().len(), 7);
+    let eight = (0..8).map(|n| texture(&format!("id{n}"), &format!("/{n}.png"))).collect();
+    assert!(AvatarTextures::new(eight).is_none());
+}
+
+#[test]
+fn slice_b_space_avatar_replaces_textures_and_emits_typed_fields() {
+    let mut s = Space::new("s".into(), FilterType::AllUsers, vec!["showVoiceIndicator".into()], "i".into());
+    let mut r = Rec::default();
+    let mut a = user("a");
+    a.textures = vec![texture("old", "/old.png")];
+    s.join(FilterType::AllUsers, a, &mut r).unwrap();
+    s.join(FilterType::AllUsers, user("b"), &mut r).unwrap();
+    s.watch("b", &mut r);
+    r.take();
+    r.take_user_updates();
+
+    let textures = vec![texture("eyes", "/eyes.png"), texture("body", "/body.png")];
+    let update = DetailsUpdate {
+        availability: Availability::ONLINE,
+        chat_id: Some("chat-1".into()),
+        show_voice_indicator: Some(true),
+        textures: Some(AvatarTextures::new(textures.clone()).unwrap()),
+    };
+    s.update_from_details("a", &update, &mut r);
+
+    let member = s.member("a").unwrap();
+    assert_eq!(member.textures, textures);
+    assert_eq!(member.availability, Availability::ONLINE);
+    assert_eq!(member.chat_id.as_deref(), Some("chat-1"));
+    assert!(member.show_voice_indicator);
+    assert_eq!(r.take(), vec![(to(&["b"]), "update a".to_owned())]);
+    let updates = r.take_user_updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].0, ["availabilityStatus", "chatID", "showVoiceIndicator", "characterTextures"]);
+    assert_eq!(updates[0].1.textures, textures);
+
+    s.update_from_details(
+        "a",
+        &DetailsUpdate { textures: Some(AvatarTextures::new(textures.clone()).unwrap()), ..DetailsUpdate::default() },
+        &mut r,
+    );
+    assert_eq!(s.member("a").unwrap().textures, textures);
+    assert_eq!(r.take_user_updates()[0].0, ["characterTextures"]);
+}
+
+#[test]
+fn slice_b_space_masks_map_all_fields_and_client_patches_reject_read_only_paths() {
+    for field in SpaceUserField::ALL {
+        assert_eq!(SpaceUserField::from_path(field.path()), Some(field));
+    }
+    for field in [
+        ClientField::MicrophoneState,
+        ClientField::CameraState,
+        ClientField::ScreenSharingState,
+        ClientField::MegaphoneState,
+        ClientField::AttendeesState,
+        ClientField::CpuLimited,
+        ClientField::CameraHeld,
+        ClientField::MicrophoneHeld,
+    ] {
+        assert_eq!(ClientField::from_path(field.path()), Some(field));
+        assert_eq!(SpaceUserField::from_path(field.path()), Some(SpaceUserField::Client(field)));
+    }
+    for path in ["availabilityStatus", "chatID", "showVoiceIndicator", "characterTextures", "name", "uuid"] {
+        assert_eq!(ClientField::from_path(path), None, "{path} is not client-writable");
+    }
+
+    let (mut s, mut r, _clock) = bubble(&["a", "b"]);
+    r.take();
+    let patch = client_patch(&[
+        (ClientField::CameraState, false),
+        (ClientField::CameraState, true),
+        (ClientField::MicrophoneState, true),
+    ]);
+    s.update_from_client("a", &patch, &mut r);
+
+    let member = s.member("a").unwrap();
+    assert!(member.camera_state);
+    assert!(member.microphone_state);
+    let updates = r.take_user_updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].0, ["cameraState", "microphoneState"]);
+}
+
+#[test]
+fn slice_b_voice_indicator_updates_only_video_spaces() {
+    let media_properties = ["showVoiceIndicator", "cameraState", "microphoneState", "screenSharingState"];
+    for property in media_properties {
+        let mut s = Space::new("s".into(), FilterType::AllUsers, vec![property.into()], "i".into());
+        let mut r = Rec::default();
+        s.join(FilterType::AllUsers, user("a"), &mut r).unwrap();
+        s.watch("a", &mut r);
+        r.take();
+
+        s.update_from_details(
+            "a",
+            &DetailsUpdate { show_voice_indicator: Some(true), ..DetailsUpdate::default() },
+            &mut r,
+        );
+
+        assert!(s.member("a").unwrap().show_voice_indicator, "property {property}");
+        assert_eq!(r.take(), vec![(to(&["a"]), "update a".to_owned())]);
+    }
+
+    for properties in [Vec::new(), vec!["megaphoneState".to_owned()]] {
+        let mut s = Space::new("s".into(), FilterType::AllUsers, properties, "i".into());
+        let mut r = Rec::default();
+        s.join(FilterType::AllUsers, user("a"), &mut r).unwrap();
+        s.watch("a", &mut r);
+        r.take();
+
+        s.update_from_details(
+            "a",
+            &DetailsUpdate { show_voice_indicator: Some(true), ..DetailsUpdate::default() },
+            &mut r,
+        );
+
+        assert!(!s.member("a").unwrap().show_voice_indicator);
+        assert!(r.take().is_empty());
+    }
+}
+
+#[test]
 fn a_member_tells_the_others_which_devices_their_status_holds_off() {
     let (mut s, mut r, _clock) = bubble(&["a", "b"]);
     r.take();
     // Away mode: the camera a wants on is held, the microphone a turned off is not.
     let mut a = user("a");
     a.camera_held = true;
-    s.update_from_client("a", &a, &["cameraHeld".into(), "microphoneHeld".into()], &mut r);
+    s.update_from_client(
+        "a",
+        &client_patch(&[(ClientField::CameraHeld, a.camera_held), (ClientField::MicrophoneHeld, a.microphone_held)]),
+        &mut r,
+    );
     assert!(r.take().iter().any(|(to, e)| e == "update a" && to.contains(&"b".to_owned())));
     // Back: the hold is lifted, and b is told again.
-    s.update_from_client("a", &user("a"), &["cameraHeld".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::CameraHeld, false)]), &mut r);
     assert!(r.take().iter().any(|(to, e)| e == "update a" && to.contains(&"b".to_owned())));
 }
 
@@ -449,12 +607,12 @@ fn a_recording_or_a_slow_computer_keeps_livekit() {
     // A CPU-limited member in a bubble of 3: LiveKit.
     let mut a = user("a");
     a.cpu_limited = true;
-    s.update_from_client("a", &a, &["cpuLimited".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::CpuLimited, a.cpu_limited)]), &mut r);
     assert_eq!(s.comm(), Comm::Livekit);
     // Recording: the space stays on LiveKit whatever happens.
     s.recording = true;
     a.cpu_limited = false;
-    s.update_from_client("a", &a, &["cpuLimited".into()], &mut r);
+    s.update_from_client("a", &client_patch(&[(ClientField::CpuLimited, a.cpu_limited)]), &mut r);
     assert_eq!(s.next_deadline(), Some(5_000), "only the finalize timer");
     clock.0.store(60_000, Ordering::SeqCst);
     s.tick(&mut r);

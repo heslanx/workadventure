@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::space_state::{self, Ctx, RecordingStatus, SpaceState, StateQuery};
-use crate::user::{Availability, Texture};
+use crate::user::{Availability, AvatarTextures, DetailsChange, Texture};
 
 pub type SpaceUserId = String;
 
@@ -18,17 +18,147 @@ pub enum FilterType {
     LiveStreamingUsersWithFeedback,
 }
 
-/// The fields of a space member that a client may change itself (CLIENT_UPDATABLE_SPACE_USER_FIELDS).
-pub const CLIENT_UPDATABLE: [&str; 8] = [
-    "microphoneState",
-    "cameraState",
-    "screenSharingState",
-    "megaphoneState",
-    "attendeesState",
-    "cpuLimited",
-    "cameraHeld",
-    "microphoneHeld",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClientField {
+    MicrophoneState,
+    CameraState,
+    ScreenSharingState,
+    MegaphoneState,
+    AttendeesState,
+    CpuLimited,
+    CameraHeld,
+    MicrophoneHeld,
+}
+
+impl ClientField {
+    pub const ALL: [Self; 8] = [
+        Self::MicrophoneState,
+        Self::CameraState,
+        Self::ScreenSharingState,
+        Self::MegaphoneState,
+        Self::AttendeesState,
+        Self::CpuLimited,
+        Self::CameraHeld,
+        Self::MicrophoneHeld,
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::MicrophoneState => "microphoneState",
+            Self::CameraState => "cameraState",
+            Self::ScreenSharingState => "screenSharingState",
+            Self::MegaphoneState => "megaphoneState",
+            Self::AttendeesState => "attendeesState",
+            Self::CpuLimited => "cpuLimited",
+            Self::CameraHeld => "cameraHeld",
+            Self::MicrophoneHeld => "microphoneHeld",
+        }
+    }
+
+    pub fn from_path(path: &str) -> Option<Self> {
+        match path {
+            "microphoneState" => Some(Self::MicrophoneState),
+            "cameraState" => Some(Self::CameraState),
+            "screenSharingState" => Some(Self::ScreenSharingState),
+            "megaphoneState" => Some(Self::MegaphoneState),
+            "attendeesState" => Some(Self::AttendeesState),
+            "cpuLimited" => Some(Self::CpuLimited),
+            "cameraHeld" => Some(Self::CameraHeld),
+            "microphoneHeld" => Some(Self::MicrophoneHeld),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SpaceUserField {
+    Availability,
+    ChatId,
+    ShowVoiceIndicator,
+    CharacterTextures,
+    Client(ClientField),
+}
+
+impl SpaceUserField {
+    pub const ALL: [Self; 12] = [
+        Self::Availability,
+        Self::ChatId,
+        Self::ShowVoiceIndicator,
+        Self::CharacterTextures,
+        Self::Client(ClientField::MicrophoneState),
+        Self::Client(ClientField::CameraState),
+        Self::Client(ClientField::ScreenSharingState),
+        Self::Client(ClientField::MegaphoneState),
+        Self::Client(ClientField::AttendeesState),
+        Self::Client(ClientField::CpuLimited),
+        Self::Client(ClientField::CameraHeld),
+        Self::Client(ClientField::MicrophoneHeld),
+    ];
+
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Availability => "availabilityStatus",
+            Self::ChatId => "chatID",
+            Self::ShowVoiceIndicator => "showVoiceIndicator",
+            Self::CharacterTextures => "characterTextures",
+            Self::Client(field) => field.path(),
+        }
+    }
+
+    pub fn from_path(path: &str) -> Option<Self> {
+        match path {
+            "availabilityStatus" => Some(Self::Availability),
+            "chatID" => Some(Self::ChatId),
+            "showVoiceIndicator" => Some(Self::ShowVoiceIndicator),
+            "characterTextures" => Some(Self::CharacterTextures),
+            _ => ClientField::from_path(path).map(Self::Client),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClientPatch(Vec<(ClientField, bool)>);
+
+impl ClientPatch {
+    pub fn new(entries: impl IntoIterator<Item = (ClientField, bool)>) -> Self {
+        let mut fields: Vec<(ClientField, bool)> = Vec::new();
+        for (field, value) in entries {
+            if let Some((_, current)) = fields.iter_mut().find(|(existing, _)| *existing == field) {
+                *current = value;
+            } else {
+                fields.push((field, value));
+            }
+        }
+        Self(fields)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (ClientField, bool)> + '_ {
+        self.0.iter().copied()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DetailsUpdate {
+    pub availability: Availability,
+    pub chat_id: Option<String>,
+    pub show_voice_indicator: Option<bool>,
+    pub textures: Option<AvatarTextures>,
+}
+
+impl From<&DetailsChange> for DetailsUpdate {
+    fn from(change: &DetailsChange) -> Self {
+        Self {
+            availability: change.availability,
+            chat_id: change.chat_id.clone(),
+            show_voice_indicator: change.show_voice_indicator,
+            textures: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpaceUser {
@@ -57,23 +187,21 @@ pub struct SpaceUser {
 }
 
 impl SpaceUser {
-    /// Copies the masked boolean fields of `from`. Returns the paths that were applied.
-    pub fn apply_client_update(&mut self, from: &SpaceUser, paths: &[String]) -> Vec<String> {
+    /// Applies client-writable fields from a typed patch and returns their update paths.
+    pub fn apply_client_update(&mut self, patch: &ClientPatch) -> Vec<SpaceUserField> {
         let mut applied = Vec::new();
-        for p in paths {
-            let (dst, src) = match p.as_str() {
-                "microphoneState" => (&mut self.microphone_state, from.microphone_state),
-                "cameraState" => (&mut self.camera_state, from.camera_state),
-                "screenSharingState" => (&mut self.screen_sharing_state, from.screen_sharing_state),
-                "megaphoneState" => (&mut self.megaphone_state, from.megaphone_state),
-                "attendeesState" => (&mut self.attendees_state, from.attendees_state),
-                "cpuLimited" => (&mut self.cpu_limited, from.cpu_limited),
-                "cameraHeld" => (&mut self.camera_held, from.camera_held),
-                "microphoneHeld" => (&mut self.microphone_held, from.microphone_held),
-                _ => continue,
-            };
-            *dst = src;
-            applied.push(p.clone());
+        for (field, value) in patch.iter() {
+            match field {
+                ClientField::MicrophoneState => self.microphone_state = value,
+                ClientField::CameraState => self.camera_state = value,
+                ClientField::ScreenSharingState => self.screen_sharing_state = value,
+                ClientField::MegaphoneState => self.megaphone_state = value,
+                ClientField::AttendeesState => self.attendees_state = value,
+                ClientField::CpuLimited => self.cpu_limited = value,
+                ClientField::CameraHeld => self.camera_held = value,
+                ClientField::MicrophoneHeld => self.microphone_held = value,
+            }
+            applied.push(SpaceUserField::Client(field));
         }
         applied
     }
@@ -88,7 +216,7 @@ pub enum JoinError {
 #[derive(Debug)]
 pub enum SpaceEvent<'a> {
     UserAdded(&'a SpaceUser),
-    UserUpdated(&'a SpaceUser, &'a [String]),
+    UserUpdated(&'a SpaceUser, &'a [SpaceUserField]),
     UserRemoved(&'a str),
     /// Every member the new watcher sees.
     InitUsers(Vec<&'a SpaceUser>, &'a BTreeMap<String, String>),
@@ -279,6 +407,12 @@ impl Space {
         self.clock = clock;
     }
 
+    fn carries_voice_indicator(&self) -> bool {
+        self.properties_to_sync
+            .iter()
+            .any(|property| property == "showVoiceIndicator" || MEDIA_PROPERTIES.contains(&property.as_str()))
+    }
+
     pub fn comm(&self) -> Comm {
         self.comm
     }
@@ -405,57 +539,57 @@ impl Space {
         self.update_state(sink, |s| space_state::forget(s, id));
     }
 
-    /// A client-side update (updateSpaceUserMessage). Fields outside CLIENT_UPDATABLE are ignored.
-    pub fn update_from_client(&mut self, id: &str, from: &SpaceUser, paths: &[String], sink: &mut impl SpaceSink) {
+    pub fn update_from_client(&mut self, id: &str, patch: &ClientPatch, sink: &mut impl SpaceSink) {
         let Some(before) = self.member(id).cloned() else { return };
-        let applied = self.member_mut(id).expect("checked above").apply_client_update(from, paths);
+        let applied = self.member_mut(id).expect("checked above").apply_client_update(patch);
         if applied.is_empty() {
             return;
         }
+        let stopped_streaming = before.megaphone_state
+            && self.member(id).is_some_and(|after| !after.megaphone_state)
+            && applied.contains(&SpaceUserField::Client(ClientField::MegaphoneState));
         let changes = self.notify_updated(&before, &applied, sink);
         self.follow_lists(changes, sink);
         if self.member(id).is_some_and(|after| self.active(after) != self.active(&before)) {
             self.reconcile(id, sink);
             self.livekit_reconcile(sink);
         }
-        if applied.iter().any(|p| p == "cpuLimited") {
+        if applied.contains(&SpaceUserField::Client(ClientField::CpuLimited)) {
             self.evaluate(sink);
         }
-        if before.megaphone_state && !from.megaphone_state && applied.iter().any(|p| p == "megaphoneState") {
+        if stopped_streaming {
             self.update_state(sink, |s| space_state::stopped_streaming(s, id));
         }
     }
 
-    /// Updates that come from the player details (setPlayerDetailsMessage), not from the space.
-    pub fn update_from_details(
-        &mut self,
-        id: &str,
-        availability: Availability,
-        chat_id: Option<&str>,
-        show_voice_indicator: Option<bool>,
-        sink: &mut impl SpaceSink,
-    ) {
+    pub fn update_from_details(&mut self, id: &str, update: &DetailsUpdate, sink: &mut impl SpaceSink) {
         let Some(before) = self.member(id).cloned() else { return };
+        let carries_voice_indicator = self.carries_voice_indicator();
         let user = self.member_mut(id).expect("checked above");
-        let mut paths = Vec::new();
-        if availability != Availability::UNCHANGED && availability != user.availability {
-            user.availability = availability;
-            paths.push("availabilityStatus".to_owned());
+        let mut fields = Vec::new();
+        if update.availability != Availability::UNCHANGED && update.availability != user.availability {
+            user.availability = update.availability;
+            fields.push(SpaceUserField::Availability);
         }
-        if let Some(chat_id) = chat_id
+        if let Some(chat_id) = update.chat_id.as_deref()
             && user.chat_id.as_deref() != Some(chat_id)
         {
             user.chat_id = Some(chat_id.to_owned());
-            paths.push("chatID".to_owned());
+            fields.push(SpaceUserField::ChatId);
         }
-        if let Some(show) = show_voice_indicator
+        if carries_voice_indicator
+            && let Some(show) = update.show_voice_indicator
             && user.show_voice_indicator != show
         {
             user.show_voice_indicator = show;
-            paths.push("showVoiceIndicator".to_owned());
+            fields.push(SpaceUserField::ShowVoiceIndicator);
         }
-        if !paths.is_empty() {
-            let changes = self.notify_updated(&before, &paths, sink);
+        if let Some(textures) = &update.textures {
+            user.textures = textures.to_vec();
+            fields.push(SpaceUserField::CharacterTextures);
+        }
+        if !fields.is_empty() {
+            let changes = self.notify_updated(&before, &fields, sink);
             self.follow_lists(changes, sink);
         }
     }
@@ -467,7 +601,7 @@ impl Space {
     fn notify_updated(
         &self,
         before: &SpaceUser,
-        paths: &[String],
+        fields: &[SpaceUserField],
         sink: &mut impl SpaceSink,
     ) -> Vec<(SpaceUserId, SpaceUserId, bool)> {
         let id = before.space_user_id.as_str();
@@ -482,7 +616,7 @@ impl Space {
                 (false, false) => {}
             }
         }
-        emit(sink, &updated, SpaceEvent::UserUpdated(user, paths));
+        emit(sink, &updated, SpaceEvent::UserUpdated(user, fields));
         emit(sink, &added, SpaceEvent::UserAdded(user));
         emit(sink, &removed, SpaceEvent::UserRemoved(id));
         seen.extend(added.iter().map(|w| (w.to_string(), id.to_owned(), true)));

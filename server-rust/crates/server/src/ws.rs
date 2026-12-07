@@ -219,7 +219,12 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
             is_logged: claims.access_token.is_some(),
             ip_address,
             tags: strs("tags"),
-            textures: access["characterTextures"].as_array().into_iter().flatten().filter_map(texture_of).collect(),
+            initial_textures: access["characterTextures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(texture_of)
+                .collect(),
             companion: texture_of(&access["companionTexture"]),
             visit_card_url: access["visitCardUrl"].as_str().map(str::to_owned),
             chat_id: access["chatID"].as_str().map(str::to_owned).or(chat_id),
@@ -265,7 +270,7 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
         is_logged: claims.access_token.is_some(),
         ip_address,
         tags,
-        textures,
+        initial_textures: textures,
         companion,
         visit_card_url: None,
         chat_id: get("chatID").filter(|c| !c.is_empty()),

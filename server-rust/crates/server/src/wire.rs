@@ -8,7 +8,7 @@ use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint};
 use wa_core::geometry::{Direction, Position, Viewport};
 use wa_core::room::{Group, User};
-use wa_core::space::SpaceUser;
+use wa_core::space::{ClientField, ClientPatch, SpaceUser, SpaceUserField};
 use wa_core::user::{Availability, DetailsChange, PlayerVariable, Say, Texture};
 use wa_proto::messages as pb;
 
@@ -256,18 +256,59 @@ pub fn space_user_to(u: &SpaceUser) -> pb::SpaceUser {
     }
 }
 
-/// The client-updatable fields of a SpaceUser sent by a client.
-pub fn space_user_update_from(u: &pb::SpaceUser) -> SpaceUser {
-    SpaceUser {
-        camera_state: u.camera_state,
-        microphone_state: u.microphone_state,
-        screen_sharing_state: u.screen_sharing_state,
-        megaphone_state: u.megaphone_state,
-        attendees_state: u.attendees_state,
-        cpu_limited: u.cpu_limited,
-        camera_held: u.camera_held,
-        microphone_held: u.microphone_held,
-        ..SpaceUser::default()
+pub fn client_update_from(user: &pb::SpaceUser, paths: &[String]) -> (ClientPatch, Vec<String>) {
+    let mut fields = Vec::new();
+    let mut rejected = Vec::new();
+    for path in paths {
+        let Some(field) = ClientField::from_path(path) else {
+            rejected.push(path.clone());
+            continue;
+        };
+        let value = match field {
+            ClientField::MicrophoneState => user.microphone_state,
+            ClientField::CameraState => user.camera_state,
+            ClientField::ScreenSharingState => user.screen_sharing_state,
+            ClientField::MegaphoneState => user.megaphone_state,
+            ClientField::AttendeesState => user.attendees_state,
+            ClientField::CpuLimited => user.cpu_limited,
+            ClientField::CameraHeld => user.camera_held,
+            ClientField::MicrophoneHeld => user.microphone_held,
+        };
+        fields.push((field, value));
+    }
+    (ClientPatch::new(fields), rejected)
+}
+
+pub fn space_user_update(
+    space_name: String,
+    user: &SpaceUser,
+    fields: &[SpaceUserField],
+) -> pb::UpdateSpaceUserPusherToFrontMessage {
+    let mut masked = pb::SpaceUser { space_user_id: user.space_user_id.clone(), ..Default::default() };
+    for field in fields {
+        match field {
+            SpaceUserField::Availability => masked.availability_status = user.availability.0,
+            SpaceUserField::ChatId => masked.chat_id.clone_from(&user.chat_id),
+            SpaceUserField::ShowVoiceIndicator => masked.show_voice_indicator = user.show_voice_indicator,
+            SpaceUserField::CharacterTextures => masked.character_textures = textures_to(&user.textures),
+            SpaceUserField::Client(ClientField::MicrophoneState) => masked.microphone_state = user.microphone_state,
+            SpaceUserField::Client(ClientField::CameraState) => masked.camera_state = user.camera_state,
+            SpaceUserField::Client(ClientField::ScreenSharingState) => {
+                masked.screen_sharing_state = user.screen_sharing_state;
+            }
+            SpaceUserField::Client(ClientField::MegaphoneState) => masked.megaphone_state = user.megaphone_state,
+            SpaceUserField::Client(ClientField::AttendeesState) => masked.attendees_state = user.attendees_state,
+            SpaceUserField::Client(ClientField::CpuLimited) => masked.cpu_limited = user.cpu_limited,
+            SpaceUserField::Client(ClientField::CameraHeld) => masked.camera_held = user.camera_held,
+            SpaceUserField::Client(ClientField::MicrophoneHeld) => masked.microphone_held = user.microphone_held,
+        }
+    }
+    pb::UpdateSpaceUserPusherToFrontMessage {
+        space_name,
+        user: Some(masked),
+        update_mask: Some(prost_types::FieldMask {
+            paths: fields.iter().map(|field| field.path().to_owned()).collect(),
+        }),
     }
 }
 
@@ -470,12 +511,108 @@ mod tests {
     }
 
     #[test]
-    fn the_devices_a_status_holds_off_cross_the_wire_both_ways() {
-        let sent = pb::SpaceUser { camera_held: true, microphone_held: true, ..Default::default() };
-        let user = space_user_update_from(&sent);
-        assert!(user.camera_held && user.microphone_held);
-        let back = space_user_to(&user);
-        assert!(back.camera_held && back.microphone_held);
+    fn space_user_update_projects_only_masked_fields_and_always_keeps_the_id() {
+        let user = SpaceUser {
+            space_user_id: "room_7".into(),
+            name: "Alice".into(),
+            play_uri: "https://play/room".into(),
+            color: "#123456".into(),
+            textures: vec![Texture { id: "hat".into(), url: "/hat.png".into() }],
+            is_logged: true,
+            availability: Availability::ONLINE,
+            room_name: Some("room".into()),
+            visit_card_url: Some("/card".into()),
+            tags: vec!["admin".into()],
+            camera_state: true,
+            microphone_state: true,
+            screen_sharing_state: true,
+            megaphone_state: true,
+            uuid: "uuid".into(),
+            chat_id: Some("chat".into()),
+            show_voice_indicator: true,
+            attendees_state: true,
+            cpu_limited: true,
+            camera_held: true,
+            microphone_held: true,
+        };
+
+        for field in SpaceUserField::ALL {
+            let update = space_user_update("meeting".into(), &user, &[field]);
+            assert_eq!(update.space_name, "meeting");
+            assert_eq!(update.update_mask.unwrap().paths, [field.path()]);
+            let actual = update.user.unwrap();
+            let mut expected = pb::SpaceUser { space_user_id: user.space_user_id.clone(), ..Default::default() };
+            match field {
+                SpaceUserField::Availability => expected.availability_status = user.availability.0,
+                SpaceUserField::ChatId => expected.chat_id.clone_from(&user.chat_id),
+                SpaceUserField::ShowVoiceIndicator => expected.show_voice_indicator = user.show_voice_indicator,
+                SpaceUserField::CharacterTextures => expected.character_textures = textures_to(&user.textures),
+                SpaceUserField::Client(ClientField::MicrophoneState) => {
+                    expected.microphone_state = user.microphone_state
+                }
+                SpaceUserField::Client(ClientField::CameraState) => expected.camera_state = user.camera_state,
+                SpaceUserField::Client(ClientField::ScreenSharingState) => {
+                    expected.screen_sharing_state = user.screen_sharing_state;
+                }
+                SpaceUserField::Client(ClientField::MegaphoneState) => expected.megaphone_state = user.megaphone_state,
+                SpaceUserField::Client(ClientField::AttendeesState) => expected.attendees_state = user.attendees_state,
+                SpaceUserField::Client(ClientField::CpuLimited) => expected.cpu_limited = user.cpu_limited,
+                SpaceUserField::Client(ClientField::CameraHeld) => expected.camera_held = user.camera_held,
+                SpaceUserField::Client(ClientField::MicrophoneHeld) => expected.microphone_held = user.microphone_held,
+            }
+            assert_eq!(actual, expected, "only {} should be projected", field.path());
+        }
+
+        let empty = space_user_update("meeting".into(), &user, &[]);
+        assert_eq!(empty.update_mask.unwrap().paths, Vec::<String>::new());
+        assert_eq!(empty.user.unwrap(), pb::SpaceUser { space_user_id: user.space_user_id, ..Default::default() });
+    }
+
+    #[test]
+    fn client_space_updates_apply_all_writable_fields_and_report_rejected_paths() {
+        let sent = pb::SpaceUser {
+            camera_state: true,
+            microphone_state: true,
+            screen_sharing_state: true,
+            megaphone_state: true,
+            attendees_state: true,
+            cpu_limited: true,
+            camera_held: true,
+            microphone_held: true,
+            name: "forged name".into(),
+            availability_status: Availability::BUSY.0,
+            ..Default::default()
+        };
+        let paths = [
+            "microphoneState",
+            "cameraState",
+            "screenSharingState",
+            "megaphoneState",
+            "attendeesState",
+            "cpuLimited",
+            "cameraHeld",
+            "microphoneHeld",
+            "availabilityStatus",
+            "name",
+            "unknownField",
+        ]
+        .map(str::to_owned);
+        let (patch, rejected) = client_update_from(&sent, &paths);
+
+        assert_eq!(
+            patch.iter().collect::<Vec<_>>(),
+            [
+                (ClientField::MicrophoneState, true),
+                (ClientField::CameraState, true),
+                (ClientField::ScreenSharingState, true),
+                (ClientField::MegaphoneState, true),
+                (ClientField::AttendeesState, true),
+                (ClientField::CpuLimited, true),
+                (ClientField::CameraHeld, true),
+                (ClientField::MicrophoneHeld, true),
+            ]
+        );
+        assert_eq!(rejected, ["availabilityStatus", "name", "unknownField"]);
     }
 
     #[test]

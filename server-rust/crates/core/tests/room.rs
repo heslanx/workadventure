@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use wa_core::geometry::{Position, Viewport};
 use wa_core::room::{Clock, Event, GroupId, JoinRequest, Room, RoomConfig, Sink, UserId};
-use wa_core::user::{Availability, DetailsChange, Profile};
+use wa_core::user::{AVATAR_VARIABLE, Availability, AvatarTextures, DetailsChange, PlayerVariable, Profile, Texture};
 use wa_core::viewer_budget::ViewerLimits;
 
 struct FixedClock;
@@ -57,6 +57,36 @@ impl Log {
     }
     fn for_user(&self, id: UserId) -> Vec<&str> {
         self.0.iter().filter(|(r, _)| r.contains(&id)).map(|(_, t)| t.as_str()).collect()
+    }
+}
+
+struct AvatarJoined {
+    recipients: Vec<UserId>,
+    user_id: UserId,
+    textures: Vec<Texture>,
+    variables: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct AvatarLog {
+    details: Vec<(Vec<UserId>, UserId, Option<PlayerVariable>)>,
+    joined: Vec<AvatarJoined>,
+}
+
+impl Sink for AvatarLog {
+    fn emit(&mut self, recipients: &[UserId], event: Event<'_>) {
+        let mut recipients = recipients.to_vec();
+        recipients.sort_unstable();
+        match event {
+            Event::DetailsUpdated(id, change) => self.details.push((recipients, id, change.variable.clone())),
+            Event::UserJoined(user) => self.joined.push(AvatarJoined {
+                recipients,
+                user_id: user.id,
+                textures: user.profile.textures.clone(),
+                variables: user.appearance.variables.clone(),
+            }),
+            _ => {}
+        }
     }
 }
 
@@ -219,6 +249,85 @@ fn viewer_budget_filters_moves_flushes_the_latest_position_and_sends_stops_and_l
     log.take();
     room.leave(reduced, &mut log);
     assert_eq!(log.for_user(viewer), vec![format!("userLeft {reduced}")]);
+}
+
+#[test]
+fn avatar_updates_store_the_public_variable_and_refresh_snapshots_at_the_utf16_limit() {
+    let mut room = room();
+    let mut log = AvatarLog::default();
+    let target = join(&mut room, &mut Log::default(), "target", at(100, 100));
+    let viewer = join(&mut room, &mut Log::default(), "viewer", at(130, 100));
+
+    let empty = AvatarTextures::new(vec![Texture { id: "x".into(), url: String::new() }]).unwrap();
+    let empty_length = empty.to_json().encode_utf16().count();
+    let url = "x".repeat(16_384 - empty_length);
+    let at_limit = AvatarTextures::new(vec![Texture { id: "x".into(), url }]).unwrap();
+    let value = at_limit.to_json();
+    assert_eq!(value.encode_utf16().count(), 16_384);
+    let expected_textures = at_limit.as_slice().to_vec();
+
+    room.update_avatar(target, at_limit, &mut log);
+
+    assert_eq!(room.user(target).unwrap().appearance.variables[AVATAR_VARIABLE], value);
+    assert_eq!(room.user(target).unwrap().profile.textures, expected_textures);
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [viewer]);
+    assert_eq!(log.details[0].1, target);
+    let variable = log.details[0].2.as_ref().unwrap();
+    assert_eq!(variable.name, AVATAR_VARIABLE);
+    assert_eq!(variable.value, value);
+    assert!(variable.public);
+    assert!(!variable.persist);
+    assert_eq!(variable.ttl, None);
+    assert_eq!(variable.scope, 0);
+    assert_eq!(log.joined.len(), 1);
+    assert_eq!(log.joined[0].recipients, [viewer]);
+    assert_eq!(log.joined[0].user_id, target);
+    assert_eq!(log.joined[0].textures, expected_textures);
+    assert_eq!(log.joined[0].variables.get(AVATAR_VARIABLE), Some(&value));
+
+    log = AvatarLog::default();
+    let too_long =
+        AvatarTextures::new(vec![Texture { id: "x".into(), url: "x".repeat(16_384 - empty_length + 1) }]).unwrap();
+    let too_long_value = too_long.to_json();
+    assert_eq!(too_long_value.encode_utf16().count(), 16_385);
+
+    room.update_avatar(target, too_long, &mut log);
+
+    assert_eq!(room.user(target).unwrap().appearance.variables[AVATAR_VARIABLE], too_long_value);
+    assert_eq!(room.user(target).unwrap().profile.textures, expected_textures);
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [viewer]);
+    assert_eq!(log.details[0].2.as_ref().unwrap().value, too_long_value);
+    assert!(log.joined.is_empty());
+}
+
+#[test]
+fn avatar_updates_only_reach_viewer_budget_peers_who_already_know_the_user() {
+    let (mut room, _) = room_with_budget(1, 1);
+    let mut log = AvatarLog::default();
+    let target = join(&mut room, &mut Log::default(), "target", at(100, 500));
+    let nearby = join(&mut room, &mut Log::default(), "nearby", at(120, 500));
+    let far = join(&mut room, &mut Log::default(), "far", at(900, 500));
+    let far_peer = join(&mut room, &mut Log::default(), "far-peer", at(880, 500));
+    room.set_viewer_origin(nearby, (120, 500));
+    room.set_viewer_origin(far, (900, 500));
+    room.set_viewer_origin(far_peer, (880, 500));
+    room.tick_viewer_budgets(&mut Log::default());
+
+    room.update_avatar(
+        target,
+        AvatarTextures::new(vec![Texture { id: "hat".into(), url: "/hat.png".into() }]).unwrap(),
+        &mut log,
+    );
+
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [nearby]);
+    assert_eq!(log.details[0].1, target);
+    assert_eq!(log.joined.len(), 1);
+    assert_eq!(log.joined[0].recipients, [nearby]);
+    assert_eq!(log.joined[0].user_id, target);
+    assert!(!log.details[0].0.contains(&far));
 }
 
 #[test]

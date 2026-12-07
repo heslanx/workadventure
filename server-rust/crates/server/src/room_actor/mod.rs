@@ -11,7 +11,7 @@ use wa_core::areas::{self, AreaVariables, VarKey};
 use wa_core::geometry::{Position, Viewport};
 use wa_core::room::{Clock, Event, JoinRequest, Room, Sink, UserId};
 use wa_core::social::{FollowMsg, Follows, Invitations};
-use wa_core::user::DetailsChange;
+use wa_core::user::{AvatarTextures, DetailsChange};
 use wa_core::variables::{RoomVariables, VariableError, Writer};
 use wa_core::wam::{Edit, Editor, History, Wam};
 use wa_proto::messages as pb;
@@ -67,6 +67,10 @@ pub enum RoomCmd {
     Details {
         user: UserId,
         change: DetailsChange,
+    },
+    Avatar {
+        user: UserId,
+        textures: AvatarTextures,
     },
     /// Where is that player? (askPositionMessage: walk to them, or locate them.)
     AskPosition {
@@ -673,6 +677,9 @@ impl RoomActor {
                     }
                 }
                 self.room.update_details(user, change, &mut Fanout::new(&mut self.sessions));
+            }
+            RoomCmd::Avatar { user, textures } => {
+                self.room.update_avatar(user, textures, &mut Fanout::new(&mut self.sessions));
             }
             RoomCmd::AskPosition { user, target_uuid, target_id, locate } => {
                 let (Some(target), Some(session)) = (self.room.find(&target_uuid, target_id), self.sessions.get(&user))
