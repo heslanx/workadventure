@@ -545,33 +545,9 @@ impl RoomActor {
     }
 
     async fn handle(&mut self, cmd: RoomCmd) {
-        use pb::server_to_client_message::Message as Top;
         match cmd {
-            RoomCmd::Connect { session } => {
-                let commands = self.map.as_ref().map_or_else(Vec::new, |m| {
-                    let latest = m.wam.as_ref().and_then(Wam::last_command_id);
-                    m.history.after(session.info.last_command_id.as_deref(), latest).into_iter().cloned().collect()
-                });
-                session.push(wire::direct(Top::RoomConnectedMessage(pb::RoomConnectedMessage {
-                    edit_map_commands_array_message: Some(pb::EditMapCommandsArrayMessage {
-                        edit_map_commands: commands,
-                    }),
-                    tag: session.info.tags.clone(),
-                    // The front keeps a player out of the areas it may not enter unless it edits the map (93fe50b5d7).
-                    can_edit: session.info.can_edit,
-                })));
-            }
-            RoomCmd::Edit { session, command } => {
-                let outcomes = match &mut self.map {
-                    Some(m) => m.submit(Pending::Edit { session, command }),
-                    None => vec![Outcome::Edited {
-                        session,
-                        id: command.id,
-                        result: Err("This self.map cannot be edited".to_owned()),
-                    }],
-                };
-                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
-            }
+            RoomCmd::Connect { session } => self.handle_connect(session),
+            RoomCmd::Edit { session, command } => self.handle_edit(session, command),
             cmd @ (RoomCmd::SetAreaVariable { .. } | RoomCmd::Event { .. } | RoomCmd::Variable { .. }) => {
                 self.variables(cmd).await
             }
@@ -590,103 +566,11 @@ impl RoomActor {
                 let wam = self.map.as_ref().and_then(|m| m.wam.as_ref());
                 let _ = reply.send(wam.and_then(|w| w.livekit_room_admin_tag(&self.url, &space)));
             }
-            RoomCmd::MapFiles(change) => {
-                let Some(m) = self.map.as_mut().filter(|m| change.concerns(&m.rel)) else { return };
-                match change {
-                    // The users are asked to reload: the file they have is not the one the room now uses.
-                    MapChange::Replaced(_) => {
-                        let outcomes = m.submit(Pending::Load);
-                        deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
-                    }
-                    // Like the back: deleteMapMessage, then the connection closes ("Map was deleted.").
-                    MapChange::Deleted(_) => {
-                        m.wam = None;
-                        m.queue.clear();
-                        let frame = wire::direct(Top::DeleteMapMessage(pb::DeleteMapMessage {}));
-                        for s in self.sessions.values() {
-                            s.push(frame.clone());
-                            s.end_after_queued();
-                        }
-                    }
-                }
-            }
+            RoomCmd::MapFiles(change) => self.handle_map_files(change),
             RoomCmd::Join { session, request, player_variables } => {
-                if session.is_ended() {
-                    return;
-                }
-                let at = (f64::from(request.position.x), f64::from(request.position.y));
-                let from = request
-                    .profile
-                    .tab_id
-                    .as_deref()
-                    .and_then(|tab| self.room.position_of_tab(&request.profile.uuid, tab));
-                let changes = self.variables.moved(from, Some(at));
-                let current = self
-                    .variables
-                    .all()
-                    .map(|((area, property, key), value)| pb::AreaPropertyVariableMessage {
-                        area_id: area.clone(),
-                        property_id: property.clone(),
-                        key: key.clone(),
-                        value: value.clone(),
-                    })
-                    .collect();
-                let readable = self
-                    .room_vars
-                    .readable(&session.info.tags)
-                    .into_iter()
-                    .map(|(name, value)| pb::VariableMessage { name, value })
-                    .collect();
-                let joining = session.clone();
-                let joined = self.room.join(
-                    request,
-                    &mut Fanout {
-                        sessions: &mut self.sessions,
-                        joining: Some(session.clone()),
-                        variables: current,
-                        room_variables: readable,
-                        items: self
-                            .items
-                            .iter()
-                            .map(|(id, state)| pb::ItemStateMessage { item_id: *id, state_json: state.clone() })
-                            .collect(),
-                        player_variables,
-                    },
-                );
-                if let Some(warning) = self.map_warning {
-                    joining.push(wire::sub(pb::sub_message::Message::ErrorMessage(pb::ErrorMessage {
-                        message: warning.to_owned(),
-                    })));
-                }
-                Fanout::new(&mut self.sessions).variables(changes);
-                if joined.duplicate {
-                    session.push(wire::direct(pb::server_to_client_message::Message::DuplicateUserConnectedMessage(
-                        pb::DuplicateUserConnectedMessage {},
-                    )));
-                }
-                if let Some(old) = joined.replaced.and_then(|id| self.remove_session(id)) {
-                    old.end();
-                }
-                METRICS.room_client_joined(&self.url);
-                if !self.admins.is_empty() {
-                    let name = self.room.user(joined.user_id).map(|u| u.profile.name.clone()).unwrap_or_default();
-                    tell_admins(&mut self.admins, &member_join(&session.info, &name, &self.url));
-                }
+                self.handle_join(session, request, player_variables)
             }
-            RoomCmd::Leave { session } => {
-                let Some(user) = session.user_id() else { return };
-                let changes = self.variables.moved(self.room.position_of(user), None);
-                send_follow(self.follows.left(user), &self.sessions);
-                self.room.leave(user, &mut Fanout::new(&mut self.sessions));
-                Fanout::new(&mut self.sessions).variables(changes);
-                if self.remove_session(user).is_some() {
-                    tell_admins(
-                        &mut self.admins,
-                        &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}})
-                            .to_string(),
-                    );
-                }
-            }
+            RoomCmd::Leave { session } => self.handle_leave(session),
             RoomCmd::Move { user, position, viewport } => {
                 let from = self.room.position_of(user);
                 let mut out = Fanout::new(&mut self.sessions);
@@ -707,45 +591,179 @@ impl RoomActor {
             RoomCmd::Viewport { user, viewport } => {
                 self.room.set_viewport(user, viewport, &mut Fanout::new(&mut self.sessions));
             }
-            RoomCmd::Details { user, change } => {
-                // A persisted variable reaches the player's other tabs, as their own (updateDataUserSameUUID).
-                if change.variable.as_ref().is_some_and(|v| v.persist)
-                    && let Some(uuid) = self.room.user(user).map(|u| u.profile.uuid.clone())
-                {
-                    let update = pb::SetPlayerDetailsMessage {
-                        set_variable: wire::details_to(&change).set_variable,
-                        ..Default::default()
-                    };
-                    for brother in self.room.ids_of(&uuid).into_iter().filter(|b| *b != user) {
-                        if let Some(s) = self.sessions.get(&brother) {
-                            s.push(wire::sub(pb::sub_message::Message::PlayerDetailsUpdatedMessage(
-                                pb::PlayerDetailsUpdatedMessage { user_id: brother, details: Some(update.clone()) },
-                            )));
-                        }
-                    }
-                }
-                self.room.update_details(user, change, &mut Fanout::new(&mut self.sessions));
-            }
+            RoomCmd::Details { user, change } => self.handle_details(user, change),
             RoomCmd::Avatar { user, textures } => {
                 self.room.update_avatar(user, textures, &mut Fanout::new(&mut self.sessions));
             }
             RoomCmd::AskPosition { user, target_uuid, target_id, locate } => {
-                let (Some(target), Some(session)) = (self.room.find(&target_uuid, target_id), self.sessions.get(&user))
-                else {
-                    return;
-                };
-                let position = Some(wire::position_to(&target.position));
-                session.push(wire::direct(if locate {
-                    Top::LocatePositionMessage(pb::LocatePositionMessage {
-                        position,
-                        user_id: target.id,
-                        user_uuid: target.profile.uuid.clone(),
-                    })
-                } else {
-                    Top::MoveToPositionMessage(pb::MoveToPositionMessage { position })
-                }));
+                self.handle_ask_position(user, &target_uuid, target_id, locate);
             }
         }
+    }
+
+    fn handle_connect(&self, session: Arc<Session>) {
+        let commands = self.map.as_ref().map_or_else(Vec::new, |m| {
+            let latest = m.wam.as_ref().and_then(Wam::last_command_id);
+            m.history.after(session.info.last_command_id.as_deref(), latest).into_iter().cloned().collect()
+        });
+        session.push(wire::direct(pb::server_to_client_message::Message::RoomConnectedMessage(
+            pb::RoomConnectedMessage {
+                edit_map_commands_array_message: Some(pb::EditMapCommandsArrayMessage { edit_map_commands: commands }),
+                tag: session.info.tags.clone(),
+                // The front keeps a player out of the areas it may not enter unless it edits the map (93fe50b5d7).
+                can_edit: session.info.can_edit,
+            },
+        )));
+    }
+
+    fn handle_edit(&mut self, session: Arc<Session>, command: pb::EditMapCommandMessage) {
+        let outcomes = match &mut self.map {
+            Some(m) => m.submit(Pending::Edit { session, command }),
+            None => vec![Outcome::Edited {
+                session,
+                id: command.id,
+                result: Err("This self.map cannot be edited".to_owned()),
+            }],
+        };
+        deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+    }
+
+    fn handle_map_files(&mut self, change: MapChange) {
+        let Some(m) = self.map.as_mut().filter(|m| change.concerns(&m.rel)) else { return };
+        match change {
+            // The users are asked to reload: the file they have is not the one the room now uses.
+            MapChange::Replaced(_) => {
+                let outcomes = m.submit(Pending::Load);
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+            }
+            // Like the back: deleteMapMessage, then the connection closes ("Map was deleted.").
+            MapChange::Deleted(_) => {
+                m.wam = None;
+                m.queue.clear();
+                let frame =
+                    wire::direct(pb::server_to_client_message::Message::DeleteMapMessage(pb::DeleteMapMessage {}));
+                for s in self.sessions.values() {
+                    s.push(frame.clone());
+                    s.end_after_queued();
+                }
+            }
+        }
+    }
+
+    fn handle_join(
+        &mut self,
+        session: Arc<Session>,
+        request: wa_core::room::JoinRequest,
+        player_variables: Vec<pb::VariableMessage>,
+    ) {
+        if session.is_ended() {
+            return;
+        }
+        let at = (f64::from(request.position.x), f64::from(request.position.y));
+        let from =
+            request.profile.tab_id.as_deref().and_then(|tab| self.room.position_of_tab(&request.profile.uuid, tab));
+        let changes = self.variables.moved(from, Some(at));
+        let current = self
+            .variables
+            .all()
+            .map(|((area, property, key), value)| pb::AreaPropertyVariableMessage {
+                area_id: area.clone(),
+                property_id: property.clone(),
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        let readable = self
+            .room_vars
+            .readable(&session.info.tags)
+            .into_iter()
+            .map(|(name, value)| pb::VariableMessage { name, value })
+            .collect();
+        let joining = session.clone();
+        let joined = self.room.join(
+            request,
+            &mut Fanout {
+                sessions: &mut self.sessions,
+                joining: Some(session.clone()),
+                variables: current,
+                room_variables: readable,
+                items: self
+                    .items
+                    .iter()
+                    .map(|(id, state)| pb::ItemStateMessage { item_id: *id, state_json: state.clone() })
+                    .collect(),
+                player_variables,
+            },
+        );
+        if let Some(warning) = self.map_warning {
+            joining.push(wire::sub(pb::sub_message::Message::ErrorMessage(pb::ErrorMessage {
+                message: warning.to_owned(),
+            })));
+        }
+        Fanout::new(&mut self.sessions).variables(changes);
+        if joined.duplicate {
+            session.push(wire::direct(pb::server_to_client_message::Message::DuplicateUserConnectedMessage(
+                pb::DuplicateUserConnectedMessage {},
+            )));
+        }
+        if let Some(old) = joined.replaced.and_then(|id| self.remove_session(id)) {
+            old.end();
+        }
+        METRICS.room_client_joined(&self.url);
+        if !self.admins.is_empty() {
+            let name = self.room.user(joined.user_id).map(|u| u.profile.name.clone()).unwrap_or_default();
+            tell_admins(&mut self.admins, &member_join(&session.info, &name, &self.url));
+        }
+    }
+
+    fn handle_leave(&mut self, session: Arc<Session>) {
+        let Some(user) = session.user_id() else { return };
+        let changes = self.variables.moved(self.room.position_of(user), None);
+        send_follow(self.follows.left(user), &self.sessions);
+        self.room.leave(user, &mut Fanout::new(&mut self.sessions));
+        Fanout::new(&mut self.sessions).variables(changes);
+        if self.remove_session(user).is_some() {
+            tell_admins(
+                &mut self.admins,
+                &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}}).to_string(),
+            );
+        }
+    }
+
+    fn handle_details(&mut self, user: UserId, change: wa_core::user::DetailsChange) {
+        // A persisted variable reaches the player's other tabs, as their own (updateDataUserSameUUID).
+        if change.variable.as_ref().is_some_and(|v| v.persist)
+            && let Some(uuid) = self.room.user(user).map(|u| u.profile.uuid.clone())
+        {
+            let update = pb::SetPlayerDetailsMessage {
+                set_variable: wire::details_to(&change).set_variable,
+                ..Default::default()
+            };
+            for brother in self.room.ids_of(&uuid).into_iter().filter(|b| *b != user) {
+                if let Some(s) = self.sessions.get(&brother) {
+                    s.push(wire::sub(pb::sub_message::Message::PlayerDetailsUpdatedMessage(
+                        pb::PlayerDetailsUpdatedMessage { user_id: brother, details: Some(update.clone()) },
+                    )));
+                }
+            }
+        }
+        self.room.update_details(user, change, &mut Fanout::new(&mut self.sessions));
+    }
+
+    fn handle_ask_position(&self, user: UserId, target_uuid: &str, target_id: Option<i32>, locate: bool) {
+        let (Some(target), Some(session)) = (self.room.find(target_uuid, target_id), self.sessions.get(&user)) else {
+            return;
+        };
+        let position = Some(wire::position_to(&target.position));
+        session.push(wire::direct(if locate {
+            pb::server_to_client_message::Message::LocatePositionMessage(pb::LocatePositionMessage {
+                position,
+                user_id: target.id,
+                user_uuid: target.profile.uuid.clone(),
+            })
+        } else {
+            pb::server_to_client_message::Message::MoveToPositionMessage(pb::MoveToPositionMessage { position })
+        }));
     }
 
     /// Group metrics, from the counters of the core.

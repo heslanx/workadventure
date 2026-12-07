@@ -9,6 +9,7 @@ use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint};
 use wa_core::geometry::{Direction, Position, Viewport};
 use wa_core::room::{Group, User};
 use wa_core::space::{ClientField, ClientPatch, SpaceUser, SpaceUserField};
+use wa_core::space_state::StateQuery;
 use wa_core::user::{Availability, DetailsChange, PlayerVariable, Say, Texture};
 use wa_proto::messages as pb;
 
@@ -448,6 +449,38 @@ pub fn edit_from(m: &pb::edit_map_message::Message) -> Option<wa_core::wam::Edit
             }
         }
         _ => return None,
+    })
+}
+
+/// The protobuf query, in core terms. Recording needs a configured recorder, which this server does not have:
+/// the pusher refuses it before the back (canRecord).
+pub(crate) fn state_query(query: Option<pb::space_state_query::Query>) -> Result<StateQuery, &'static str> {
+    use pb::space_state_query::Query as Q;
+    Ok(match query.ok_or("SpaceStateQuery has no query")? {
+        Q::RaiseHand(q) => StateQuery::RaiseHand(q.raised),
+        Q::LowerHand(q) => StateQuery::LowerHand(q.target_space_user_id),
+        Q::GiveFloor(q) => StateQuery::GiveFloor(q.target_space_user_id),
+        Q::RevokeFloor(q) => StateQuery::RevokeFloor(q.target_space_user_id),
+        Q::StartRecording(_) | Q::StopRecording(_) => return Err("You are not allowed to record"),
+        Q::CreatePoll(q) => StateQuery::CreatePoll {
+            question: q.question,
+            kind: q.kind,
+            answers: q.answers,
+            max_selections: q.max_selections,
+        },
+        Q::VotePoll(q) => StateQuery::VotePoll { poll_id: q.poll_id, answer_ids: q.answer_ids },
+        Q::ClosePoll(q) => StateQuery::ClosePoll { poll_id: q.poll_id, closing_message: q.closing_message },
+        Q::DeletePoll(q) => StateQuery::DeletePoll(q.poll_id),
+        Q::AskQuestion(q) => StateQuery::AskQuestion(q.body),
+        Q::UpvoteQuestion(q) => StateQuery::UpvoteQuestion { question_id: q.question_id, upvoted: q.upvoted },
+        Q::AnswerQuestion(q) => StateQuery::AnswerQuestion(q.question_id),
+        Q::DeleteQuestion(q) => StateQuery::DeleteQuestion(q.question_id),
+        Q::SetKind(q) => StateQuery::SetKind(q.kind),
+        // Screen annotations (master efb70df99d): not ported yet, refused explicitly rather than half-applied.
+        Q::SetScreenAnnotationOthersAllowed(_)
+        | Q::UpsertScreenAnnotation(_)
+        | Q::RemoveScreenAnnotation(_)
+        | Q::ClearScreenAnnotations(_) => return Err("Screen annotations are not supported by this server yet"),
     })
 }
 

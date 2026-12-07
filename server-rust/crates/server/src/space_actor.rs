@@ -7,7 +7,6 @@ use std::sync::Arc;
 use wa_core::space::{
     ClientPatch, DetailsUpdate, FilterType, JoinError, MediaConfig, Space, SpaceEvent, SpaceSink, SpaceUser,
 };
-use wa_core::space_state::StateQuery;
 use wa_proto::messages as pb;
 
 use crate::AppState;
@@ -97,6 +96,54 @@ struct AwaitingCredentials {
     queued: VecDeque<SpaceCmd>,
 }
 
+impl AwaitingCredentials {
+    fn spawn(admin: Arc<crate::admin_api::AdminApi>, play_uri: String, first_cmd: SpaceCmd) -> Self {
+        let task = tokio::spawn(async move { admin.livekit_credentials(&play_uri).await });
+        let mut queued = VecDeque::new();
+        queued.push_back(first_cmd);
+        Self { task, queued }
+    }
+
+    fn queue(&mut self, cmd: SpaceCmd) {
+        match &cmd {
+            SpaceCmd::Leave { session, id, query_id } => {
+                self.queued.retain(|queued| {
+                    !matches!(queued, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
+                });
+                if let Some(query_id) = query_id {
+                    session.push(wire::answer(
+                        *query_id,
+                        pb::answer_message::Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {}),
+                    ));
+                }
+            }
+            _ => self.queued.push_back(cmd),
+        }
+    }
+
+    fn finish(
+        self,
+        result: Result<Result<crate::admin_types::LivekitCredentials, String>, tokio::task::JoinError>,
+        media_config: &mut MediaConfig,
+        media: &mut Media,
+    ) -> VecDeque<SpaceCmd> {
+        match result {
+            Ok(Ok(credentials)) => {
+                *media_config = media_config.with_world_threshold(credentials.max_users_for_webrtc);
+                media.livekit = Some(Livekit {
+                    host: credentials.livekit_host.trim_end_matches('/').to_owned(),
+                    key: credentials.livekit_api_key,
+                    secret: credentials.livekit_api_secret,
+                });
+            }
+            Ok(Err(error)) => tracing::error!(%error, "the admin did not give LiveKit credentials"),
+            Err(error) => tracing::error!(%error, "the LiveKit credential task failed"),
+        }
+        media_config.livekit = media.livekit.is_some();
+        self.queued
+    }
+}
+
 pub type SpaceHandle = tokio::sync::mpsc::Sender<SpaceCmd>;
 
 #[derive(Clone)]
@@ -122,38 +169,6 @@ pub fn get_or_spawn(app: &AppState, key: &str, local_name: &str) -> SpaceHandle 
         let (tx, rx) = tokio::sync::mpsc::channel(MAILBOX);
         tokio::spawn(run(key.to_owned(), local_name.to_owned(), rx, app.clone()));
         tx
-    })
-}
-
-/// The protobuf query, in core terms. Recording needs a configured recorder, which this server does not have:
-/// the pusher refuses it before the back (canRecord).
-fn state_query(query: Option<pb::space_state_query::Query>) -> Result<StateQuery, &'static str> {
-    use pb::space_state_query::Query as Q;
-    Ok(match query.ok_or("SpaceStateQuery has no query")? {
-        Q::RaiseHand(q) => StateQuery::RaiseHand(q.raised),
-        Q::LowerHand(q) => StateQuery::LowerHand(q.target_space_user_id),
-        Q::GiveFloor(q) => StateQuery::GiveFloor(q.target_space_user_id),
-        Q::RevokeFloor(q) => StateQuery::RevokeFloor(q.target_space_user_id),
-        Q::StartRecording(_) | Q::StopRecording(_) => return Err("You are not allowed to record"),
-        Q::CreatePoll(q) => StateQuery::CreatePoll {
-            question: q.question,
-            kind: q.kind,
-            answers: q.answers,
-            max_selections: q.max_selections,
-        },
-        Q::VotePoll(q) => StateQuery::VotePoll { poll_id: q.poll_id, answer_ids: q.answer_ids },
-        Q::ClosePoll(q) => StateQuery::ClosePoll { poll_id: q.poll_id, closing_message: q.closing_message },
-        Q::DeletePoll(q) => StateQuery::DeletePoll(q.poll_id),
-        Q::AskQuestion(q) => StateQuery::AskQuestion(q.body),
-        Q::UpvoteQuestion(q) => StateQuery::UpvoteQuestion { question_id: q.question_id, upvoted: q.upvoted },
-        Q::AnswerQuestion(q) => StateQuery::AnswerQuestion(q.question_id),
-        Q::DeleteQuestion(q) => StateQuery::DeleteQuestion(q.question_id),
-        Q::SetKind(q) => StateQuery::SetKind(q.kind),
-        // Screen annotations (master efb70df99d): not ported yet, refused explicitly rather than half-applied.
-        Q::SetScreenAnnotationOthersAllowed(_)
-        | Q::UpsertScreenAnnotation(_)
-        | Q::RemoveScreenAnnotation(_)
-        | Q::ClearScreenAnnotations(_) => return Err("Screen annotations are not supported by this server yet"),
     })
 }
 
@@ -228,6 +243,23 @@ impl Out<'_> {
         }));
         self.send(&[receiver], &frame);
     }
+    fn private_all(&self, to: &[&str], sender: &SpaceUser, event: impl Fn() -> pb::private_space_event::Event) {
+        for r in to {
+            self.private(r, sender, event());
+        }
+    }
+
+    fn spawn_livekit_room(&self, open: bool) {
+        // Off the actor: invitations do not wait for it (the server creates a room on first join too).
+        let Some(lk) = self.media.livekit.clone() else { return };
+        let room = self.media.room.clone();
+        tokio::spawn(async move {
+            let done = if open { lk.create_room(&room).await } else { lk.delete_room(&room).await };
+            if let Err(e) = done {
+                tracing::warn!(%room, open, error = %e, "LiveKit room call failed");
+            }
+        });
+    }
 }
 
 impl SpaceSink for Out<'_> {
@@ -276,75 +308,48 @@ impl SpaceSink for Out<'_> {
             })),
             SpaceEvent::Switch(user, comm) => {
                 let strategy = comm.name().to_owned();
-                self.private(&user.space_user_id, user, P::SwitchMessage(pb::SwitchMessage { strategy }));
-                return;
+                return self.private(&user.space_user_id, user, P::SwitchMessage(pb::SwitchMessage { strategy }));
             }
             SpaceEvent::FinalizeSwitch(user, comm) => {
                 let strategy = comm.name().to_owned();
-                self.private(
+                return self.private(
                     &user.space_user_id,
                     user,
                     P::FinalizeSwitchMessage(pb::FinalizeSwitchMessage { strategy }),
                 );
-                return;
             }
             SpaceEvent::LivekitInvite(user) => {
                 let Some(lk) = &self.media.livekit else { return };
                 let token = lk.participant_token(&self.media.room, &user.space_user_id, &user.name, &user.uuid);
                 let invitation = pb::LivekitInvitationMessage { token, server_url: lk.server_url() };
-                self.private(&user.space_user_id, user, P::LivekitInvitationMessage(invitation));
-                return;
+                return self.private(&user.space_user_id, user, P::LivekitInvitationMessage(invitation));
             }
             SpaceEvent::LivekitDisconnect(user) => {
-                self.private(&user.space_user_id, user, P::LivekitDisconnectMessage(pb::LivekitDisconnectMessage {}));
-                return;
+                return self.private(
+                    &user.space_user_id,
+                    user,
+                    P::LivekitDisconnectMessage(pb::LivekitDisconnectMessage {}),
+                );
             }
-            SpaceEvent::StopEgress(egress_id) => {
-                self.media.stop_egress(egress_id);
-                return;
-            }
+            SpaceEvent::StopEgress(egress_id) => return self.media.stop_egress(egress_id),
             SpaceEvent::RecordingUnexpectedlyStopped(user) => {
                 let stopped = P::RecordingUnexpectedlyStoppedMessage(pb::RecordingUnexpectedlyStoppedPrivateMessage {});
-                self.private(&user.space_user_id, user, stopped);
-                return;
+                return self.private(&user.space_user_id, user, stopped);
             }
-            SpaceEvent::LivekitRoom(open) => {
-                // Off the actor: invitations do not wait for it (the server creates a room on first join too).
-                let Some(lk) = self.media.livekit.clone() else { return };
-                let room = self.media.room.clone();
-                tokio::spawn(async move {
-                    let done = if open { lk.create_room(&room).await } else { lk.delete_room(&room).await };
-                    if let Err(e) = done {
-                        tracing::warn!(%room, open, error = %e, "LiveKit room call failed");
-                    }
-                });
-                return;
-            }
+            SpaceEvent::LivekitRoom(open) => return self.spawn_livekit_room(open),
             SpaceEvent::WebRtcStart { sender, initiator, connection_id } => {
-                for r in to {
-                    self.private(
-                        r,
-                        sender,
-                        P::WebRtcStartMessage(pb::WebRtcStartMessage {
-                            user_id: sender.space_user_id.clone(),
-                            initiator,
-                            connection_id: connection_id.to_owned(),
-                        }),
-                    );
-                }
-                return;
+                return self.private_all(to, sender, || {
+                    P::WebRtcStartMessage(pb::WebRtcStartMessage {
+                        user_id: sender.space_user_id.clone(),
+                        initiator,
+                        connection_id: connection_id.to_owned(),
+                    })
+                });
             }
             SpaceEvent::WebRtcDisconnect(sender) => {
-                for r in to {
-                    self.private(
-                        r,
-                        sender,
-                        P::WebRtcDisconnectMessage(pb::WebRtcDisconnectMessage {
-                            user_id: sender.space_user_id.clone(),
-                        }),
-                    );
-                }
-                return;
+                return self.private_all(to, sender, || {
+                    P::WebRtcDisconnectMessage(pb::WebRtcDisconnectMessage { user_id: sender.space_user_id.clone() })
+                });
             }
         };
         self.send(to, &frame);
@@ -397,20 +402,7 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                 }, if credentials_pending => {
                     credentials_loaded = true;
                     let awaiting = awaiting_credentials.take().expect("credential fetch completed");
-                    match result {
-                        Ok(Ok(credentials)) => {
-                            media_config = media_config.with_world_threshold(credentials.max_users_for_webrtc);
-                            media.livekit = Some(Livekit {
-                                host: credentials.livekit_host.trim_end_matches('/').to_owned(),
-                                key: credentials.livekit_api_key,
-                                secret: credentials.livekit_api_secret,
-                            });
-                        }
-                        Ok(Err(error)) => tracing::error!(%error, "the admin did not give LiveKit credentials"),
-                        Err(error) => tracing::error!(%error, "the LiveKit credential task failed"),
-                    }
-                    media_config.livekit = media.livekit.is_some();
-                    backlog = awaiting.queued;
+                    backlog = awaiting.finish(result, &mut media_config, &mut media);
                     continue;
                 }
                 cmd = mailbox.recv(), if can_receive => match cmd {
@@ -435,29 +427,14 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
         if space.is_none()
             && let Some(pending) = awaiting_credentials.as_mut()
         {
-            match &cmd {
-                SpaceCmd::Leave { session, id, query_id } => {
-                    pending.queued.retain(|queued| {
-                        !matches!(queued, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
-                    });
-                    if let Some(query_id) = query_id {
-                        session.push(wire::answer(*query_id, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
-                    }
-                }
-                _ => pending.queued.push_back(cmd),
-            }
+            pending.queue(cmd);
             continue;
         }
         if space.is_none()
             && !credentials_loaded
             && let (Some(admin), SpaceCmd::Join { user, .. }) = (admin_livekit.as_ref(), &cmd)
         {
-            let admin = admin.clone();
-            let play_uri = user.play_uri.clone();
-            let task = tokio::spawn(async move { admin.livekit_credentials(&play_uri).await });
-            let mut queued = VecDeque::new();
-            queued.push_back(cmd);
-            awaiting_credentials = Some(AwaitingCredentials { task, queued });
+            awaiting_credentials = Some(AwaitingCredentials::spawn(admin.clone(), user.play_uri.clone(), cmd));
             continue;
         }
         let space = match (&mut space, &cmd) {
@@ -602,7 +579,7 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                     }
                     _ => {}
                 }
-                let result = state_query(query).map_err(str::to_owned).and_then(|q| {
+                let result = wire::state_query(query).map_err(str::to_owned).and_then(|q| {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_millis() as i64);
