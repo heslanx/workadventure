@@ -24,10 +24,21 @@ pub fn routes() -> Router<AppState> {
         .route("/debug/close-space-connection", post(close_space_connection))
 }
 
+fn expected_admin_token(state: &AppState) -> Result<&str, Box<Response>> {
+    state
+        .config
+        .raw
+        .get("ADMIN_API_TOKEN")
+        .filter(|t| !t.is_empty())
+        .map(String::as_str)
+        .ok_or_else(|| Box::new((StatusCode::UNAUTHORIZED, "No token configured!").into_response()))
+}
+
 /// The back's DebugController token: `?token=` must be ADMIN_API_TOKEN.
 fn refused_query(state: &AppState, query: &Option<String>) -> Option<Response> {
-    let Some(expected) = state.config.raw.get("ADMIN_API_TOKEN").filter(|t| !t.is_empty()) else {
-        return Some((StatusCode::UNAUTHORIZED, "No token configured!").into_response());
+    let expected = match expected_admin_token(state) {
+        Ok(t) => t,
+        Err(r) => return Some(*r),
     };
     let pairs = crate::front::query_pairs(query.as_deref());
     if !pairs.iter().any(|(k, v)| k == "token" && v == expected) {
@@ -82,11 +93,12 @@ async fn close_space_connection(
 
 /// The adminToken middleware: `admin-token` (deprecated) or `Authorization` must be ADMIN_API_TOKEN.
 fn refused(state: &AppState, headers: &HeaderMap) -> Option<Response> {
-    let Some(expected) = state.config.raw.get("ADMIN_API_TOKEN").filter(|t| !t.is_empty()) else {
-        return Some((StatusCode::UNAUTHORIZED, "No token configured!").into_response());
+    let expected = match expected_admin_token(state) {
+        Ok(t) => t,
+        Err(r) => return Some(*r),
     };
     let token = headers.get("admin-token").or_else(|| headers.get(header::AUTHORIZATION)).and_then(|v| v.to_str().ok());
-    if token != Some(expected.as_str()) {
+    if token != Some(expected) {
         tracing::error!("admin access refused");
         return Some((StatusCode::UNAUTHORIZED, "Incorrect token").into_response());
     }
