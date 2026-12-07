@@ -111,7 +111,8 @@ func newSession(srv *Server, info sessionInfo) *Session {
 		moveLimiter: newMoveRateLimiter(time.Now())}
 	s.chat.id = info.chatID
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.t.store = resumeStore{maxBytes: resumeStoreByteLimit(srv.cfg.Pusher.ResumeStoreMaxBytes), retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
+	s.t.store = resumeStore{maxBytes: resumeStoreByteLimit(srv.cfg.Pusher.ResumeStoreMaxBytes), maxMessages: srv.cfg.Pusher.ResumeStoreMaxMessages,
+		retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
 	if srv.resumeBudget.spent() {
 		s.t.store.maxBytes = 0 // the newest sessions do without, see resumeBudget
 	}

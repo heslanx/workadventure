@@ -33,9 +33,14 @@ func newBatchWindow(interval, earlyFlush time.Duration) batchWindow {
 
 func (w *batchWindow) push(pending *moveQueue, m *core.Msg, now time.Time) (deadline time.Time, resetTimer, coalescedPosition bool) {
 	if !w.open {
-		w.deadline = now.Add(w.interval)
+		w.deadline = now.Add(w.openingDelay(now))
 		w.open = true
 		resetTimer = true
+	} else if w.earlyFlush > 0 && urgentBatchMessage(m) {
+		if candidate := w.urgentDeadline(now); candidate.Before(w.deadline) {
+			w.deadline = candidate
+			resetTimer = true
+		}
 	}
 
 	switch event := m.Event.(type) {
@@ -58,15 +63,16 @@ func (w *batchWindow) push(pending *moveQueue, m *core.Msg, now time.Time) (dead
 	default:
 		coalescedPosition = pending.push(m)
 	}
-
-	if w.earlyFlush > 0 && urgentBatchMessage(m) {
-		candidate := w.urgentDeadline(now)
-		if candidate.Before(w.deadline) {
-			w.deadline = candidate
-			resetTimer = true
-		}
-	}
 	return w.deadline, resetTimer, coalescedPosition
+}
+
+// openingDelay flushes a batch that opens after an idle interval early; a batch opening while busy waits the full
+// interval.
+func (w *batchWindow) openingDelay(now time.Time) time.Duration {
+	if w.earlyFlush > 0 && now.Sub(w.lastFlushAt) >= w.interval {
+		return w.earlyFlush
+	}
+	return w.interval
 }
 
 func (w *batchWindow) urgentDeadline(now time.Time) time.Time {

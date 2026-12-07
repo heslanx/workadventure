@@ -2,11 +2,14 @@ package ws
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,6 +168,72 @@ func TestAVideoSampleOfAJoinedSpaceIsReported(t *testing.T) {
 	if sample.Source != "pusher" || sample.EventID != "alice:s1:7:1700000000000" || p["streamCategory"] != "screenSharing" || p["transportType"] != "SFU" ||
 		p["direction"] != "outbound" || p["relayProtocol"] != "tcp" || p["captureFps"] != 25.0 || p["spaceName"] != "meeting" {
 		t.Fatalf("%+v", sample)
+	}
+}
+
+func TestAVideoSampleAtTheLatestAcceptedTimeKeepsItsCanonicalID(t *testing.T) {
+	h := newHarness(t)
+	h.srv.admin = analyticsWorld{h.srv.admin}
+	var mu sync.Mutex
+	var got []analytics.Event
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Events []analytics.Event }
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		mu.Lock()
+		got = append(got, b.Events...)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer fake.Close()
+	q := analytics.New(analytics.Config{AdminURL: fake.URL, Token: "t", InstanceID: "pusher", Timeout: time.Second, MaxQueue: 100, MaxBatch: 100})
+	q.SetEnabled(true)
+	h.srv.analytics = q
+
+	alice := h.dial("alice", "c-alice", nil)
+	alice.send(join(100, 100))
+	alice.waitFor("roomJoined", func(d *pb.ServerToClientMessage, _ *pb.SubMessage) bool { return d.GetRoomJoinedMessage() != nil })
+	alice.joinSpace(1, "meeting")
+
+	bob := h.dial("bob", "c-bob", nil)
+	bob.send(join(120, 100))
+	bob.waitFor("Alice joined", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+		return s.GetUserJoinedMessage().GetUserUuid() == "alice"
+	})
+	const latest = uint64(8_640_000_000_000_000)
+	seq := uint64(9)
+	longStream := strings.Repeat("x", 250)
+	alice.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_VideoQualityReportMessage{VideoQualityReportMessage: &pb.VideoQualityReportMessage{
+		Samples: []*pb.VideoQualitySampleMessage{
+			{StreamId: "no-seq", SpaceName: "meeting", Fps: 24, ClientEventTimeMs: latest},
+			{StreamId: "with-seq", SpaceName: "meeting", Fps: 24, ClientEventTimeMs: latest, SampleSeq: &seq},
+			{StreamId: longStream, SpaceName: "meeting", Fps: 24, ClientEventTimeMs: latest},
+		}}}})
+
+	digest := sha256.Sum256([]byte("alice:" + longStream + "::8640000000000000"))
+	want := map[string]string{
+		"no-seq":   "alice:no-seq::8640000000000000",
+		"with-seq": "alice:with-seq:9:8640000000000000",
+		longStream: hex.EncodeToString(digest[:]),
+	}
+	alice.send(moveTo(110, 100))
+	bob.waitFor("Alice moved after the samples", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+		return s.GetUserMovedMessage() != nil && s.GetUserMovedMessage().GetUserId() == alice.userID
+	})
+	q.Flush(context.Background())
+
+	ids := map[string]string{}
+	mu.Lock()
+	for _, e := range got {
+		if e.EventName == "media.video_quality.sample" {
+			stream, _ := e.Properties["streamId"].(string)
+			ids[stream] = e.EventID
+		}
+	}
+	mu.Unlock()
+	for stream, id := range want {
+		if ids[stream] != id {
+			t.Errorf("stream %.20q: event ID = %q, want %q", stream, ids[stream], id)
+		}
 	}
 }
 

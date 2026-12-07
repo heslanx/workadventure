@@ -224,6 +224,9 @@ func (s *Session) storedPlayerVariables() []core.StoredVariable {
 	now := time.Now().UnixMilli()
 	stored, _ := s.srv.varWriter.Read(key)
 	for name, raw := range stored {
+		if reservedAvatarVariable(name) { // stored before the server owned the name: a client could have forged it
+			continue
+		}
 		expiry, rest, ok1 := strings.Cut(raw, ":")
 		public, value, ok2 := strings.Cut(rest, ":")
 		if !ok1 || !ok2 {

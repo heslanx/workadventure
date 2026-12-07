@@ -3,6 +3,7 @@ package posthog
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/google/uuid"
 )
@@ -46,7 +48,7 @@ type Capturer struct {
 
 	mu        sync.Mutex
 	events    []captureEvent
-	seen      map[errorIdentity]any
+	seen      map[errorIdentity]struct{}
 	seenOrder []errorIdentity
 	closed    bool
 }
@@ -59,9 +61,12 @@ type captureEvent struct {
 	UUID       string         `json:"uuid"`
 }
 
+// errorIdentity must not keep the error alive. A weak pointer names the object rather than its address, so a new error
+// allocated where a collected one lived is not mistaken for it. The digest separates content changes on one object.
 type errorIdentity struct {
 	typeOf reflect.Type
-	ptr    uintptr
+	object weak.Pointer[byte]
+	digest [sha256.Size]byte
 }
 
 // New starts a best-effort exception exporter. Disabled PostHog configuration creates no worker.
@@ -93,14 +98,14 @@ func New(cfg Config) (*Capturer, error) {
 	c := &Capturer{
 		cfg: cfg, endpoint: strings.TrimRight(cfg.URL, "/") + path, modeV1: path != "/batch/",
 		client: &http.Client{Timeout: requestTimeout}, ctx: ctx, cancel: cancel,
-		wake: make(chan struct{}, 1), done: make(chan struct{}), seen: make(map[errorIdentity]any),
+		wake: make(chan struct{}, 1), done: make(chan struct{}), seen: make(map[errorIdentity]struct{}),
 	}
 	go c.run()
 	return c, nil
 }
 
-// Capture queues one exception without waiting for network I/O. A pointer error is deduplicated while retained in the
-// bounded identity set; non-pointer values are never used as map keys.
+// Capture queues one exception without waiting for network I/O. A pointer error with an unchanged sanitized value is
+// deduplicated while its identity remains in the bounded set; non-pointer values are never deduplicated.
 func (c *Capturer) Capture(reason any, handled bool) {
 	c.capture(reason, handled, callerFrames(2))
 }
@@ -109,12 +114,13 @@ func (c *Capturer) capture(reason any, handled bool, frames []runtime.Frame) {
 	if c == nil || reason == nil {
 		return
 	}
-	event, err := c.newEvent(reason, handled, frames)
+	value := exceptionValue(reason)
+	event, err := c.newEvent(reason, value, handled, frames)
 	if err != nil {
 		slog.Warn("PostHog exception could not be prepared", "reason", err.Error())
 		return
 	}
-	identity, hasIdentity := identify(reason)
+	identity, hasIdentity := identify(reason, value)
 
 	c.mu.Lock()
 	if c.closed || len(c.events) >= maxQueue {
@@ -126,7 +132,7 @@ func (c *Capturer) capture(reason any, handled bool, frames []runtime.Frame) {
 			c.mu.Unlock()
 			return
 		}
-		c.remember(identity, reason)
+		c.remember(identity)
 	}
 	c.events = append(c.events, event)
 	flushNow := len(c.events) >= flushAt
@@ -159,26 +165,30 @@ func (c *Capturer) Close(ctx context.Context) error {
 	}
 }
 
-func (c *Capturer) remember(identity errorIdentity, reason any) {
+func (c *Capturer) remember(identity errorIdentity) {
 	if len(c.seenOrder) == maxSeen {
 		oldest := c.seenOrder[0]
 		delete(c.seen, oldest)
 		copy(c.seenOrder, c.seenOrder[1:])
 		c.seenOrder = c.seenOrder[:len(c.seenOrder)-1]
 	}
-	c.seen[identity] = reason
+	c.seen[identity] = struct{}{}
 	c.seenOrder = append(c.seenOrder, identity)
 }
 
-func identify(reason any) (errorIdentity, bool) {
-	value := reflect.ValueOf(reason)
-	if !value.IsValid() || value.Kind() != reflect.Pointer || value.IsNil() {
+func identify(reason any, value string) (errorIdentity, bool) {
+	pointer := reflect.ValueOf(reason)
+	if !pointer.IsValid() || pointer.Kind() != reflect.Pointer || pointer.IsNil() {
 		return errorIdentity{}, false
 	}
-	return errorIdentity{typeOf: value.Type(), ptr: value.Pointer()}, true
+	return errorIdentity{
+		typeOf: pointer.Type(),
+		object: weak.Make((*byte)(pointer.UnsafePointer())),
+		digest: sha256.Sum256([]byte(redactDiagnostic(value))),
+	}, true
 }
 
-func (c *Capturer) newEvent(reason any, handled bool, frames []runtime.Frame) (captureEvent, error) {
+func (c *Capturer) newEvent(reason any, value string, handled bool, frames []runtime.Frame) (captureEvent, error) {
 	distinctID, err := uuid.NewRandom()
 	if err != nil {
 		return captureEvent{}, err
@@ -197,7 +207,7 @@ func (c *Capturer) newEvent(reason any, handled bool, frames []runtime.Frame) (c
 		"entryPoint":              "pusher.error",
 		"$exception_list": []any{map[string]any{
 			"type":       exceptionType(reason),
-			"value":      exceptionValue(reason),
+			"value":      value,
 			"mechanism":  mechanism,
 			"stacktrace": stacktrace(frames),
 		}},

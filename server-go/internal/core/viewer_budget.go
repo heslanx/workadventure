@@ -142,7 +142,7 @@ func selectViewerBudget(origin Position, peers []viewerBudgetPeer, limits viewer
 		if _, seated := scene[entrant.id]; seated {
 			continue
 		}
-		victim, found := farthestCooledViewerSeat(scene, ranks, byID, now, cooldown, limits.sceneEnter, limits.sceneExit, false)
+		victim, found := farthestCooledViewerSeat(scene, ranks, byID, now, cooldown, limits.sceneEnter, false)
 		if !found {
 			break
 		}
@@ -186,7 +186,7 @@ func selectViewerBudget(origin Position, peers []viewerBudgetPeer, limits viewer
 		if _, seated := full[entrant.id]; seated {
 			continue
 		}
-		victim, found := farthestCooledViewerSeat(full, ranks, byID, now, cooldown, limits.fullEnter, limits.fullExit, true)
+		victim, found := farthestCooledViewerSeat(full, ranks, byID, now, cooldown, limits.fullEnter, true)
 		if !found {
 			break
 		}
@@ -208,13 +208,13 @@ func trimViewerSeats(seats map[int32]struct{}, capacity int, ranked []rankedView
 	}
 }
 
-func farthestCooledViewerSeat(seats map[int32]struct{}, ranks map[int32]int, peers map[int32]viewerBudgetPeer, now time.Time, cooldown time.Duration, enter, exit int, full bool) (int32, bool) {
+func farthestCooledViewerSeat(seats map[int32]struct{}, ranks map[int32]int, peers map[int32]viewerBudgetPeer, now time.Time, cooldown time.Duration, enter int, full bool) (int32, bool) {
 	var victim int32
 	found := false
 	farthestRank := enter
 	for id := range seats {
 		rank := ranks[id]
-		if rank <= enter || rank > exit || rank <= farthestRank {
+		if rank <= farthestRank {
 			continue
 		}
 		peer := peers[id]

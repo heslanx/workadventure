@@ -5,8 +5,6 @@ import (
 	"math"
 	"sync/atomic"
 	"time"
-
-	"github.com/workadventure/workadventure/server-go/internal/metrics"
 )
 
 // nextGroupID is shared by all rooms, like the static Group.nextId of the back.
@@ -153,7 +151,7 @@ func (s *state) newGroup(members ...*user) *group {
 	}
 	g.x, g.y = g.barycenter()
 	s.groups[g.id] = g
-	metrics.GroupAdded(s.url)
+	s.groupGauge.Added()
 	s.groupIndex.set(g, g.x, g.y)
 	s.groupEnters(g, s.zone(groupZoneKey(g.x, g.y)), nil)
 	return g
@@ -206,7 +204,7 @@ func (s *state) leaveGroup(u *user) {
 	}
 	g.users = nil
 	delete(s.groups, g.id)
-	metrics.GroupLeft(s.url)
+	s.groupGauge.Left()
 	s.groupIndex.remove(g)
 }
 

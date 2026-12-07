@@ -159,10 +159,60 @@ func TestViewerBudgetSendsFullRateMovesAndConflatesReducedRateMoves(t *testing.T
 	if events := viewer.take(); len(events) != 1 || !has(events, func(message UserLeft) bool { return message.UserID == slowID }) {
 		t.Fatalf("leave was not sent exactly once: %#v", events)
 	}
-	clock.Advance(0)
+	clock.Advance(viewerRerankInterval)
 	sync_(t, r)
 	if clock.Next() {
 		t.Fatal("rank timer remained after all visible peers fit full-rate capacity")
+	}
+}
+
+func TestViewerBudgetKeepsReducedRateCadenceUnderRecurringDepartures(t *testing.T) {
+	r, clock := newViewerTestRoom(t, ViewerConfig{Enabled: true, FullRatePeers: 1, MaxPeers: 2})
+	viewport := Viewport{Left: 0, Top: 0, Right: 319, Bottom: 319}
+	viewer := joinViewerTestPeer(t, r, "viewer", Position{X: 100, Y: 100, Moving: true}, viewport)
+	joinViewerTestPeer(t, r, "fast", Position{X: 120, Y: 100, Moving: true}, viewport)
+	slow := joinViewerTestPeer(t, r, "slow", Position{X: 220, Y: 100, Moving: true}, viewport)
+	sync_(t, r)
+	slowID := userIDFromEvents(t, slow.take())
+	clock.Advance(0)
+	sync_(t, r)
+	viewer.take()
+
+	churn := joinViewerTestPeer(t, r, "churn-0", Position{X: 300, Y: 100}, viewport)
+	if err := r.Move(ctx, slow, Position{X: 230, Y: 100, Moving: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sync_(t, r)
+	viewer.take()
+
+	const step = 100 * time.Millisecond
+	delivered := map[int32]time.Duration{}
+	for elapsed := step; elapsed <= 2*time.Second; elapsed += step {
+		clock.Advance(step)
+		sync_(t, r)
+		for _, event := range viewer.take() {
+			if moved, ok := event.(UserMoved); ok && moved.UserID == slowID {
+				if _, seen := delivered[moved.Position.X]; !seen {
+					delivered[moved.Position.X] = elapsed
+				}
+			}
+		}
+		if elapsed%(400*time.Millisecond) == 0 {
+			if err := r.Leave(ctx, churn); err != nil {
+				t.Fatal(err)
+			}
+			churn = joinViewerTestPeer(t, r, "churn-"+elapsed.String(), Position{X: 300, Y: 100}, viewport)
+		}
+		if elapsed == time.Second {
+			if err := r.Move(ctx, slow, Position{X: 250, Y: 100, Moving: true}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sync_(t, r)
+	}
+	want := map[int32]time.Duration{230: 500 * time.Millisecond, 250: 1500 * time.Millisecond}
+	if !reflect.DeepEqual(delivered, want) {
+		t.Fatalf("reduced-rate moves delivered at %v, want the 1 Hz flushes %v despite a departure every 400ms", delivered, want)
 	}
 }
 
@@ -199,7 +249,7 @@ func TestViewerBudgetDoesNotMoveOrLeavePeersItNeverAdmitted(t *testing.T) {
 	if events := viewer.take(); has(events, func(message UserLeft) bool { return message.UserID == fartherID }) {
 		t.Fatalf("viewer received a leave for a peer it never joined: %#v", events)
 	}
-	clock.Advance(0)
+	clock.Advance(viewerRerankInterval)
 	sync_(t, r)
 	if clock.Next() {
 		t.Fatal("budget kept a rank timer after only the admitted peer remained")

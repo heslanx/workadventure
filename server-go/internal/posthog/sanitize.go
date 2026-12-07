@@ -6,7 +6,14 @@ import (
 	"strings"
 )
 
+const credentialKey = `[\w-]*(?:token|password|secret|api[_-]?key|authorization|cookie)[\w-]*`
+
 var (
+	urlUserinfoPattern = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#"'\\<>\[\]{}|^` + "`" + `]+@`)
+	// Keys appear quoted or, for JSON embedded in a string, with escaped quotes. The escaped-quote value must be tried
+	// before the plain JSON string because both can follow an escaped key.
+	quotedCredentialPattern = regexp.MustCompile(`(?i)("` + credentialKey + `\\?"\s*:\s*)` +
+		`(?:\\"(?:\\\\\\"|\\\\|\\[^"\\]|[^\\"])*\\"|"(?:[^"\\]|\\.)*"|[^\s"\\,;&}\]\[]+)`)
 	localPathPattern  = regexp.MustCompile(`(?:/Users/|/home/)[^\s:]+`)
 	modulePathPattern = regexp.MustCompile(`[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){2,}`)
 	urlQueryPattern   = regexp.MustCompile(`((?:https?://|/)[^\s?#]+)[?#][^\s]*`)
@@ -148,6 +155,8 @@ func stringMap(value any) (map[string]any, bool) {
 }
 
 func redactDiagnostic(value string) string {
+	value = urlUserinfoPattern.ReplaceAllString(value, "${1}[redacted]@")
+	value = quotedCredentialPattern.ReplaceAllString(value, "${1}[redacted]")
 	value = localPathPattern.ReplaceAllString(value, "[local-path]")
 	value = modulePathPattern.ReplaceAllString(value, "[source-path]")
 	value = urlQueryPattern.ReplaceAllString(value, "$1?[redacted]")

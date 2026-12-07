@@ -34,14 +34,15 @@ func (b *resumeBudget) over() bool  { return b != nil && b.used.Load() > b.max }
 // Frames are copied into 8 KiB chunks: a busy client keeps about 300 frames for 30 s, and as separate objects they
 // were most of the heap the garbage collector had to mark. A chunk is freed once all its frames are evicted.
 type resumeStore struct {
-	frames    []storedFrame // oldest first, from index head
-	head      int
-	bytes     int
-	maxBytes  int           // 0: no resume buffer, the frames are not kept
-	budget    *resumeBudget // nil: no budget but maxBytes
-	retention time.Duration
-	lastNonce uint32
-	chunks    []*chunk // oldest first; the last one is being filled
+	frames      []storedFrame // oldest first, from index head
+	head        int
+	bytes       int
+	maxBytes    int           // 0: no resume buffer, the frames are not kept
+	maxMessages int           // 0: no limit on the number of frames (PUSHER_RESUME_STORE_MAX_MESSAGES)
+	budget      *resumeBudget // nil: no budget but maxBytes
+	retention   time.Duration
+	lastNonce   uint32
+	chunks      []*chunk // oldest first; the last one is being filled
 }
 
 type storedFrame struct {
@@ -73,7 +74,7 @@ func (r *resumeStore) add(nonce uint32, frame []byte, now time.Time) []byte {
 	r.bytes += len(data)
 	r.budget.add(len(data))
 	r.prune(now)
-	for (r.bytes > r.maxBytes || r.budget.over()) && r.len() > 1 {
+	for (r.bytes > r.maxBytes || r.budget.over() || r.maxMessages > 0 && r.len() > r.maxMessages) && r.len() > 1 {
 		r.dropOldest()
 	}
 	return data

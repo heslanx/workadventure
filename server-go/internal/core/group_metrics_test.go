@@ -2,11 +2,10 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
-
-	"github.com/workadventure/workadventure/server-go/internal/metrics"
 )
 
 func TestRoomGroupMetricsFollowCreationAndBurst(t *testing.T) {
@@ -39,7 +38,56 @@ func TestRoomGroupMetricsFollowCreationAndBurst(t *testing.T) {
 	_ = r.Leave(ctx, alice)
 	_ = r.Leave(ctx, bob)
 	sync_(t, r)
-	metrics.ClearGroups(room)
+}
+
+func TestLateLeaveFromStoppedRoomCannotChangeReplacementRoomGauge(t *testing.T) {
+	const room = "metrics-late-old-room-leave"
+	old := NewRoom(room, cfg)
+	entered, release := make(chan struct{}), make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+		old.Stop()
+		<-old.Done()
+	}()
+	alice := join(t, old, "old-alice", at(100, 100), wholeMap)
+	join(t, old, "old-bob", at(120, 100), wholeMap)
+	if st := sync_(t, old); st.Groups != 1 {
+		t.Fatalf("old room should have one group, got %+v", st)
+	}
+	if err := old.a.Post(ctx, func() { close(entered); <-release }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("old room actor did not enter the blocking closure")
+	}
+	if err := old.Leave(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	old.Stop()
+
+	current := NewRoom(room, cfg)
+	defer current.Stop()
+	join(t, current, "new-alice", at(100, 100), wholeMap)
+	join(t, current, "new-bob", at(120, 100), wholeMap)
+	if st := sync_(t, current); st.Groups != 1 {
+		t.Fatalf("replacement room should have one group, got %+v", st)
+	}
+
+	close(release)
+	released = true
+	select {
+	case <-old.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("old room did not process its queued leave")
+	}
+	if got := roomGauge(t, "workadventure_nb_groups_per_room", room); got != 1 {
+		t.Fatalf("late old-room leave changed replacement gauge to %v, want 1", got)
+	}
 }
 
 func roomGauge(t *testing.T, familyName, room string) float64 {

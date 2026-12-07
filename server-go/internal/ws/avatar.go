@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -42,6 +43,7 @@ type avatarCatalogPart struct {
 type avatarSessionState struct {
 	mu       sync.Mutex
 	version  uint64
+	cancel   context.CancelFunc // the catalog lookup of the latest request: a newer request or the session's end stops it
 	closed   bool
 	textures []core.Texture
 	hasWoka  bool
@@ -52,12 +54,15 @@ var avatarSessions = struct {
 	states map[*Session]*avatarSessionState
 }{states: make(map[*Session]*avatarSessionState)}
 
+// reservedAvatarVariable names the variables the server owns: the avatar request and its acknowledgement.
+func reservedAvatarVariable(name string) bool {
+	return name == avatarVariableName || name == avatarAckVariableName
+}
+
+// handleAvatarVariable answers a reserved avatar variable. Only the server sends an acknowledgement, so a client's
+// is dropped.
 func (s *Session) handleAvatarVariable(v *core.PlayerVariable) {
-	switch v.Name {
-	case avatarAckVariableName:
-		return
-	case avatarVariableName:
-	default:
+	if v.Name != avatarVariableName {
 		return
 	}
 
@@ -71,21 +76,21 @@ func (s *Session) handleAvatarVariable(v *core.PlayerVariable) {
 		return
 	}
 
-	state, version, ok := beginAvatarRequest(s)
+	deadline := time.Now().Add(avatarRequestTimeout)
+	state := avatarStateOf(s)
+	ctx, cancel, version, ok := state.begin(s.ctx, deadline)
 	if !ok {
 		s.acknowledgeAvatarUpdate(requestID, nil)
 		return
 	}
-	deadline := time.Now().Add(avatarRequestTimeout)
 	go func() {
 		defer s.recoverPanic()
-
-		ctx, cancel := context.WithDeadline(s.ctx, deadline)
 		defer cancel()
+
 		catalog, err := s.srv.admin.WokaList(ctx, s.info.roomID, s.info.userUUID)
 		textures, valid := resolveAvatarTextures(value, catalog)
 		accepted := err == nil && valid && ctx.Err() == nil && time.Now().Before(deadline) && s.userID.Load() != 0
-		if err != nil {
+		if err != nil && !errors.Is(err, context.Canceled) { // cancelled: a newer request or the session's end
 			slog.Warn("avatar catalog lookup failed", "room", s.info.roomID, "error", err)
 		}
 		if accepted && completeAvatarUpdate(s, state, version, textures, deadline) {
@@ -162,22 +167,32 @@ func resolveAvatarTextures(value any, rawCatalog json.RawMessage) ([]core.Textur
 	return textures, true
 }
 
-func beginAvatarRequest(s *Session) (*avatarSessionState, uint64, bool) {
+func avatarStateOf(s *Session) *avatarSessionState {
 	avatarSessions.Lock()
+	defer avatarSessions.Unlock()
 	state := avatarSessions.states[s]
 	if state == nil {
 		state = &avatarSessionState{}
 		avatarSessions.states[s] = state
 	}
-	avatarSessions.Unlock()
+	return state
+}
 
+// begin starts the session's next request: it cancels the lookup of the request it supersedes, and returns the
+// context of its own lookup with the version that completeAvatarUpdate checks.
+func (state *avatarSessionState) begin(parent context.Context, deadline time.Time) (context.Context, context.CancelFunc, uint64, bool) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.closed {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
+	if state.cancel != nil {
+		state.cancel()
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	state.cancel = cancel
 	state.version++
-	return state, state.version, true
+	return ctx, cancel, state.version, true
 }
 
 func completeAvatarUpdate(s *Session, state *avatarSessionState, version uint64, textures []core.Texture, deadline time.Time) bool {
@@ -194,9 +209,9 @@ func completeAvatarUpdate(s *Session, state *avatarSessionState, version uint64,
 		state.textures, state.hasWoka = previous, hadPrevious
 		return false
 	}
-	if err := s.room.SetPlayerDetails(s.ctx, s, core.PlayerDetails{SetVariable: &core.PlayerVariable{
+	if err := s.room.SetAvatar(s.ctx, s, textures, core.PlayerVariable{
 		Name: avatarVariableName, Value: string(value), Public: true, Scope: core.ScopeRoom,
-	}}); err != nil {
+	}); err != nil {
 		state.textures, state.hasWoka = previous, hadPrevious
 		return false
 	}
@@ -235,6 +250,9 @@ func clearAvatarState(s *Session) {
 	if state != nil {
 		state.mu.Lock()
 		state.closed = true
+		if state.cancel != nil {
+			state.cancel()
+		}
 		state.mu.Unlock()
 	}
 }

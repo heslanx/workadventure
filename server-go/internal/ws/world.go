@@ -60,7 +60,7 @@ func (s *Session) banIPPreview(id int32, banUUID string) {
 func (s *Session) playGlobalMessage(m *pb.PlayGlobalMessage) {
 	name, _ := s.presence.get()
 	announcement := core.UserMessage{
-		Type: m.GetType(), Message: m.GetContent(), SenderName: name, SenderTextures: coreTextures(s.info.member.CharacterTextures),
+		Type: m.GetType(), Message: m.GetContent(), SenderName: name, SenderTextures: s.avatarTextures(),
 		BroadcastToWorld: m.GetBroadcastToWorld(), JoinURL: core.SameOriginJoinURL(m.GetJoinUrl(), s.info.roomID),
 	}
 	rooms := []string{s.info.roomID}

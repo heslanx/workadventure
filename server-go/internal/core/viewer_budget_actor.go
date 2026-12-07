@@ -54,8 +54,6 @@ func (s *state) viewerPeerLeft(viewer, peer *user) {
 		}
 		delete(viewer.budget.members, peer.id)
 	}
-	s.cancelViewerTick(viewer)
-	s.scheduleViewerTick(viewer, 0)
 }
 
 func (s *state) viewerMove(viewer, peer *user) {

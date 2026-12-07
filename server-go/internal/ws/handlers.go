@@ -145,9 +145,17 @@ func (s *Session) onJoinRoom(j *pb.JoinRoomFrontMessage) {
 	}))
 }
 
-// onSetPlayerDetails changes what the player shows (status, a player variable), in the room and in its spaces.
+// onSetPlayerDetails changes what the player shows (status, a player variable), in the room and in its spaces. A
+// reserved avatar variable is a request to the server, never a variable: it is neither stored nor relayed.
 func (s *Session) onSetPlayerDetails(m *pb.SetPlayerDetailsMessage) {
 	d := toPlayerDetails(m)
+	if v := d.SetVariable; v != nil && reservedAvatarVariable(v.Name) {
+		s.handleAvatarVariable(v)
+		d.SetVariable = nil
+	}
+	if d == (core.PlayerDetails{}) {
+		return
+	}
 	if d.AvailabilityStatus != core.StatusUnchanged {
 		s.presence.setStatus(d.AvailabilityStatus)
 	}

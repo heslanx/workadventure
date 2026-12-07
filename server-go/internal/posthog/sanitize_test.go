@@ -82,6 +82,110 @@ func TestSanitizePostHogExceptionProjectsAllowlistedFieldsAndRedactsSecrets(t *t
 	}
 }
 
+func sanitizedExceptionValue(t *testing.T, value string) string {
+	t.Helper()
+	got := SanitizePostHogException(map[string]any{"$exception_list": []any{map[string]any{"value": value}}})
+	return got["$exception_list"].([]any)[0].(map[string]any)["value"].(string)
+}
+
+func TestSanitizePostHogExceptionRedactsQuotedCredentialsAndURLUserinfo(t *testing.T) {
+	for _, test := range []struct {
+		name, value string
+		leaked      []string
+		kept        []string
+	}{
+		{
+			name:   "quoted password with spaces",
+			value:  `decode {"password":"correct horse battery","user":"alice"}`,
+			leaked: []string{"correct", "horse", "battery"},
+			kept:   []string{`"password"`, `"user":"alice"`},
+		},
+		{
+			name:   "quoted cookie",
+			value:  `request {"Cookie": "sid=abc123; theme=dark", "path":"/rooms"}`,
+			leaked: []string{"abc123", "theme=dark"},
+			kept:   []string{`"Cookie"`, `"path":"/rooms"`},
+		},
+		{
+			name:   "quoted api key and authorization",
+			value:  `{"api_key":"k-123","x-api-key":"k-456","Authorization":"Bearer bearer-secret"}`,
+			leaked: []string{"k-123", "k-456", "bearer-secret"},
+			kept:   []string{`"api_key"`, `"x-api-key"`, `"Authorization"`},
+		},
+		{
+			name:   "escaped quote inside quoted value",
+			value:  `{"password":"pa\"ss word","ok":true}`,
+			leaked: []string{"pa\\", "ss word"},
+			kept:   []string{`"ok":true`},
+		},
+		{
+			name:   "JSON embedded in a quoted string",
+			value:  `body="{\"token\":\"s3c\\\"r3t\",\"ok\":1}"`,
+			leaked: []string{"s3c", "r3t"},
+			kept:   []string{`\"token\"`, `\"ok\":1`},
+		},
+		{
+			name:   "unquoted value after quoted key",
+			value:  `{"secret": 12345, "count": 2}`,
+			leaked: []string{"12345"},
+			kept:   []string{`"count": 2`},
+		},
+		{
+			name:   "https userinfo",
+			value:  "dial https://alice:s3cret@db.example.test/path failed",
+			leaked: []string{"alice", "s3cret"},
+			kept:   []string{"https://", "@db.example.test/path", "failed"},
+		},
+		{
+			name:   "http userinfo with query",
+			value:  "GET http://bob:pw@10.0.0.1:8080/x?y=1",
+			leaked: []string{"bob", ":pw", "y=1"},
+			kept:   []string{"@10.0.0.1:8080/x?[redacted]"},
+		},
+		{
+			name:   "other scheme userinfo",
+			value:  "connect postgres://svc:p%40ss@db.internal:5432/app and redis://:only-pass@cache:6379",
+			leaked: []string{"svc", "p%40ss", "only-pass"},
+			kept:   []string{"postgres://", "@db.internal:5432/app", "redis://", "@cache:6379"},
+		},
+		{
+			name:   "unescaped at sign in password",
+			value:  "amqp://user:p@ss@broker.example.test/vhost",
+			leaked: []string{"user", "p@ss", "ss@"},
+			kept:   []string{"@broker.example.test/vhost"},
+		},
+		{
+			name:   "email without URL",
+			value:  "notify jane@example.test or mailto:joe@example.test",
+			leaked: []string{"jane@", "joe@"},
+			kept:   []string{"notify [email]", "mailto:[email]"},
+		},
+		{
+			name:   "unquoted assignments and headers",
+			value:  "token=private password: hunter2 Cookie: sid=1",
+			leaked: []string{"private", "hunter2", "sid=1"},
+			kept:   []string{"token=[redacted]", "password:[redacted]", "Cookie: [redacted]"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := sanitizedExceptionValue(t, test.value)
+			for _, secret := range test.leaked {
+				if strings.Contains(got, secret) {
+					t.Errorf("sanitized value leaked %q: %s", secret, got)
+				}
+			}
+			for _, context := range test.kept {
+				if !strings.Contains(got, context) {
+					t.Errorf("sanitized value lost %q: %s", context, got)
+				}
+			}
+			if !strings.Contains(got, "[redacted]") && !strings.Contains(got, "[email]") {
+				t.Errorf("sanitized value has no redaction marker: %s", got)
+			}
+		})
+	}
+}
+
 func TestSanitizePostHogExceptionLeavesOrdinaryEventPropertiesUntouched(t *testing.T) {
 	properties := map[string]any{"event": "room.visited", "email": "visible@example.test", "extra": 1}
 	got := SanitizePostHogException(properties)

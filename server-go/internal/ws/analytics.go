@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
-	"strconv"
 	"sync"
 	"time"
 
@@ -162,9 +161,8 @@ func (s *Session) videoQuality(r *pb.VideoQualityReportMessage) {
 			fpsStdDev = *v.FpsStdDev
 		}
 		var seq any
-		seqOrTime := v.ClientEventTimeMs
 		if v.SampleSeq != nil {
-			seq, seqOrTime = *v.SampleSeq, *v.SampleSeq
+			seq = *v.SampleSeq
 		}
 		props := map[string]any{
 			"streamId": v.StreamId, "connectionId": orNil(v.ConnectionId), "sessionId": orNil(v.SessionId),
@@ -176,7 +174,7 @@ func (s *Session) videoQuality(r *pb.VideoQualityReportMessage) {
 			"encoderImplementation": encoder, "sampleSeq": seq, "livekitRegion": orNil(nonEmpty(v.LivekitRegion)),
 		}
 		counterProps(v, direction, props)
-		s.track("media.video_quality.sample", "pusher", s.info.userUUID+":"+v.StreamId+":"+strconv.FormatUint(seqOrTime, 10),
+		s.track("media.video_quality.sample", "pusher", analytics.VideoQualityEventID(s.info.userUUID, v.StreamId, v.SampleSeq, v.ClientEventTimeMs),
 			time.UnixMilli(int64(v.ClientEventTimeMs)), props)
 	}
 }

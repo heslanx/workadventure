@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/actor"
+	"github.com/workadventure/workadventure/server-go/internal/metrics"
 )
 
 // Config holds the proximity settings of the back (MINIMUM_DISTANCE, GROUP_RADIUS, MAX_PER_GROUP).
@@ -41,6 +43,7 @@ func NewRoom(url string, cfg Config) *Room {
 		cfg.Clock = RealClock{}
 	}
 	r := &Room{URL: url, s: newState(url, cfg)}
+	r.s.groupGauge = metrics.OpenGroupGauge(url)
 	r.a = actor.Start("room "+url, inboxSize, cfg.Clock, r.s.breakDown)
 	r.s.after = r.a.After
 	return r
@@ -74,6 +77,7 @@ func (r *Room) Stop() {
 	}
 	r.stopped = true
 	r.a.Stop()
+	r.s.groupGauge.Clear()
 }
 func (r *Room) Done() <-chan struct{} { return r.a.Done() }
 
@@ -124,6 +128,18 @@ func (r *Room) SetPlayerDetails(ctx context.Context, p Peer, d PlayerDetails) er
 	return r.a.Post(ctx, func() {
 		if u := r.s.byPeer[p]; u != nil {
 			r.s.setPlayerDetails(u, d)
+		}
+	})
+}
+
+// SetAvatar replaces the player's textures and sets variable, the avatar's public form, in one step: a player who
+// joins afterwards sees both or neither. The textures reach the others through the variable only.
+func (r *Room) SetAvatar(ctx context.Context, p Peer, textures []Texture, variable PlayerVariable) error {
+	textures = slices.Clone(textures)
+	return r.a.Post(ctx, func() {
+		if u := r.s.byPeer[p]; u != nil {
+			u.textures = textures
+			r.s.setPlayerDetails(u, PlayerDetails{SetVariable: &variable})
 		}
 	})
 }
@@ -211,6 +227,7 @@ func (r *Room) Stats(ctx context.Context) (Stats, error) {
 type state struct {
 	url         string
 	cfg         Config
+	groupGauge  metrics.GroupGauge
 	after       func(time.Duration, func()) func()
 	users       map[int32]*user
 	byPeer      map[Peer]*user

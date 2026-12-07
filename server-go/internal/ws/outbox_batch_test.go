@@ -22,6 +22,51 @@ func TestBatchWindowKeepsTheFirstDeadlineForOrdinaryMessages(t *testing.T) {
 	}
 }
 
+func TestBatchWindowOpeningDeadlineDependsOnTheLastFlush(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for _, test := range []struct {
+		name       string
+		earlyFlush time.Duration
+		sinceFlush time.Duration // 0: no flush yet
+		event      core.Event
+		want       time.Duration
+	}{
+		{name: "first batch is idle", earlyFlush: 10 * time.Millisecond, event: core.UserMoved{UserID: 1, Position: core.Position{Moving: true}}, want: 10 * time.Millisecond},
+		{name: "idle at exactly one interval", earlyFlush: 10 * time.Millisecond, sinceFlush: 100 * time.Millisecond, event: core.UserMoved{UserID: 1, Position: core.Position{Moving: true}}, want: 10 * time.Millisecond},
+		{name: "busy just under one interval", earlyFlush: 10 * time.Millisecond, sinceFlush: 99 * time.Millisecond, event: core.UserMoved{UserID: 1, Position: core.Position{Moving: true}}, want: 100 * time.Millisecond},
+		{name: "busy urgent opener keeps the full interval", earlyFlush: 10 * time.Millisecond, sinceFlush: 99 * time.Millisecond, event: core.UserLeft{UserID: 1}, want: 100 * time.Millisecond},
+		{name: "early flush disabled stays on the interval", sinceFlush: time.Second, event: core.UserLeft{UserID: 1}, want: 100 * time.Millisecond},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			window := newBatchWindow(100*time.Millisecond, test.earlyFlush)
+			if test.sinceFlush > 0 {
+				window.flushed(now.Add(-test.sinceFlush), true)
+			}
+			var pending moveQueue
+			deadline, reset, _ := window.push(&pending, core.NewMsg(test.event, true), now)
+			if !reset || !deadline.Equal(now.Add(test.want)) {
+				t.Fatalf("opening deadline = %v (reset %v), want now+%v", deadline.Sub(now), reset, test.want)
+			}
+		})
+	}
+}
+
+func TestBatchWindowUrgentMessageShortensAnOpenBusyBatch(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	window := newBatchWindow(100*time.Millisecond, 10*time.Millisecond)
+	window.flushed(now.Add(-60*time.Millisecond), true)
+	var pending moveQueue
+
+	opened, _, _ := window.push(&pending, core.NewMsg(core.UserMoved{UserID: 1, Position: core.Position{Moving: true}}, true), now)
+	if !opened.Equal(now.Add(100 * time.Millisecond)) {
+		t.Fatalf("busy opener deadline = now+%v, want now+100ms", opened.Sub(now))
+	}
+	deadline, reset, _ := window.push(&pending, core.NewMsg(core.UserLeft{UserID: 2}, true), now.Add(20*time.Millisecond))
+	if want := now.Add(30 * time.Millisecond); !reset || !deadline.Equal(want) {
+		t.Fatalf("urgent deadline = now+%v (reset %v), want now+30ms", deadline.Sub(now), reset)
+	}
+}
+
 func TestBatchWindowUrgentStopUsesCeilingHalfIntervalSpacing(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	window := newBatchWindow(101*time.Millisecond, 10*time.Millisecond)
@@ -52,7 +97,7 @@ func TestBatchWindowUrgentEventsAndNonUrgentGroupEvents(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			window := newBatchWindow(100*time.Millisecond, 10*time.Millisecond)
-			window.lastFlushAt = now.Add(-time.Second)
+			window.flushed(now.Add(-50*time.Millisecond), true) // busy: the batch opens on the full interval
 			var pending moveQueue
 			first, _, _ := window.push(&pending, core.NewMsg(core.UserMoved{UserID: 2, Position: core.Position{Moving: true}}, true), now)
 			got, reset, _ := window.push(&pending, core.NewMsg(test.event, true), now.Add(20*time.Millisecond))

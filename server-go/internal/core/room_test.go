@@ -492,6 +492,40 @@ func TestPrivateVariablesStayOnTheServer(t *testing.T) {
 	}
 }
 
+// An avatar change is one step: the players around get its variable, and a player joining afterwards sees the new
+// textures with that variable.
+func TestSetAvatarAnnouncesTheVariableAndShowsTheTexturesToLaterJoiners(t *testing.T) {
+	r := NewRoom("room", cfg)
+	defer r.Stop()
+	alice := join(t, r, "alice", at(100, 100), wholeMap)
+	bob := join(t, r, "bob", at(150, 150), wholeMap)
+	sync_(t, r)
+	bob.take()
+
+	textures := []Texture{{ID: "eyes", URL: "https://textures.test/eyes.png"}}
+	variable := PlayerVariable{Name: "avatar", Value: `["eyes"]`, Public: true}
+	if err := r.SetAvatar(ctx, alice, textures, variable); err != nil {
+		t.Fatal(err)
+	}
+	textures[0].ID = "changed by the caller"
+	sync_(t, r)
+	ev := bob.take()
+	if len(ev) != 1 || !has(ev, func(d PlayerDetailsUpdated) bool {
+		return d.Details.SetVariable != nil && *d.Details.SetVariable == variable
+	}) {
+		t.Fatalf("the players around get the avatar variable once: %#v", ev)
+	}
+
+	carol := join(t, r, "carol", at(120, 120), wholeMap)
+	sync_(t, r)
+	if !has(carol.take(), func(j UserJoined) bool {
+		return j.User.UUID == "alice" && reflect.DeepEqual(j.User.Textures, []Texture{{ID: "eyes", URL: "https://textures.test/eyes.png"}}) &&
+			j.User.Variables["avatar"] == `["eyes"]`
+	}) {
+		t.Fatal("a later joiner sees alice's new textures and avatar variable together")
+	}
+}
+
 // TestManyRoomsInParallel is the contention test: rooms are independent actors, so they must run side by side
 // without data races (go test -race) and without losing anybody.
 func TestManyRoomsInParallel(t *testing.T) {

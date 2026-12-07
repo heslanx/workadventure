@@ -7,9 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/google/uuid"
 )
@@ -131,6 +133,113 @@ func TestCaptureDeduplicatesOnlyTheSamePointerError(t *testing.T) {
 	batch := request.body["batch"].([]any)
 	if len(batch) != 4 {
 		t.Fatalf("captured %d events, want one for the shared pointer and separate value captures", len(batch))
+	}
+}
+
+func queuedEvents(capturer *Capturer) int {
+	capturer.mu.Lock()
+	defer capturer.mu.Unlock()
+	return len(capturer.events)
+}
+
+func drainQueue(capturer *Capturer) {
+	capturer.mu.Lock()
+	capturer.events = capturer.events[:0]
+	capturer.mu.Unlock()
+}
+
+func TestCaptureTreatsChangedValueAtTheSamePointerIdentityAsANewError(t *testing.T) {
+	capturer, requests := newTestCapturer(t, "", nil)
+	reused := &testError{message: "first body"}
+	capturer.Capture(reused, true)
+	reused.message = "second body"
+	capturer.Capture(reused, true)
+	capturer.Capture(reused, true)
+	closeCapturer(t, capturer)
+
+	batch := (<-requests).body["batch"].([]any)
+	if len(batch) != 2 {
+		t.Fatalf("captured %d events, want one per distinct value at the reused pointer identity", len(batch))
+	}
+	var values []string
+	for _, event := range batch {
+		exception := event.(map[string]any)["properties"].(map[string]any)["$exception_list"].([]any)[0].(map[string]any)
+		values = append(values, exception["value"].(string))
+	}
+	if values[0] != "first body" || values[1] != "second body" {
+		t.Fatalf("captured values = %q", values)
+	}
+}
+
+func TestCaptureEvictsTheOldestIdentityOnceTheSeenSetIsFull(t *testing.T) {
+	capturer, _ := newTestCapturer(t, "", nil)
+	capturer.cancel()
+	<-capturer.done
+	oldest, second, newest := &testError{message: "oldest"}, &testError{message: "second"}, &testError{message: "newest"}
+	capturer.Capture(oldest, true)
+	capturer.Capture(second, true)
+	capturer.mu.Lock()
+	for i := 1; i <= maxSeen-2; i++ {
+		capturer.remember(errorIdentity{digest: [32]byte{byte(i), byte(i >> 8)}})
+	}
+	capturer.mu.Unlock()
+	capturer.Capture(newest, true)
+	drainQueue(capturer)
+
+	capturer.Capture(newest, true)
+	if got := queuedEvents(capturer); got != 0 {
+		t.Fatalf("newest retained error was queued again: %d events", got)
+	}
+	capturer.Capture(second, true)
+	if got := queuedEvents(capturer); got != 0 {
+		t.Fatalf("second-oldest retained error was queued again: %d events", got)
+	}
+	capturer.Capture(oldest, true)
+	if got := queuedEvents(capturer); got != 1 {
+		t.Fatalf("evicted oldest error queued %d events, want 1", got)
+	}
+}
+
+func TestSeenSetRetainsNoReferenceToCapturedErrors(t *testing.T) {
+	capturer, _ := newTestCapturer(t, "", nil)
+	defer closeCapturer(t, capturer)
+	capturer.Capture(&testError{message: "password=hunter2 response body"}, true)
+
+	seen := reflect.ValueOf(capturer.seen)
+	if size := seen.Type().Elem().Size(); size != 0 {
+		t.Fatalf("seen values occupy %d bytes and can retain the source error", size)
+	}
+	key := seen.Type().Key()
+	for i := 0; i < key.NumField(); i++ {
+		field := key.Field(i)
+		switch field.Type {
+		case reflect.TypeFor[reflect.Type](), reflect.TypeFor[weak.Pointer[byte]](), reflect.TypeFor[[32]byte]():
+		default:
+			t.Fatalf("seen key field %s has type %s, which can reference error data", field.Name, field.Type)
+		}
+	}
+	if seen.Len() != 1 {
+		t.Fatalf("seen set has %d identities, want 1", seen.Len())
+	}
+}
+
+type emptyError struct{}
+
+func (*emptyError) Error() string { return "empty" }
+
+var packageError = &testError{message: "package-level error"}
+
+func TestCaptureDeduplicatesZeroSizedAndPackageLevelPointerErrors(t *testing.T) {
+	capturer, requests := newTestCapturer(t, "", nil)
+	empty := &emptyError{}
+	capturer.Capture(empty, true)
+	capturer.Capture(empty, true)
+	capturer.Capture(packageError, true)
+	capturer.Capture(packageError, true)
+	closeCapturer(t, capturer)
+
+	if batch := (<-requests).body["batch"].([]any); len(batch) != 2 {
+		t.Fatalf("captured %d events, want one per error", len(batch))
 	}
 }
 

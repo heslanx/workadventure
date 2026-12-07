@@ -50,6 +50,26 @@ func TestTheProfilerWantsTheMetricsToken(t *testing.T) {
 	}
 }
 
+func TestLateGroupLeaveCannotChangeReplacementGauge(t *testing.T) {
+	const room = "stale-room-metric-owner-test"
+	old := OpenGroupGauge(room)
+	old.Added()
+	current := OpenGroupGauge(room)
+	current.Added()
+	t.Cleanup(current.Clear)
+
+	old.Left()
+	old.Clear()
+
+	var sample dto.Metric
+	if err := groupsPerRoom.WithLabelValues(room).Write(&sample); err != nil {
+		t.Fatal(err)
+	}
+	if got := sample.GetGauge().GetValue(); got != 1 {
+		t.Fatalf("replacement room gauge = %v, want 1 after the old room leaves", got)
+	}
+}
+
 func TestAnIgnoredErrorIsCountedUnlessItIsACancellation(t *testing.T) {
 	Ignore("test.op", nil)
 	Ignore("test.op", context.Canceled)

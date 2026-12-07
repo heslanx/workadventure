@@ -26,6 +26,7 @@ import (
 	"github.com/workadventure/workadventure/server-go/internal/httpapi"
 	"github.com/workadventure/workadventure/server-go/internal/mapstorage"
 	"github.com/workadventure/workadventure/server-go/internal/metrics"
+	"github.com/workadventure/workadventure/server-go/internal/otlp"
 	"github.com/workadventure/workadventure/server-go/internal/posthog"
 	"github.com/workadventure/workadventure/server-go/internal/registry"
 	"github.com/workadventure/workadventure/server-go/internal/sentryx"
@@ -80,6 +81,14 @@ func run() error {
 			}
 		}()
 	}
+	exporter, logHandler := configureOTLP(cfg, logHandler, textHandler)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := exporter.Close(closeCtx); err != nil {
+			slog.Warn("OTLP telemetry queue did not flush", "error", err)
+		}
+	}()
 	slog.SetDefault(slog.New(sentryx.Handler(logHandler)))
 	// Last of the shutdown, and on an error return too: the events still queued would otherwise die with the process.
 	defer sentry.Flush(2 * time.Second)
@@ -112,7 +121,7 @@ func run() error {
 	}
 	rooms := registry.NewRefs(
 		func(url string) *core.Room { metrics.Rooms.Inc(); return core.NewRoom(url, proximity) },
-		func(r *core.Room) { r.Stop(); metrics.ClearGroups(r.URL); metrics.Rooms.Dec() },
+		func(r *core.Room) { r.Stop(); metrics.Rooms.Dec() },
 	)
 	// Two queues, as two processes had: the pusher's waits for the capability, the back's sends the meetings once
 	// configured, under its own instance id.
@@ -133,7 +142,7 @@ func run() error {
 	wsServer := ws.NewServer(cfg, ws.Deps{Auth: tokens, Admin: adm, Rooms: rooms, Spaces: spaces, Maps: maps, Vars: vars,
 		APIVersion: apiVersion, Analytics: events, Matrix: matrixClient(cfg, vars), Recordings: recordings})
 	apiHandler := capturer.Recover(httpapi.New(cfg, tokens, adm, front, wsServer, version))
-	srv := buildServers(cfg, sentryx.Middleware(apiHandler), maps, buildRoomAPI(cfg, rooms, wsServer))
+	srv := buildServers(cfg, exporter.Middleware(sentryx.Middleware(apiHandler)), maps, buildRoomAPI(cfg, rooms, wsServer))
 	if err := srv.serve(ctx); err != nil {
 		return err
 	}
@@ -153,10 +162,18 @@ func run() error {
 	}
 	events.Drain(time.Until(deadline(shutdownCtx)))
 	meetings.Drain(time.Until(deadline(shutdownCtx)))
+	if err := exporter.Close(shutdownCtx); err != nil {
+		slog.Warn("OTLP telemetry queue did not flush", "error", err)
+	}
 	if err := capturer.Close(shutdownCtx); err != nil {
 		slog.Warn("PostHog exception queue did not flush", "error", err)
 	}
 	return nil
+}
+
+func configureOTLP(cfg *config.Config, next, fallback slog.Handler) (*otlp.Exporter, slog.Handler) {
+	exporter := otlp.Start(otlp.ConfigFrom(cfg.Observability, cfg.PostHog), fallback)
+	return exporter, exporter.Handler(next)
 }
 
 func logLevel() slog.Level {

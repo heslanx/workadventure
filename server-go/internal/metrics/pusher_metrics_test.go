@@ -40,12 +40,13 @@ func TestClientLifecycleUpdatesSocketsAndRemovesEmptyRoomLabel(t *testing.T) {
 
 func TestGroupLifecycleCounterAndGauge(t *testing.T) {
 	const room = "metrics-test-group-lifecycle"
-	ClearGroups(room)
+	gauge := OpenGroupGauge(room)
+	t.Cleanup(gauge.Clear)
 	counter := groupsCreated.WithLabelValues(room)
 	before := counted(counter)
 
-	GroupAdded(room)
-	GroupAdded(room)
+	gauge.Added()
+	gauge.Added()
 	if got := labeledGauge(t, "workadventure_nb_groups_per_room", "room", room); got != 2 {
 		t.Fatalf("group gauge after two additions = %v, want 2", got)
 	}
@@ -53,11 +54,11 @@ func TestGroupLifecycleCounterAndGauge(t *testing.T) {
 		t.Fatalf("group counter = %v, want %v", got, before+2)
 	}
 
-	GroupLeft(room)
+	gauge.Left()
 	if got := labeledGauge(t, "workadventure_nb_groups_per_room", "room", room); got != 1 {
 		t.Fatalf("group gauge after one removal = %v, want 1", got)
 	}
-	GroupLeft(room)
+	gauge.Left()
 	if _, exists := labeledMetric(t, "workadventure_nb_groups_per_room", "room", room); exists {
 		t.Fatal("empty room group label was not removed")
 	}
@@ -65,8 +66,8 @@ func TestGroupLifecycleCounterAndGauge(t *testing.T) {
 		t.Fatalf("group counter decreased on removal: %v", got)
 	}
 
-	GroupAdded(room)
-	ClearGroups(room)
+	gauge.Added()
+	gauge.Clear()
 	if _, exists := labeledMetric(t, "workadventure_nb_groups_per_room", "room", room); exists {
 		t.Fatal("discarded room group label was not removed")
 	}
@@ -77,15 +78,17 @@ func TestGroupLifecycleCounterAndGauge(t *testing.T) {
 
 func TestPusherMetricNamesTypesAndLabels(t *testing.T) {
 	const room = "metrics-test-families"
+	gauge := OpenGroupGauge(room)
 	beforeMoving := gaugeValue(t, MovingSockets)
 	beforeDropped := counted(DroppedMoves)
 	ClientJoined(room)
-	GroupAdded(room)
+	gauge.Added()
 	DroppedMove()
 	MovingSocketStarted()
 	t.Cleanup(func() {
 		ClientLeft(room)
-		GroupLeft(room)
+		gauge.Left()
+		gauge.Clear()
 		MovingSocketStopped()
 	})
 
@@ -154,6 +157,8 @@ func TestSubMessageCountersTrackTypeAndEncodedBytes(t *testing.T) {
 func TestClientAndGroupLifecycleHelpersAreConcurrent(t *testing.T) {
 	const room = "metrics-test-concurrent-lifecycle"
 	const clients = 32
+	gauge := OpenGroupGauge(room)
+	t.Cleanup(gauge.Clear)
 	beforeSockets := gaugeValue(t, Sockets)
 	beforeGroups := counted(groupsCreated.WithLabelValues(room))
 	var wg sync.WaitGroup
@@ -162,7 +167,7 @@ func TestClientAndGroupLifecycleHelpersAreConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			ClientJoined(room)
-			GroupAdded(room)
+			gauge.Added()
 		}()
 	}
 	wg.Wait()
@@ -181,7 +186,7 @@ func TestClientAndGroupLifecycleHelpersAreConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			ClientLeft(room)
-			GroupLeft(room)
+			gauge.Left()
 		}()
 	}
 	wg.Wait()

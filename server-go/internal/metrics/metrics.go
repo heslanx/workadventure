@@ -103,39 +103,75 @@ func addClient(room string, d int) {
 }
 
 var (
-	groupCountsMu sync.Mutex
-	groupCounts   = map[string]int{}
+	groupCountsMu  sync.Mutex
+	groupCounts    = map[string]int{}
+	groupOwners    = map[string]uint64{}
+	nextGroupOwner uint64
 )
 
-// GroupAdded increments the room's created-group counter and current group gauge.
-func GroupAdded(room string) {
-	groupCountsMu.Lock()
-	defer groupCountsMu.Unlock()
-	groupCounts[room]++
-	groupsCreated.WithLabelValues(room).Inc()
-	groupsPerRoom.WithLabelValues(room).Set(float64(groupCounts[room]))
+type GroupGauge struct {
+	room  string
+	owner uint64
 }
 
-// GroupLeft decrements the current group gauge and removes its room label at zero.
-func GroupLeft(room string) {
+// OpenGroupGauge creates a current group-gauge owner for one room instance.
+func OpenGroupGauge(room string) GroupGauge {
 	groupCountsMu.Lock()
 	defer groupCountsMu.Unlock()
-	count := groupCounts[room] - 1
-	if count <= 0 {
-		delete(groupCounts, room)
-		groupsPerRoom.DeleteLabelValues(room)
+	nextGroupOwner++
+	if nextGroupOwner == 0 {
+		nextGroupOwner++
+	}
+	gauge := GroupGauge{room: room, owner: nextGroupOwner}
+	groupOwners[room] = gauge.owner
+	groupCounts[room] = 0
+	groupsPerRoom.DeleteLabelValues(room)
+	return gauge
+}
+
+// Added increments the current group's gauge if this room still owns it.
+func (g GroupGauge) Added() {
+	groupCountsMu.Lock()
+	defer groupCountsMu.Unlock()
+	if !g.currentLocked() {
 		return
 	}
-	groupCounts[room] = count
-	groupsPerRoom.WithLabelValues(room).Set(float64(count))
+	groupCounts[g.room]++
+	groupsCreated.WithLabelValues(g.room).Inc()
+	groupsPerRoom.WithLabelValues(g.room).Set(float64(groupCounts[g.room]))
 }
 
-// ClearGroups removes a discarded room's current group gauge label.
-func ClearGroups(room string) {
+// Left decrements the current group's gauge if this room still owns it.
+func (g GroupGauge) Left() {
 	groupCountsMu.Lock()
-	delete(groupCounts, room)
-	groupsPerRoom.DeleteLabelValues(room)
-	groupCountsMu.Unlock()
+	defer groupCountsMu.Unlock()
+	if !g.currentLocked() {
+		return
+	}
+	count := groupCounts[g.room] - 1
+	if count <= 0 {
+		delete(groupCounts, g.room)
+		groupsPerRoom.DeleteLabelValues(g.room)
+		return
+	}
+	groupCounts[g.room] = count
+	groupsPerRoom.WithLabelValues(g.room).Set(float64(count))
+}
+
+// Clear removes the group gauge label if this room still owns it.
+func (g GroupGauge) Clear() {
+	groupCountsMu.Lock()
+	defer groupCountsMu.Unlock()
+	if !g.currentLocked() {
+		return
+	}
+	delete(groupOwners, g.room)
+	delete(groupCounts, g.room)
+	groupsPerRoom.DeleteLabelValues(g.room)
+}
+
+func (g GroupGauge) currentLocked() bool {
+	return g.owner != 0 && groupOwners[g.room] == g.owner
 }
 
 // DroppedMove increments the count of moves denied by the pusher limiter.

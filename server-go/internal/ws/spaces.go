@@ -416,9 +416,6 @@ func (s *Session) updateSpacesWithPlayerDetails(d core.PlayerDetails) {
 	if d.ShowVoiceIndicator != nil {
 		u.ShowVoiceIndicator, mask = *d.ShowVoiceIndicator, append(mask, "showVoiceIndicator")
 	}
-	if d.SetVariable != nil {
-		s.handleAvatarVariable(d.SetVariable)
-	}
 	if len(mask) == 0 {
 		return
 	}

@@ -121,6 +121,91 @@ func TestResumeStoreFreesChunksAndKeepsFramesIntact(t *testing.T) {
 	}
 }
 
+func TestResumeStoreEvictsOldestFramesPastTheMessageLimit(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &resumeStore{maxBytes: 1 << 20, maxMessages: 3, retention: time.Hour}
+	for n := uint32(1); n <= 5; n++ {
+		r.add(n, []byte{byte(n)}, now)
+	}
+	if r.canResumeAfter(1, now) {
+		t.Fatal("frame 2 is past the 3-message limit and must be evicted")
+	}
+	replay := r.after(2)
+	if !r.canResumeAfter(2, now) || len(replay) != 3 || replay[0][0] != 3 || replay[2][0] != 5 {
+		t.Fatalf("frames 3..5 must be replayable, got %v", replay)
+	}
+}
+
+func TestResumeStoreZeroMessageLimitIsUnlimited(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &resumeStore{maxBytes: 1 << 20, retention: time.Hour}
+	for n := uint32(1); n <= 5; n++ {
+		r.add(n, []byte("abc"), now)
+	}
+	if !r.canResumeAfter(0, now) || len(r.after(0)) != 5 {
+		t.Fatalf("with no message limit every frame is kept: %d frames", len(r.after(0)))
+	}
+}
+
+func TestResumeStoreMessageLimitKeepsTheNewestFrame(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &resumeStore{maxBytes: 1 << 20, maxMessages: 1, retention: time.Hour}
+	for n := uint32(1); n <= 3; n++ {
+		r.add(n, []byte("abc"), now)
+	}
+	if r.canResumeAfter(1, now) || !r.canResumeAfter(2, now) || len(r.after(2)) != 1 {
+		t.Fatal("a one-message limit keeps only the newest frame")
+	}
+}
+
+func TestResumeStoreMessageAndByteLimitsBothApply(t *testing.T) {
+	now := time.Unix(0, 0)
+	for _, test := range []struct {
+		name        string
+		maxBytes    int
+		maxMessages int
+		budget      int64
+		wantFrames  int
+	}{
+		{name: "message limit is tighter than bytes", maxBytes: 10, maxMessages: 2, wantFrames: 2},
+		{name: "byte limit is tighter than messages", maxBytes: 10, maxMessages: 5, wantFrames: 3},
+		{name: "message limit is tighter than the process budget", maxBytes: 1 << 10, maxMessages: 2, budget: 9, wantFrames: 2},
+		{name: "process budget is tighter than messages", maxBytes: 1 << 10, maxMessages: 5, budget: 6, wantFrames: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := &resumeStore{maxBytes: test.maxBytes, maxMessages: test.maxMessages, retention: time.Hour}
+			var b *resumeBudget
+			if test.budget > 0 {
+				b = &resumeBudget{max: test.budget}
+				r.budget = b
+			}
+			for n := uint32(1); n <= 6; n++ {
+				r.add(n, []byte("abc"), now) // 3 bytes each
+			}
+			first := uint32(6 - test.wantFrames)
+			if r.canResumeAfter(first-1, now) || !r.canResumeAfter(first, now) || len(r.after(first)) != test.wantFrames {
+				t.Fatalf("want exactly the %d newest frames replayable, got %d", test.wantFrames, len(r.after(0)))
+			}
+			if b != nil && b.used.Load() != int64(3*test.wantFrames) {
+				t.Fatalf("budget counts %d bytes, want the %d bytes kept", b.used.Load(), 3*test.wantFrames)
+			}
+		})
+	}
+}
+
+func TestResumeStoreWithoutBufferIgnoresMessageLimit(t *testing.T) {
+	now := time.Unix(0, 0)
+	r := &resumeStore{maxMessages: 2, retention: time.Hour}
+	for n := uint32(1); n <= 3; n++ {
+		if f := r.add(n, []byte("x"), now); string(f) != "x" {
+			t.Fatal("a store without a buffer sends the frame as built")
+		}
+	}
+	if !r.canResumeAfter(3, now) || r.canResumeAfter(2, now) {
+		t.Fatal("without a buffer, only a client that missed nothing resumes")
+	}
+}
+
 func TestResumeBudgetIsSharedAndGivenBack(t *testing.T) {
 	now := time.Unix(0, 0)
 	b := &resumeBudget{max: 9}
