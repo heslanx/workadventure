@@ -396,7 +396,8 @@ struct RoomActor {
     group_gauge: i64,
     registry: Arc<ActorRegistry<RoomCmd>>,
     details: serde_json::Value,
-    refresh_task: Option<tokio::task::JoinHandle<serde_json::Value>>,
+    refresh_task: Option<tokio::task::JoinHandle<admin::RefreshStep>>,
+    pending_refresh_load: Option<(MapEpoch, serde_json::Value)>,
     refresh_again: bool,
 }
 
@@ -468,6 +469,7 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         registry,
         details,
         refresh_task: None,
+        pending_refresh_load: None,
         refresh_again: false,
     };
     loop {
@@ -490,8 +492,15 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
                 continue;
             }
             done = MapFile::next_done(&mut a.map) => {
+                let loaded = matches!(done, map_file::Done::Loaded { .. });
                 let outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
                 deliver(outcomes, &a.map, &mut a.variables, &a.room, &mut a.sessions, &a.url);
+                if loaded
+                    && let Some((epoch, details)) = a.pending_refresh_load.take()
+                    && epoch == a.map_epoch
+                {
+                    a.spawn_reload_metadata(epoch, details);
+                }
                 continue;
             }
             Some(Ok(reload)) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {

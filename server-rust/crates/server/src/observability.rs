@@ -798,7 +798,7 @@ fn redact_urls(input: &str) -> String {
 }
 
 fn next_url(input: &str, mut cursor: usize) -> Option<(usize, usize)> {
-    let schemes = ["https://", "http://", "wss://"];
+    let schemes = ["https://", "http://", "wss://", "ws://"];
     loop {
         let (start, scheme_length) = schemes
             .iter()
@@ -1131,6 +1131,9 @@ mod tests {
 
         let parenthesized_wss = "(wss://admin.konclui.com:8443/ws?ticket=private#fragment)";
         assert_eq!(redact_diagnostic(parenthesized_wss), "(wss://admin.konclui.com:8443/ws)",);
+
+        let websocket_url = "ws://alice:private@example.test:8443/path?token=query-secret#fragment";
+        assert_eq!(redact_diagnostic(websocket_url), "ws://example.test:8443/path");
 
         let uppercase_https = "HTTPS://alice:private@example.test:8443/path?token=query-secret#fragment";
         assert_eq!(redact_diagnostic(uppercase_https), "HTTPS://example.test:8443/path");
