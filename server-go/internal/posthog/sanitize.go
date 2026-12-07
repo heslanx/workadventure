@@ -6,6 +6,7 @@ import (
 	"strings"
 )
 
+//nolint:gosec // Regex pattern for redacting credential keys, not a hardcoded secret.
 const credentialKey = `[\w-]*(?:token|password|secret|api[_-]?key|authorization|cookie)[\w-]*`
 
 var (

@@ -169,19 +169,17 @@ func qsEscape(v string) string {
 // tiles), and of the Jitsi properties of the WAM when withWAM.
 func (s *Session) moderatorTag(parse func(props map[string]any) (room, tag string), withWAM bool) map[string]string {
 	out := map[string]string{}
-	register := func(raw any) {
-		list, _ := raw.([]any)
-		props := map[string]any{}
-		for _, p := range list {
-			if m, _ := p.(map[string]any); m != nil {
-				if name, _ := m["name"].(string); name != "" && m["value"] != nil {
-					props[name] = m["value"]
-				}
-			}
-		}
-		if room, tag := parse(props); room != "" && tag != "" {
-			out[room] = tag
-		}
+	s.collectTiledModeratorTags(parse, out)
+	if withWAM {
+		s.collectWAMModeratorTags(out)
+	}
+	return out
+}
+
+func (s *Session) collectTiledModeratorTags(parse func(props map[string]any) (room, tag string), out map[string]string) {
+	data, err := s.srv.TiledMap(s.ctx, s.info.roomID)
+	if err != nil {
+		return
 	}
 	var tiled struct {
 		Layers   []any `json:"layers"`
@@ -191,68 +189,92 @@ func (s *Session) moderatorTag(parse func(props map[string]any) (room, tag strin
 			} `json:"tiles"`
 		} `json:"tilesets"`
 	}
-	if data, err := s.srv.TiledMap(s.ctx, s.info.roomID); err == nil && json.Unmarshal(data, &tiled) == nil {
-		var walk func(layers []any)
-		walk = func(layers []any) {
-			for _, l := range layers {
-				layer, _ := l.(map[string]any)
-				switch layer["type"] {
-				case "objectgroup":
-					objects, _ := layer["objects"].([]any)
-					for _, o := range objects {
-						if obj, _ := o.(map[string]any); obj["class"] == "area" || obj["type"] == "area" {
-							register(obj["properties"])
-						}
-					}
-				case "tilelayer":
-					register(layer["properties"])
-				case "group":
-					inner, _ := layer["layers"].([]any)
-					walk(inner)
-				}
+	if json.Unmarshal(data, &tiled) != nil {
+		return
+	}
+	register := func(raw any) {
+		list, _ := raw.([]any)
+		props := map[string]any{}
+		for _, p := range list {
+			m, _ := p.(map[string]any)
+			if m == nil {
+				continue
+			}
+			if name, _ := m["name"].(string); name != "" && m["value"] != nil {
+				props[name] = m["value"]
 			}
 		}
-		walk(tiled.Layers)
-		for _, ts := range tiled.Tilesets {
-			for _, t := range ts.Tiles {
-				if t.Properties != nil {
-					register(t.Properties)
+		if room, tag := parse(props); room != "" && tag != "" {
+			out[room] = tag
+		}
+	}
+	var walk func(layers []any)
+	walk = func(layers []any) {
+		for _, l := range layers {
+			layer, _ := l.(map[string]any)
+			switch layer["type"] {
+			case "objectgroup":
+				objects, _ := layer["objects"].([]any)
+				for _, o := range objects {
+					if obj, _ := o.(map[string]any); obj["class"] == "area" || obj["type"] == "area" {
+						register(obj["properties"])
+					}
 				}
+			case "tilelayer":
+				register(layer["properties"])
+			case "group":
+				inner, _ := layer["layers"].([]any)
+				walk(inner)
 			}
 		}
 	}
-	if key := s.srv.mapKey(s.info.roomID); withWAM && key != "" {
-		if data, err := s.srv.maps.Read(key); err == nil {
-			var doc struct {
-				Areas    []struct{ Properties []map[string]any }          `json:"areas"`
-				Entities map[string]struct{ Properties []map[string]any } `json:"entities"`
-			}
-			if json.Unmarshal(data, &doc) == nil {
-				var all [][]map[string]any
-				for _, a := range doc.Areas {
-					all = append(all, a.Properties)
-				}
-				for _, e := range doc.Entities {
-					all = append(all, e.Properties)
-				}
-				for _, props := range all {
-					for _, p := range props {
-						if p["type"] != "jitsiRoomProperty" {
-							continue
-						}
-						name, _ := p["roomName"].(string)
-						tag, _ := p["jitsiRoomAdminTag"].(string)
-						noPrefix, _ := p["noPrefix"].(bool)
-						if tag != "" {
-							out[slugifyJitsiRoomName(name, s.info.roomID, noPrefix)] = tag
-						}
-						break // the first jitsiRoomProperty of each area or entity
-					}
-				}
+	walk(tiled.Layers)
+	for _, ts := range tiled.Tilesets {
+		for _, t := range ts.Tiles {
+			if t.Properties != nil {
+				register(t.Properties)
 			}
 		}
 	}
-	return out
+}
+
+func (s *Session) collectWAMModeratorTags(out map[string]string) {
+	key := s.srv.mapKey(s.info.roomID)
+	if key == "" {
+		return
+	}
+	data, err := s.srv.maps.Read(key)
+	if err != nil {
+		return
+	}
+	var doc struct {
+		Areas    []struct{ Properties []map[string]any }          `json:"areas"`
+		Entities map[string]struct{ Properties []map[string]any } `json:"entities"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return
+	}
+	var all [][]map[string]any
+	for _, a := range doc.Areas {
+		all = append(all, a.Properties)
+	}
+	for _, e := range doc.Entities {
+		all = append(all, e.Properties)
+	}
+	for _, props := range all {
+		for _, p := range props {
+			if p["type"] != "jitsiRoomProperty" {
+				continue
+			}
+			name, _ := p["roomName"].(string)
+			tag, _ := p["jitsiRoomAdminTag"].(string)
+			noPrefix, _ := p["noPrefix"].(bool)
+			if tag != "" {
+				out[slugifyJitsiRoomName(name, s.info.roomID, noPrefix)] = tag
+			}
+			break // the first jitsiRoomProperty of each area or entity
+		}
+	}
 }
 
 // canModerate says whether the session moderates the conversation of space local: an admin moderates every one, and

@@ -178,87 +178,100 @@ func (s *Session) Kick(reason string) {
 // closeAfter is queued by Kick.
 type closeAfter struct{ reason string }
 
-func (s *Session) writeLoop() {
-	defer s.recoverPanic()
+type batchWriter struct {
+	s       *Session
+	window  batchWindow
+	timer   *time.Timer
+	armed   bool
+	pending moveQueue
+	entries [][]byte
+}
+
+func newBatchWriter(s *Session) *batchWriter {
 	window := newBatchWindow(s.srv.cfg.Pusher.BatchInterval, s.srv.cfg.Pusher.BatchEarlyFlush)
 	timer := time.NewTimer(window.interval)
 	timer.Stop()
-	armed := false
+	return &batchWriter{s: s, window: window, timer: timer}
+}
+
+func (b *batchWriter) stopTimer() {
+	if !b.armed {
+		return
+	}
+	if !b.timer.Stop() {
+		select {
+		case <-b.timer.C:
+		default:
+		}
+	}
+	b.armed = false
+}
+
+func (b *batchWriter) resetTimer(deadline time.Time) {
+	b.stopTimer()
+	delay := max(time.Until(deadline), 0)
+	b.timer.Reset(delay)
+	b.armed = true
+}
+
+func (b *batchWriter) flush() {
+	b.stopTimer()
+	if len(b.pending.items) == 0 {
+		b.pending.reset()
+		b.window.flushed(time.Now(), false)
+		return
+	}
+	for _, m := range b.pending.items {
+		entry := m.Bytes(encodeShared)
+		b.entries = append(b.entries, entry)
+		metrics.SubMessageSent(subMessageType(entry), len(entry))
+	}
+	b.s.t.emit(b.s.ctx, func(n uint32) []byte { return batchFrame(n, b.entries) })
+	clear(b.entries)
+	b.entries = b.entries[:0]
+	b.pending.reset()
+	b.window.flushed(time.Now(), true)
+}
+
+func (b *batchWriter) queue(m *core.Msg) {
+	deadline, reset, coalesced := b.window.push(&b.pending, m, time.Now())
+	if coalesced {
+		metrics.CoalescedPositions.Inc()
+	}
+	if reset {
+		b.resetTimer(deadline)
+	}
+}
+
+func (s *Session) writeLoop() {
+	defer s.recoverPanic()
+	bw := newBatchWriter(s)
+	defer bw.timer.Stop()
 	appPing := time.NewTicker(appPingInterval)
 	defer appPing.Stop()
-	var pending moveQueue
-	var entries [][]byte
 	var items []*core.Msg
-	stopTimer := func() {
-		if !armed {
-			return
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		armed = false
-	}
-	resetTimer := func(deadline time.Time) {
-		stopTimer()
-		delay := time.Until(deadline)
-		if delay < 0 {
-			delay = 0
-		}
-		timer.Reset(delay)
-		armed = true
-	}
-	flush := func() {
-		stopTimer()
-		if len(pending.items) == 0 {
-			pending.reset()
-			window.flushed(time.Now(), false)
-			return
-		}
-		for _, m := range pending.items {
-			entry := m.Bytes(encodeShared)
-			entries = append(entries, entry)
-			metrics.SubMessageSent(subMessageType(entry), len(entry))
-		}
-		s.t.emit(s.ctx, func(n uint32) []byte { return batchFrame(n, entries) })
-		clear(entries)
-		entries = entries[:0]
-		pending.reset()
-		window.flushed(time.Now(), true)
-	}
-	queueBatch := func(m *core.Msg) {
-		deadline, reset, coalesced := window.push(&pending, m, time.Now())
-		if coalesced {
-			metrics.CoalescedPositions.Inc()
-		}
-		if reset {
-			resetTimer(deadline)
-		}
-	}
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-timer.C:
-			armed = false
-			flush()
+		case <-bw.timer.C:
+			bw.armed = false
+			bw.flush()
 			continue
 		case <-appPing.C:
-			queueBatch(pingMsg)
-			flush()
+			bw.queue(pingMsg)
+			bw.flush()
 			continue
 		case <-s.out.wake:
 		}
 		items = s.out.take(items)
 		for _, m := range items {
 			if m.Batched {
-				queueBatch(m)
+				bw.queue(m)
 				continue
 			}
 			// A direct message never overtakes what was batched before it.
-			flush()
+			bw.flush()
 			if c, ok := closing(m); ok {
 				go s.destroy(statusSessionDestroyed, "Back lost: "+c.reason)
 				return

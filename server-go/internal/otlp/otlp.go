@@ -6,6 +6,8 @@ package otlp
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -352,6 +354,7 @@ func (e *Exporter) Middleware(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		//nolint:gosec // Non-cryptographic random is sufficient for trace sampling.
 		if r.Header.Get("Upgrade") != "" || rand.Float64() >= e.cfg.SampleRate {
 			next.ServeHTTP(w, r)
 			return
@@ -375,8 +378,12 @@ func (e *Exporter) Middleware(next http.Handler) http.Handler {
 }
 
 func requestSpan(r *http.Request, start, end time.Time, status int) span {
+	var traceID [16]byte
+	var spanID [8]byte
+	_, _ = cryptorand.Read(traceID[:])
+	_, _ = cryptorand.Read(spanID[:])
 	s := span{
-		TraceID: fmt.Sprintf("%016x%016x", rand.Uint64(), rand.Uint64()), SpanID: fmt.Sprintf("%016x", rand.Uint64()),
+		TraceID: hex.EncodeToString(traceID[:]), SpanID: hex.EncodeToString(spanID[:]),
 		Name: r.Method, Kind: spanKindServer, StartTimeUnixNano: unixNano(start), EndTimeUnixNano: unixNano(end),
 		Attributes: []keyValue{
 			{"http.request.method", stringValue(r.Method)},

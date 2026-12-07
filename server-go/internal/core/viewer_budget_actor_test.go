@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -330,4 +331,16 @@ func userIDFromEvents(t *testing.T, events []any) int32 {
 	}
 	t.Fatal("room join event is missing")
 	return 0
+}
+
+func TestMidInt32MatchesInt64(t *testing.T) {
+	vals := []int32{math.MinInt32, math.MinInt32 + 1, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, math.MaxInt32 - 1, math.MaxInt32}
+	for _, a := range vals {
+		for _, b := range vals {
+			want := int32((int64(a) + int64(b)) / 2) //nolint:gosec // test reference checked against int64 midpoint
+			if got := midInt32(a, b); got != want {
+				t.Fatalf("midInt32(%d, %d) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
 }

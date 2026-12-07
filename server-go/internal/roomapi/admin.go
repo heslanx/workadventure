@@ -63,19 +63,35 @@ func (a *AdminAuthorizer) authorize(apiKey, room string) error {
 		if len(body) == 0 {
 			return status.Error(codes.Internal, "Internal error! Please contact us!")
 		}
-		code := codes.Unauthenticated
-		switch {
-		case resp.StatusCode == http.StatusBadRequest:
-			code = codes.Unknown
-		case resp.StatusCode == http.StatusNotFound:
-			code = codes.NotFound
-		case resp.StatusCode == http.StatusForbidden:
-			code = codes.PermissionDenied
-		case resp.StatusCode >= 500:
-			code = codes.Internal
-		}
-		return status.Error(code, string(body))
+		return status.Error(httpStatusToGRPC(resp.StatusCode), string(body))
 	}
+	if err := parseAdminAuthResponse(body); err != nil {
+		return err
+	}
+	if a.cache {
+		a.mu.Lock()
+		a.ok[cacheKey] = time.Now().Add(maxAge(resp.Header.Get("Cache-Control")))
+		a.mu.Unlock()
+	}
+	return nil
+}
+
+func httpStatusToGRPC(statusCode int) codes.Code {
+	switch {
+	case statusCode == http.StatusBadRequest:
+		return codes.Unknown
+	case statusCode == http.StatusNotFound:
+		return codes.NotFound
+	case statusCode == http.StatusForbidden:
+		return codes.PermissionDenied
+	case statusCode >= 500:
+		return codes.Internal
+	default:
+		return codes.Unauthenticated
+	}
+}
+
+func parseAdminAuthResponse(body []byte) error {
 	var answer struct {
 		Success *bool   `json:"success"`
 		Error   string  `json:"error"`
@@ -90,11 +106,6 @@ func (a *AdminAuthorizer) authorize(apiKey, room string) error {
 			return status.Error(codes.Internal, "Unexpected error! Please contact us!")
 		}
 		return status.Error(code, *answer.Message)
-	}
-	if a.cache {
-		a.mu.Lock()
-		a.ok[cacheKey] = time.Now().Add(maxAge(resp.Header.Get("Cache-Control")))
-		a.mu.Unlock()
 	}
 	return nil
 }

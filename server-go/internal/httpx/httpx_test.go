@@ -106,7 +106,7 @@ func decodeDocument(t *testing.T, encoding string, body []byte) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer gzipReader.Close()
+		defer func() { _ = gzipReader.Close() }()
 		reader = gzipReader
 	default:
 		t.Fatalf("unsupported test encoding %q", encoding)

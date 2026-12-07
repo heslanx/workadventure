@@ -73,7 +73,7 @@ func newCollector(t *testing.T, status int, block blocking) *collector {
 		}
 		w.WriteHeader(c.status)
 	}))
-	t.Cleanup(c.Server.Close)
+	t.Cleanup(c.Close)
 	t.Cleanup(c.unblock)
 	return c
 }
@@ -562,7 +562,7 @@ func TestMiddlewareExportsSampledSpanAndPassesWebSocketUpgradeThrough(t *testing
 		if err != nil {
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 		_ = buf.Flush()
 	})
@@ -582,12 +582,15 @@ func TestMiddlewareExportsSampledSpanAndPassesWebSocketUpgradeThrough(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
 	upgrade, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = upgrade.Body.Close()
 	if !<-hijackable || upgrade.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("WebSocket upgrade lost the Hijacker: status %d", upgrade.StatusCode)
 	}

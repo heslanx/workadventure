@@ -472,7 +472,7 @@ func TestFetchRedactsUserinfoAndQueryFromErrors(t *testing.T) {
 			w.(http.Flusher).Flush()
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
-				conn.Close()
+				_ = conn.Close()
 			}
 		}))
 		defer tpl.Close()

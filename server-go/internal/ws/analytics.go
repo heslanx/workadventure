@@ -125,58 +125,64 @@ func (s *Session) openTimed(p map[string]any) {
 // videoQuality is a videoQualityReportMessage: each sample becomes a media.video_quality.sample.
 func (s *Session) videoQuality(r *pb.VideoQualityReportMessage) {
 	for _, v := range r.GetSamples() {
-		category := map[pb.VideoQualityStreamCategory]string{0: "video", 1: "screenSharing"}[v.StreamCategory]
-		transport := map[pb.VideoQualityTransportType]string{0: "P2P", 1: "SFU"}[v.TransportType]
-		if v.ClientEventTimeMs > 8.64e15 || v.StreamId == "" || category == "" || transport == "" || v.SpaceName == "" ||
-			!finite(v.Fps, v.Jitter, v.BandwidthBytesPerSecond) {
+		if v.ClientEventTimeMs > 8.64e15 {
 			continue
 		}
-		if s.memberships.get(v.SpaceName) == nil {
+		props := videoQualitySampleProps(v)
+		if props == nil || s.memberships.get(v.SpaceName) == nil {
 			continue
 		}
-		direction := "inbound"
-		if v.Direction == pb.VideoQualityStreamDirection_VIDEO_QUALITY_STREAM_DIRECTION_OUTBOUND {
-			direction = "outbound"
-		}
-		var relayProtocol, limitation, encoder any
-		if v.RelayProtocol != nil {
-			if p := map[pb.VideoQualityRelayProtocol]string{0: "udp", 1: "tcp", 2: "tls"}[*v.RelayProtocol]; p != "" {
-				relayProtocol = p
-			}
-		}
-		if direction == "outbound" {
-			if v.QualityLimitationReason != nil {
-				if l := map[pb.VideoQualityLimitationReason]string{0: "none", 1: "cpu", 2: "bandwidth", 3: "other"}[*v.QualityLimitationReason]; l != "" {
-					limitation = l
-				}
-			}
-			encoder = orNil(v.EncoderImplementation)
-		}
-		var remoteSpaceUserID any
-		if v.RemoteSpaceUserId != "" {
-			remoteSpaceUserID = v.RemoteSpaceUserId
-		}
-		var fpsStdDev any
-		if v.FpsStdDev != nil && finite(*v.FpsStdDev) {
-			fpsStdDev = *v.FpsStdDev
-		}
-		var seq any
-		if v.SampleSeq != nil {
-			seq = *v.SampleSeq
-		}
-		props := map[string]any{
-			"streamId": v.StreamId, "connectionId": orNil(v.ConnectionId), "sessionId": orNil(v.SessionId),
-			"remoteUserUuid": orNil(v.RemoteUserUuid), "remoteSpaceUserId": remoteSpaceUserID, "spaceName": v.SpaceName,
-			"streamCategory": category, "transportType": transport, "direction": direction, "relay": orNil(v.Relay),
-			"relayProtocol": relayProtocol, "livekitServerUrl": orNil(v.LivekitServerUrl), "fps": v.Fps, "fpsStdDev": fpsStdDev,
-			"jitter": v.Jitter, "bandwidthBytesPerSecond": v.BandwidthBytesPerSecond, "frameWidth": v.FrameWidth,
-			"frameHeight": v.FrameHeight, "mimeType": orNil(v.MimeType), "qualityLimitationReason": limitation,
-			"encoderImplementation": encoder, "sampleSeq": seq, "livekitRegion": orNil(nonEmpty(v.LivekitRegion)),
-		}
-		counterProps(v, direction, props)
 		s.track("media.video_quality.sample", "pusher", analytics.VideoQualityEventID(s.info.userUUID, v.StreamId, v.SampleSeq, v.ClientEventTimeMs),
 			time.UnixMilli(int64(v.ClientEventTimeMs)), props)
 	}
+}
+
+func videoQualitySampleProps(v *pb.VideoQualitySampleMessage) map[string]any {
+	category := map[pb.VideoQualityStreamCategory]string{0: "video", 1: "screenSharing"}[v.StreamCategory]
+	transport := map[pb.VideoQualityTransportType]string{0: "P2P", 1: "SFU"}[v.TransportType]
+	if v.StreamId == "" || category == "" || transport == "" || v.SpaceName == "" ||
+		!finite(v.Fps, v.Jitter, v.BandwidthBytesPerSecond) {
+		return nil
+	}
+	direction := "inbound"
+	if v.Direction == pb.VideoQualityStreamDirection_VIDEO_QUALITY_STREAM_DIRECTION_OUTBOUND {
+		direction = "outbound"
+	}
+	var relayProtocol, limitation, encoder any
+	if v.RelayProtocol != nil {
+		if p := map[pb.VideoQualityRelayProtocol]string{0: "udp", 1: "tcp", 2: "tls"}[*v.RelayProtocol]; p != "" {
+			relayProtocol = p
+		}
+	}
+	if direction == "outbound" {
+		if v.QualityLimitationReason != nil {
+			if l := map[pb.VideoQualityLimitationReason]string{0: "none", 1: "cpu", 2: "bandwidth", 3: "other"}[*v.QualityLimitationReason]; l != "" {
+				limitation = l
+			}
+		}
+		encoder = orNil(v.EncoderImplementation)
+	}
+	var remoteSpaceUserID, fpsStdDev, seq any
+	if v.RemoteSpaceUserId != "" {
+		remoteSpaceUserID = v.RemoteSpaceUserId
+	}
+	if v.FpsStdDev != nil && finite(*v.FpsStdDev) {
+		fpsStdDev = *v.FpsStdDev
+	}
+	if v.SampleSeq != nil {
+		seq = *v.SampleSeq
+	}
+	props := map[string]any{
+		"streamId": v.StreamId, "connectionId": orNil(v.ConnectionId), "sessionId": orNil(v.SessionId),
+		"remoteUserUuid": orNil(v.RemoteUserUuid), "remoteSpaceUserId": remoteSpaceUserID, "spaceName": v.SpaceName,
+		"streamCategory": category, "transportType": transport, "direction": direction, "relay": orNil(v.Relay),
+		"relayProtocol": relayProtocol, "livekitServerUrl": orNil(v.LivekitServerUrl), "fps": v.Fps, "fpsStdDev": fpsStdDev,
+		"jitter": v.Jitter, "bandwidthBytesPerSecond": v.BandwidthBytesPerSecond, "frameWidth": v.FrameWidth,
+		"frameHeight": v.FrameHeight, "mimeType": orNil(v.MimeType), "qualityLimitationReason": limitation,
+		"encoderImplementation": encoder, "sampleSeq": seq, "livekitRegion": orNil(nonEmpty(v.LivekitRegion)),
+	}
+	counterProps(v, direction, props)
+	return props
 }
 
 // counterProps adds the playback (inbound) and sender (outbound) measures of a sample, as the TS pusher does: a

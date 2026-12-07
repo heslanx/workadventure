@@ -48,9 +48,18 @@ func TestMemoryAndWriter(t *testing.T) {
 	if err := w.Flush(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(m, "room"); len(got) != 1 || got["b"] != `"2"` {
+	if got := mustLoad(t, m, "room"); len(got) != 1 || got["b"] != `"2"` {
 		t.Fatalf("%v", got)
 	}
+}
+
+func mustLoad(t *testing.T, h Hash, key string) map[string]string {
+	t.Helper()
+	m, err := LoadOrFail(h, key)
+	if err != nil {
+		t.Fatalf("LoadOrFail(%q): %v", key, err)
+	}
+	return m
 }
 
 // flaky is a Hash that fails while down is set.
@@ -89,7 +98,7 @@ func TestAVariableWrittenWhileRedisIsDownIsStoredWhenItComesBack(t *testing.T) {
 	if err := w.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := Load(redis, "room"); got["score"] != "9999" || got["door"] != `"open"` {
+	if got := mustLoad(t, redis, "room"); got["score"] != "9999" || got["door"] != `"open"` {
 		t.Fatalf("the last values are stored, none is lost: %v", got)
 	}
 }

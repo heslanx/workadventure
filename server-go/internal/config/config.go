@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -561,6 +560,36 @@ func parse(environ map[string]string) (*Config, error) {
 		c.Warnings = append(c.Warnings, c.PostHog.Rejected)
 	}
 	c.PostHogReplay = PostHogReplay{Enabled: v.PosthogReplayEnabled, SampleRate: unitRate(v.PosthogReplaySampleRate)}
+	applyOpenID(c, v, &errs)
+	c.PlayerVariablesMaxTTL = parsePlayerVariablesMaxTTL(v.PlayerVariablesMaxTTL, &errs)
+	c.ServerIcon = firstNonEmpty(v.ServerIcon, c.PusherURL+"/static/images/favicons/icon-512x512.png")
+	c.RecordingS3 = RecordingS3{Endpoint: v.LivekitRecordingS3Endpoint, CDNEndpoint: v.LivekitRecordingS3CDNEndpoint,
+		AccessKey: v.LivekitRecordingS3AccessKey, Secret: v.LivekitRecordingS3SecretKey,
+		Region: v.LivekitRecordingS3Region, Bucket: v.LivekitRecordingS3Bucket}
+	// Recording needs the egress of a LiveKit server, besides the bucket.
+	c.RecordingConfigured = c.RecordingS3.Complete() && c.LiveKitHost != "" && c.LiveKitAPIKey != "" && c.LiveKitAPISecret != ""
+	c.MatrixEnabled = v.MatrixPublicURI != "" && v.MatrixAPIURI != "" &&
+		v.MatrixAdminUser != "" && v.MatrixAdminPassword != "" && v.MatrixDomain != ""
+
+	if c.SecretKey == "" {
+		errs = append(errs, "SECRET_KEY: required")
+	}
+	c.TrustedProxies = parseTrustedProxies(v.TrustedProxies, &errs)
+	// PROMETHEUS_PORT equal to the HTTP port means "serve on the main port", like the pusher.
+	if p := v.PrometheusPort; p != c.HTTPPort {
+		c.PrometheusPort = p
+	}
+
+	c.Sentry.DSN, c.Sentry.Environment, c.Sentry.Release = cmp.Or(v.SentryDSNPusher, v.SentryDSN), v.SentryEnvironment, v.SentryRelease
+	c.FrontEnv = frontEnv(v, c, environ)
+
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("invalid environment variables:\n  %s", strings.Join(errs, "\n  "))
+	}
+	return c, nil
+}
+
+func applyOpenID(c *Config, v *vars, errs *[]string) {
 	// OPENID_* replaced OPID_*, which are still read.
 	c.OpenID = OpenID{
 		ClientID: firstNonEmpty(v.OpenidClientID, v.OPIDClientID), ClientSecret: firstNonEmpty(v.OpenidClientSecret, v.OPIDClientSecret),
@@ -577,234 +606,38 @@ func parse(environ map[string]string) (*Config, error) {
 		c.OpenID.Prompt = "login"
 	}
 	if c.OpenID.ClientID != "" && c.PusherURL == "" {
-		errs = append(errs, "PUSHER_URL: required with OPENID_CLIENT_ID")
+		*errs = append(*errs, "PUSHER_URL: required with OPENID_CLIENT_ID")
 	}
-	c.PlayerVariablesMaxTTL = -1
-	if ttl := v.PlayerVariablesMaxTTL; ttl != "" {
-		n, err := strconv.ParseInt(ttl, 10, 64)
-		if err != nil {
-			errs = append(errs, "PLAYER_VARIABLES_MAX_TTL: expected an integer")
-		}
-		c.PlayerVariablesMaxTTL = n
-	}
-	c.ServerIcon = firstNonEmpty(v.ServerIcon, c.PusherURL+"/static/images/favicons/icon-512x512.png")
 	policies := []string{"user_input", "allow_override_opid", "force_opid"}
 	c.OpidWokaNamePolicy = firstNonEmpty(
-		oneOf(&errs, "OPENID_WOKA_NAME_POLICY", v.OpenidWokaNamePolicy, policies...),
-		oneOf(&errs, "OPID_WOKA_NAME_POLICY", v.OPIDWokaNamePolicy, policies...),
+		oneOf(errs, "OPENID_WOKA_NAME_POLICY", v.OpenidWokaNamePolicy, policies...),
+		oneOf(errs, "OPID_WOKA_NAME_POLICY", v.OPIDWokaNamePolicy, policies...),
 		"user_input",
 	)
-	c.RecordingConfigured = v.LivekitRecordingS3Endpoint != "" && v.LivekitRecordingS3Bucket != "" &&
-		v.LivekitRecordingS3AccessKey != "" && v.LivekitRecordingS3SecretKey != "" &&
-		v.LivekitRecordingS3Region != ""
-	c.RecordingS3 = RecordingS3{Endpoint: v.LivekitRecordingS3Endpoint, CDNEndpoint: v.LivekitRecordingS3CDNEndpoint,
-		AccessKey: v.LivekitRecordingS3AccessKey, Secret: v.LivekitRecordingS3SecretKey,
-		Region: v.LivekitRecordingS3Region, Bucket: v.LivekitRecordingS3Bucket}
-	// Recording needs the egress of a LiveKit server, besides the bucket.
-	c.RecordingConfigured = c.RecordingConfigured && c.LiveKitHost != "" && c.LiveKitAPIKey != "" && c.LiveKitAPISecret != ""
-	c.MatrixEnabled = v.MatrixPublicURI != "" && v.MatrixAPIURI != "" &&
-		v.MatrixAdminUser != "" && v.MatrixAdminPassword != "" && v.MatrixDomain != ""
+}
 
-	if c.SecretKey == "" {
-		errs = append(errs, "SECRET_KEY: required")
+func parsePlayerVariablesMaxTTL(raw string, errs *[]string) int64 {
+	if raw == "" {
+		return -1
 	}
-	for _, cidr := range list(v.TrustedProxies) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		*errs = append(*errs, "PLAYER_VARIABLES_MAX_TTL: expected an integer")
+	}
+	return n
+}
+
+func parseTrustedProxies(raw string, errs *[]string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, cidr := range list(raw) {
 		p, err := netip.ParsePrefix(strings.TrimSpace(cidr))
 		if err != nil {
-			errs = append(errs, "TRUSTED_PROXIES: "+err.Error())
+			*errs = append(*errs, "TRUSTED_PROXIES: "+err.Error())
 			continue
 		}
-		c.TrustedProxies = append(c.TrustedProxies, p)
+		out = append(out, p)
 	}
-	// PROMETHEUS_PORT equal to the HTTP port means "serve on the main port", like the pusher.
-	if p := v.PrometheusPort; p != c.HTTPPort {
-		c.PrometheusPort = p
-	}
-
-	c.Sentry.DSN, c.Sentry.Environment, c.Sentry.Release = cmp.Or(v.SentryDSNPusher, v.SentryDSN), v.SentryEnvironment, v.SentryRelease
-	c.FrontEnv = frontEnv(v, c, environ)
-
-	if len(errs) > 0 {
-		return nil, fmt.Errorf("invalid environment variables:\n  %s", strings.Join(errs, "\n  "))
-	}
-	return c, nil
-}
-
-func frontEnv(v *vars, c *Config, environ map[string]string) FrontEnv {
-	var publicMapStoragePrefix *string
-	if c.PublicMapStorageURL != "" {
-		if u, err := url.Parse(c.PublicMapStorageURL); err == nil {
-			publicMapStoragePrefix = &u.Path
-		}
-	}
-	profileProvider := firstNonEmpty(v.OpenidProfileScreenProvider, v.OPIDProfileScreenProvider)
-	if adminURL := v.AdminURL; profileProvider == "" && adminURL != "" {
-		profileProvider = adminURL + "/profile"
-	}
-	c.ProfileScreenProvider = profileProvider
-	c.AutologinURL = v.AutologinURL
-	if c.AutologinURL == "" && c.AdminURL != "" {
-		c.AutologinURL = c.AdminURL + "/workadventure/login"
-	}
-
-	env := FrontEnv{
-		DebugMode:                      v.DebugMode,
-		PusherURL:                      c.PusherURL,
-		FrontURL:                       c.FrontURL,
-		AdminURL:                       optional(v.AdminURL),
-		IconURL:                        v.IconURL,
-		SkipRenderOptimizations:        v.SkipRenderOptimizations,
-		JitsiURL:                       optional(v.JitsiURL),
-		JitsiPrivateMode:               v.JitsiPrivateMode,
-		EnableMapEditor:                c.EnableMapEditor,
-		PublicMapStoragePrefix:         publicMapStoragePrefix,
-		MaxUsernameLength:              v.MaxUsernameLength,
-		MaxPerGroup:                    c.MaxPerGroup,
-		ProximityFileTransferMaxUsers:  v.ProximityFileTransferMaxUsers,
-		MaxDisplayedVideos:             v.MaxDisplayedVideos,
-		LivekitPixelDensity:            v.LivekitPixelDensity,
-		ContactURL:                     optional(v.ContactURL),
-		PosthogAPIKey:                  optional(v.PosthogAPIKey),
-		PosthogURL:                     optional(v.PosthogURL),
-		DisableAnonymous:               c.DisableAnonymous,
-		EnableOpenID:                   v.OpenidClientID != "" || v.OPIDClientID != "",
-		OPIDProfileScreenProvider:      optional(profileProvider),
-		OPIDWokaNamePolicy:             c.OpidWokaNamePolicy,
-		EnableChatUpload:               c.EnableChatUpload,
-		FallbackLocale:                 optional(v.FallbackLocale),
-		EnableReportIssuesMenu:         v.EnableReportIssuesMenu,
-		ReportIssuesURL:                optional(v.ReportIssuesURL),
-		ClientDisconnectionRetentionMS: int(c.ClientDisconnectRetention / time.Millisecond),
-		SentryDSNFront:                 sentryDSN(v, environ),
-		SentryDSNPusher:                optional(v.SentryDSNPusher),
-		SentryEnvironment:              optional(v.SentryEnvironment),
-		SentryRelease:                  optional(v.SentryRelease),
-		SentryTracesSampleRate:         v.SentryTracesSampleRate,
-		WokaSpeed:                      v.WokaSpeed,
-		KlaxoonEnabled:                 v.KlaxoonEnabled,
-		KlaxoonClientID:                optional(v.KlaxoonClientID),
-		YoutubeEnabled:                 v.YoutubeEnabled,
-		GoogleDriveEnabled:             v.GoogleDriveEnabled,
-		GoogleDocsEnabled:              v.GoogleDocsEnabled,
-		GoogleSheetsEnabled:            v.GoogleSheetsEnabled,
-		GoogleSlidesEnabled:            v.GoogleSlidesEnabled,
-		EraserEnabled:                  v.EraserEnabled,
-		ExcalidrawEnabled:              v.ExcalidrawEnabled,
-		ExcalidrawDomains:              list(v.ExcalidrawDomains),
-		CardsEnabled:                   v.CardsEnabled,
-		TldrawEnabled:                  v.TldrawEnabled,
-		MinimumDistance:                c.MinimumDistance,
-		GoogleDrivePickerClientID:      optional(v.GoogleDrivePickerClientID),
-		GoogleDrivePickerAppID:         optional(v.GoogleDrivePickerAppID),
-		EmbedlyKey:                     optional(v.EmbedlyKey),
-		MatrixPublicURI:                optional(v.MatrixPublicURI),
-		EnableChat:                     c.EnableChat,
-		EnableChatOnlineList:           c.EnableChatOnlineList,
-		EnableChatDisconnectedList:     c.EnableChatDisconnectedList,
-		MatrixAdminUser:                optional(v.MatrixAdminUser),
-		MatrixDomain:                   optional(v.MatrixDomain),
-		EnableSay:                      c.EnableSay,
-		EnableIssueReport:              c.EnableIssueReport,
-		GRPCMaxMessageSize:             v.GRPCMaxMessageSize,
-		TurnCredentialsRenewalTime:     v.TurnCredentialsRenewalTime,
-		DefaultWokaName:                c.DefaultWokaName,
-		DefaultWokaTexture:             c.DefaultWokaTexture,
-		SkipCameraPage:                 c.SkipCameraPage,
-		BypassPWA:                      c.BypassPWA,
-		ProvideDefaultWokaName:         optional(c.ProvideDefaultWokaName),
-		ProvideDefaultWokaTexture:      optional(c.ProvideDefaultWokaTexture),
-		EnableTutorial:                 c.EnableTutorial,
-	}
-	return env
-}
-
-// optional is s, or nil (left out of the JSON) when empty.
-func optional(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-// FrontEnv is window.env in the HTML page: the FRONT_ENVIRONMENT_VARIABLES object of
-// play/src/pusher/enums/EnvironmentVariable.ts. An optional value left unset is left out, like JSON.stringify drops
-// undefined.
-type FrontEnv struct {
-	DebugMode                      bool     `json:"DEBUG_MODE"`
-	PusherURL                      string   `json:"PUSHER_URL"`
-	FrontURL                       string   `json:"FRONT_URL"`
-	AdminURL                       *string  `json:"ADMIN_URL,omitempty"`
-	IconURL                        string   `json:"ICON_URL"`
-	SkipRenderOptimizations        bool     `json:"SKIP_RENDER_OPTIMIZATIONS"`
-	JitsiURL                       *string  `json:"JITSI_URL,omitempty"`
-	JitsiPrivateMode               bool     `json:"JITSI_PRIVATE_MODE"`
-	EnableMapEditor                bool     `json:"ENABLE_MAP_EDITOR"`
-	PublicMapStoragePrefix         *string  `json:"PUBLIC_MAP_STORAGE_PREFIX,omitempty"`
-	MaxUsernameLength              int      `json:"MAX_USERNAME_LENGTH"`
-	MaxPerGroup                    int      `json:"MAX_PER_GROUP"`
-	ProximityFileTransferMaxUsers  int      `json:"PROXIMITY_FILE_TRANSFER_MAX_USERS"`
-	MaxDisplayedVideos             int      `json:"MAX_DISPLAYED_VIDEOS"`
-	LivekitPixelDensity            float64  `json:"LIVEKIT_PIXEL_DENSITY"`
-	ContactURL                     *string  `json:"CONTACT_URL,omitempty"`
-	PosthogAPIKey                  *string  `json:"POSTHOG_API_KEY,omitempty"`
-	PosthogURL                     *string  `json:"POSTHOG_URL,omitempty"`
-	DisableAnonymous               bool     `json:"DISABLE_ANONYMOUS"`
-	EnableOpenID                   bool     `json:"ENABLE_OPENID"`
-	OPIDProfileScreenProvider      *string  `json:"OPID_PROFILE_SCREEN_PROVIDER,omitempty"`
-	OPIDWokaNamePolicy             string   `json:"OPID_WOKA_NAME_POLICY"`
-	EnableChatUpload               bool     `json:"ENABLE_CHAT_UPLOAD"`
-	FallbackLocale                 *string  `json:"FALLBACK_LOCALE,omitempty"`
-	EnableReportIssuesMenu         bool     `json:"ENABLE_REPORT_ISSUES_MENU"`
-	ReportIssuesURL                *string  `json:"REPORT_ISSUES_URL,omitempty"`
-	ClientDisconnectionRetentionMS int      `json:"CLIENT_DISCONNECTION_RETENTION_MS"`
-	SentryDSNFront                 *string  `json:"SENTRY_DSN_FRONT,omitempty"`
-	SentryDSNPusher                *string  `json:"SENTRY_DSN_PUSHER,omitempty"`
-	SentryEnvironment              *string  `json:"SENTRY_ENVIRONMENT,omitempty"`
-	SentryRelease                  *string  `json:"SENTRY_RELEASE,omitempty"`
-	SentryTracesSampleRate         float64  `json:"SENTRY_TRACES_SAMPLE_RATE"`
-	WokaSpeed                      int      `json:"WOKA_SPEED"`
-	KlaxoonEnabled                 bool     `json:"KLAXOON_ENABLED"`
-	KlaxoonClientID                *string  `json:"KLAXOON_CLIENT_ID,omitempty"`
-	YoutubeEnabled                 bool     `json:"YOUTUBE_ENABLED"`
-	GoogleDriveEnabled             bool     `json:"GOOGLE_DRIVE_ENABLED"`
-	GoogleDocsEnabled              bool     `json:"GOOGLE_DOCS_ENABLED"`
-	GoogleSheetsEnabled            bool     `json:"GOOGLE_SHEETS_ENABLED"`
-	GoogleSlidesEnabled            bool     `json:"GOOGLE_SLIDES_ENABLED"`
-	EraserEnabled                  bool     `json:"ERASER_ENABLED"`
-	ExcalidrawEnabled              bool     `json:"EXCALIDRAW_ENABLED"`
-	ExcalidrawDomains              []string `json:"EXCALIDRAW_DOMAINS"`
-	CardsEnabled                   bool     `json:"CARDS_ENABLED"`
-	TldrawEnabled                  bool     `json:"TLDRAW_ENABLED"`
-	MinimumDistance                int      `json:"MINIMUM_DISTANCE"`
-	GoogleDrivePickerClientID      *string  `json:"GOOGLE_DRIVE_PICKER_CLIENT_ID,omitempty"`
-	GoogleDrivePickerAppID         *string  `json:"GOOGLE_DRIVE_PICKER_APP_ID,omitempty"`
-	EmbedlyKey                     *string  `json:"EMBEDLY_KEY,omitempty"`
-	MatrixPublicURI                *string  `json:"MATRIX_PUBLIC_URI,omitempty"`
-	EnableChat                     bool     `json:"ENABLE_CHAT"`
-	EnableChatOnlineList           bool     `json:"ENABLE_CHAT_ONLINE_LIST"`
-	EnableChatDisconnectedList     bool     `json:"ENABLE_CHAT_DISCONNECTED_LIST"`
-	MatrixAdminUser                *string  `json:"MATRIX_ADMIN_USER,omitempty"`
-	MatrixDomain                   *string  `json:"MATRIX_DOMAIN,omitempty"`
-	EnableSay                      bool     `json:"ENABLE_SAY"`
-	EnableIssueReport              bool     `json:"ENABLE_ISSUE_REPORT"`
-	GRPCMaxMessageSize             int      `json:"GRPC_MAX_MESSAGE_SIZE"`
-	TurnCredentialsRenewalTime     int      `json:"TURN_CREDENTIALS_RENEWAL_TIME"`
-	DefaultWokaName                string   `json:"DEFAULT_WOKA_NAME"`
-	DefaultWokaTexture             string   `json:"DEFAULT_WOKA_TEXTURE"`
-	SkipCameraPage                 bool     `json:"SKIP_CAMERA_PAGE"`
-	BypassPWA                      bool     `json:"BYPASS_PWA"`
-	ProvideDefaultWokaName         *string  `json:"PROVIDE_DEFAULT_WOKA_NAME,omitempty"`
-	ProvideDefaultWokaTexture      *string  `json:"PROVIDE_DEFAULT_WOKA_TEXTURE,omitempty"`
-	EnableTutorial                 bool     `json:"ENABLE_TUTORIAL"`
-}
-
-// sentryDSN is SENTRY_DSN_FRONT as the pusher gives it: set but empty is "", which the front tells apart from unset
-// (the issue report button).
-func sentryDSN(v *vars, environ map[string]string) *string {
-	if dsn, set := environ["SENTRY_DSN_FRONT"]; set {
-		return &dsn
-	}
-	return optional(v.SentryDSNFront)
+	return out
 }
 
 // RecordingS3 is where the recordings go (LIVEKIT_RECORDING_S3_*).

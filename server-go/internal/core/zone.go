@@ -169,6 +169,15 @@ func (s *state) groupChanged(g *group) {
 	}
 }
 
+// midInt32 returns the midpoint of a and b without int32 overflow.
+func midInt32(a, b int32) int32 {
+	if (a < 0) != (b < 0) {
+		// Opposite signs cannot overflow int32 and preserve truncation toward zero.
+		return (a + b) / 2
+	}
+	return a/2 + b/2 + (a%2+b%2)/2
+}
+
 // setViewport subscribes u to the zones its viewport covers: it receives everything already in the new zones and
 // stops hearing about the zones it no longer sees.
 func (s *state) setViewport(u *user, vp Viewport) {
@@ -177,7 +186,7 @@ func (s *state) setViewport(u *user, vp Viewport) {
 		return
 	}
 	if u.budget != nil {
-		u.budget.viewportCenter = Position{X: int32((int64(vp.Left) + int64(vp.Right)) / 2), Y: int32((int64(vp.Top) + int64(vp.Bottom)) / 2)}
+		u.budget.viewportCenter = Position{X: midInt32(vp.Left, vp.Right), Y: midInt32(vp.Top, vp.Bottom)}
 	}
 	if u.hasViewportRect && u.viewportRect == rect {
 		return

@@ -20,27 +20,7 @@ func (s *Session) handle(m *pb.ClientToServerMessage) {
 	case *pb.ClientToServerMessage_VariableMessage:
 		s.setVariable(ctx, core.Variable{Name: msg.VariableMessage.GetName(), Value: msg.VariableMessage.GetValue()})
 	case *pb.ClientToServerMessage_UserMovesMessage:
-		// A move without a position would teleport the player to (0,0). As in the TS: without a viewport the pusher
-		// and the back drop it; without a position the back keeps the last one, the pusher still follows the viewport.
-		um := msg.UserMovesMessage
-		switch {
-		case um.GetViewport() == nil:
-		case um.GetPosition() == nil:
-			metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(um.GetViewport())))
-		default:
-			vp := toViewport(um.GetViewport())
-			position := toPosition(um.GetPosition())
-			s.trackMoving(position.Moving)
-			if s.srv.cfg.Pusher.ViewerBudgetEnabled {
-				metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(ctx, s, position))
-			}
-			if s.moveLimiter.allow(position.Moving, time.Now()) {
-				metrics.Ignore("room.Move", s.room.Move(ctx, s, position, &vp))
-			} else {
-				metrics.DroppedMove()
-				metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, vp))
-			}
-		}
+		s.onUserMoves(msg.UserMovesMessage)
 	case *pb.ClientToServerMessage_ViewportMessage:
 		metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(msg.ViewportMessage)))
 	case *pb.ClientToServerMessage_SetPlayerDetailsMessage:
@@ -103,6 +83,30 @@ func (s *Session) handle(m *pb.ClientToServerMessage) {
 			metrics.Unhandled(string(f.Name()))
 		}
 	}
+}
+
+func (s *Session) onUserMoves(um *pb.UserMovesMessage) {
+	// A move without a position would teleport the player to (0,0). As in the TS: without a viewport the pusher
+	// and the back drop it; without a position the back keeps the last one, the pusher still follows the viewport.
+	if um.GetViewport() == nil {
+		return
+	}
+	vp := toViewport(um.GetViewport())
+	if um.GetPosition() == nil {
+		metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))
+		return
+	}
+	position := toPosition(um.GetPosition())
+	s.trackMoving(position.Moving)
+	if s.srv.cfg.Pusher.ViewerBudgetEnabled {
+		metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(s.ctx, s, position))
+	}
+	if s.moveLimiter.allow(position.Moving, time.Now()) {
+		metrics.Ignore("room.Move", s.room.Move(s.ctx, s, position, &vp))
+		return
+	}
+	metrics.DroppedMove()
+	metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))
 }
 
 // onJoinRoom enters the room: the player shows itself with its name, textures, position and stored variables.

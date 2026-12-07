@@ -120,32 +120,50 @@ func (srv *Server) AdminRooms(w http.ResponseWriter, r *http.Request) {
 		}
 		switch m.Event {
 		case "listen":
-			var refused []string
-			for _, id := range *m.RoomIDs {
-				if !slices.Contains(authorized, id) {
-					refused = append(refused, id)
-				}
-			}
-			if len(refused) > 0 {
-				list, _ := json.Marshal(refused)
-				refuse(websocket.StatusPolicyViolation, "Access refused",
-					"Admin socket refused for client on "+netguard.ClientIP(r, srv.cfg.TrustedProxies)+" listening of : \n"+string(list))
+			if !srv.handleAdminListen(ctx, r, watching, authorized, *m.RoomIDs, send, refuse) {
 				return
 			}
-			for _, id := range *m.RoomIDs {
-				if stop := watching[id]; stop != nil {
-					stop()
-				}
-				watching[id] = srv.watchMembers(ctx, id, send)
-			}
 		case "banned":
-			for _, id := range authorized {
-				if parts := strings.Split(id, "/"); len(parts) > 5 && parts[5] == *m.World {
-					metrics.Ignore("room.Eject", srv.liveRoom(id, func(room *core.Room) error {
-						return room.Eject(context.Background(), *m.Message.UserUUID, "banned", *m.Message.Message)
-					}))
-				}
-			}
+			srv.handleAdminBanned(authorized, m)
+		}
+	}
+}
+
+func (srv *Server) handleAdminListen(
+	ctx context.Context,
+	r *http.Request,
+	watching map[string]func(),
+	authorized, roomIDs []string,
+	send func(string, any),
+	refuse func(websocket.StatusCode, string, string),
+) bool {
+	var refused []string
+	for _, id := range roomIDs {
+		if !slices.Contains(authorized, id) {
+			refused = append(refused, id)
+		}
+	}
+	if len(refused) > 0 {
+		list, _ := json.Marshal(refused)
+		refuse(websocket.StatusPolicyViolation, "Access refused",
+			"Admin socket refused for client on "+netguard.ClientIP(r, srv.cfg.TrustedProxies)+" listening of : \n"+string(list))
+		return false
+	}
+	for _, id := range roomIDs {
+		if stop := watching[id]; stop != nil {
+			stop()
+		}
+		watching[id] = srv.watchMembers(ctx, id, send)
+	}
+	return true
+}
+
+func (srv *Server) handleAdminBanned(authorized []string, m adminSocketMessage) {
+	for _, id := range authorized {
+		if parts := strings.Split(id, "/"); len(parts) > 5 && parts[5] == *m.World {
+			metrics.Ignore("room.Eject", srv.liveRoom(id, func(room *core.Room) error {
+				return room.Eject(context.Background(), *m.Message.UserUUID, "banned", *m.Message.Message)
+			}))
 		}
 	}
 }

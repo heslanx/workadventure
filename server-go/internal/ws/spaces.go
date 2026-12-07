@@ -216,29 +216,7 @@ func (s *Session) handleSpaceMessage(m *pb.ClientToServerMessage) bool {
 			metrics.Ignore("space.Unwatch", space.Unwatch(s.ctx, s.spaceUserID()))
 		}
 	case *pb.ClientToServerMessage_UpdateSpaceUserMessage:
-		u := msg.UpdateSpaceUserMessage
-		if u.GetUser() == nil || u.GetUpdateMask() == nil {
-			return true
-		}
-		var mask, rejected []string
-		for _, path := range u.GetUpdateMask().GetPaths() {
-			switch path {
-			case "microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld":
-				mask = append(mask, path)
-			default:
-				rejected = append(rejected, path)
-			}
-		}
-		if len(rejected) > 0 {
-			metrics.Unhandled("updateSpaceUser.readOnlyField")
-			slog.Warn("client attempted to update read-only space user fields", "space", u.GetSpaceName(), "fields", rejected)
-		}
-		if len(mask) == 0 {
-			return true
-		}
-		if space := s.joinedSpace(u.GetSpaceName()); space != nil {
-			metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), mask))
-		}
+		s.onUpdateSpaceUser(msg.UpdateSpaceUserMessage)
 	case *pb.ClientToServerMessage_PublicEvent:
 		s.onPublicEvent(msg.PublicEvent)
 	case *pb.ClientToServerMessage_PrivateEvent:
@@ -251,6 +229,31 @@ func (s *Session) handleSpaceMessage(m *pb.ClientToServerMessage) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Session) onUpdateSpaceUser(u *pb.UpdateSpaceUserMessage) {
+	if u.GetUser() == nil || u.GetUpdateMask() == nil {
+		return
+	}
+	var mask, rejected []string
+	for _, path := range u.GetUpdateMask().GetPaths() {
+		switch path {
+		case "microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld":
+			mask = append(mask, path)
+		default:
+			rejected = append(rejected, path)
+		}
+	}
+	if len(rejected) > 0 {
+		metrics.Unhandled("updateSpaceUser.readOnlyField")
+		slog.Warn("client attempted to update read-only space user fields", "space", u.GetSpaceName(), "fields", rejected)
+	}
+	if len(mask) == 0 {
+		return
+	}
+	if space := s.joinedSpace(u.GetSpaceName()); space != nil {
+		metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), mask))
+	}
 }
 
 func (s *Session) onWatch(local string) {

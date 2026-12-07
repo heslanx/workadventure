@@ -209,13 +209,7 @@ func (w *Writer) Read(key string) (map[string]string, error) {
 	return m, err
 }
 
-// Load reads a key, giving up after 2 s: a join must not wait for an unreachable Redis.
-func Load(h Hash, key string) map[string]string {
-	m, _ := LoadOrFail(h, key)
-	return m
-}
-
-// LoadOrFail is Load that tells a failure from no value.
+// LoadOrFail reads a key, giving up after 2 s: a join must not wait for an unreachable Redis.
 func LoadOrFail(h Hash, key string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

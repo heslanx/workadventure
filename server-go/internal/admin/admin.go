@@ -78,28 +78,46 @@ type MemberQuery struct {
 	Tags                                                        []string
 }
 
-// Admin is the port to the administration: Local without one (OSS), HTTP with ADMIN_API_URL (SaaS).
-type Admin interface {
+// AccessAdmin handles room access, capabilities, domain verification, and custom hostname challenges.
+type AccessAdmin interface {
 	// Capabilities are what the admin offers; the page gets them as window.capabilities.
 	Capabilities() map[string]string
 	// MemberData is /api/room/access. A refusal of the admin is a *Refusal.
 	MemberData(ctx context.Context, q MemberQuery) (MemberData, error)
+	// VerifyDomain says whether a play URI may be where the login flow sends the browser back.
+	VerifyDomain(ctx context.Context, playURI string) bool
+	// Challenge is A4, Cloudflare's challenge for a world's custom hostname.
+	Challenge(ctx context.Context, host string) (string, error)
+}
+
+// MapAdmin handles map details, room tags, and same-world room discovery.
+type MapAdmin interface {
 	// MapDetails is /api/map: MapDetailsData, RoomRedirect or ErrorApiData, thirdParty included (never send it on).
 	MapDetails(ctx context.Context, q MapQuery) (MapDetails, error)
+	// RoomTags is A8, the tags the map editor suggests.
+	RoomTags(ctx context.Context, roomURL string) []string
+	// SameWorld is A6: the rooms of the world of roomURL. ok is false without an admin: the server lists its maps.
+	SameWorld(ctx context.Context, roomURL string, tags []string, bypassTagFilter bool) (rooms []RoomDescription, ok bool, err error)
+}
+
+// AssetCatalog provides woka, companion, and ICE server lists.
+type AssetCatalog interface {
 	WokaList(ctx context.Context, roomURL, uuid string) (json.RawMessage, error)
 	CompanionList(ctx context.Context, roomURL, uuid string) (json.RawMessage, error)
 	IceServers(ctx context.Context, roomURL, uuid string, userID int32) ([]IceServer, error)
-	// VerifyDomain says whether a play URI may be where the login flow sends the browser back.
-	VerifyDomain(ctx context.Context, playURI string) bool
+}
+
+// ModerationAdmin handles player reports and bans.
+type ModerationAdmin interface {
 	// Report is A5: a player reports another one.
 	Report(ctx context.Context, r Report) error
 	// Ban is A7: nil when the admin recorded the ban (it then refuses the user in MemberData), ErrBanRefused when
 	// it answered that it would not record it, any other error when it could not be asked.
 	Ban(ctx context.Context, b Ban) error
-	// RoomTags is A8, the tags the map editor suggests.
-	RoomTags(ctx context.Context, roomURL string) []string
-	// SameWorld is A6: the rooms of the world of roomURL. ok is false without an admin: the server lists its maps.
-	SameWorld(ctx context.Context, roomURL string, tags []string, bypassTagFilter bool) (rooms []RoomDescription, ok bool, err error)
+}
+
+// DirectoryAdmin handles member and tag lookups.
+type DirectoryAdmin interface {
 	// ChatMembers is A12, the members of the world in the chat, offline ones included.
 	ChatMembers(ctx context.Context, roomURL, search string) (ChatMembers, error)
 	// SearchMembers is A13 and GetMember A15, for the map editor (owners, rights) and a personal desk's owner.
@@ -107,14 +125,26 @@ type Admin interface {
 	GetMember(ctx context.Context, uuid string) (Member, error)
 	// SearchTags is A14.
 	SearchTags(ctx context.Context, roomURL, search string) ([]string, error)
+}
+
+// ExternalAccountAdmin handles Matrix chat IDs, OAuth token refreshes, and user profile persistence.
+type ExternalAccountAdmin interface {
 	// UpdateChatID is A16: the player got its Matrix id.
 	UpdateChatID(ctx context.Context, email, chatID, roomURL string) error
 	// RefreshOAuthToken is A17: a new token of a third party (Teams, Google...) for an external module.
 	RefreshOAuthToken(ctx context.Context, token, provider, userIdentifier string) (newToken, message string, err error)
 	// SaveUser is A9 to A11: what a logged player chose (name, textures, companion), when the admin keeps it.
 	SaveUser(ctx context.Context, what SaveWhat, userIdentifier, roomURL string, value any) error
-	// Challenge is A4, Cloudflare's challenge for a world's custom hostname.
-	Challenge(ctx context.Context, host string) (string, error)
+}
+
+// Admin is the port to the administration: Local without one (OSS), HTTP with ADMIN_API_URL (SaaS).
+type Admin interface {
+	AccessAdmin
+	MapAdmin
+	AssetCatalog
+	ModerationAdmin
+	DirectoryAdmin
+	ExternalAccountAdmin
 }
 
 // SaveWhat is one of A9, A10, A11.
@@ -378,7 +408,7 @@ func RoomPathKey(playURI string) (string, error) {
 	}
 	if strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https") {
 		playURI = replaceHTTPPathBackslashes(playURI)
-		u, err = url.Parse(playURI)
+		_, err = url.Parse(playURI)
 		if err != nil {
 			return "", err
 		}

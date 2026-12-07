@@ -23,12 +23,12 @@ func Compile(doc []byte, defs ...string) map[string]*jsonschema.Schema {
 	c := jsonschema.NewCompiler()
 	c.RegisterVocabulary(utf16Vocab())
 	c.AssertVocabs()
-	if err := c.AddResource("doc.json", v); err != nil {
+	if err := c.AddResource("https://workadventu.re/schemas/doc.json", v); err != nil {
 		panic(err)
 	}
 	out := make(map[string]*jsonschema.Schema, len(defs))
 	for _, d := range defs {
-		out[d] = c.MustCompile("doc.json#/definitions/" + d)
+		out[d] = c.MustCompile("https://workadventu.re/schemas/doc.json#/definitions/" + d)
 	}
 	return out
 }

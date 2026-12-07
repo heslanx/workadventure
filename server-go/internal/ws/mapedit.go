@@ -196,7 +196,7 @@ func command(e *pb.EditMapMessage) (any, error) {
 			Height: int64(c.GetHeight()), Properties: values(c.GetProperties())}, nil
 	case *pb.EditMapMessage_ModifyAreaMessage:
 		c := v.ModifyAreaMessage
-		return wam.ModifyArea{ID: c.GetId(), Name: c.Name, X: opt64(c.X), Y: opt64(c.Y), Width: optU64(c.Width), Height: optU64(c.Height),
+		return wam.ModifyArea{ID: c.GetId(), Name: c.Name, X: optInt64(c.X), Y: optInt64(c.Y), Width: optInt64(c.Width), Height: optInt64(c.Height),
 			Properties: values(c.GetProperties()), ModifyProperties: c.GetModifyProperties()}, nil
 	case *pb.EditMapMessage_DeleteAreaMessage:
 		return wam.DeleteArea{ID: v.DeleteAreaMessage.GetId()}, nil
@@ -295,12 +295,7 @@ func createdByHooks(e *pb.EditMapMessage, hooked any) *pb.EditMapMessage {
 	if reflect.DeepEqual(jsonNumbers(values(sent)), jsonNumbers(props)) {
 		return nil
 	}
-	pv := make([]*structpb.Value, 0, len(props))
-	for _, p := range props {
-		if v, err := structpb.NewValue(jsonNumbers(p)); err == nil {
-			pv = append(pv, v)
-		}
-	}
+	pv := toStructValues(props)
 	switch v := e.GetMessage().(type) {
 	case *pb.EditMapMessage_CreateAreaMessage:
 		c := proto.Clone(v.CreateAreaMessage).(*pb.CreateAreaMessage)
@@ -314,7 +309,7 @@ func createdByHooks(e *pb.EditMapMessage, hooked any) *pb.EditMapMessage {
 	return nil
 }
 
-func opt64(v *int32) *int64 {
+func optInt64[T ~int32 | ~uint32](v *T) *int64 {
 	if v == nil {
 		return nil
 	}
@@ -322,12 +317,14 @@ func opt64(v *int32) *int64 {
 	return &n
 }
 
-func optU64(v *uint32) *int64 {
-	if v == nil {
-		return nil
+func toStructValues(props []any) []*structpb.Value {
+	pv := make([]*structpb.Value, 0, len(props))
+	for _, p := range props {
+		if v, err := structpb.NewValue(jsonNumbers(p)); err == nil {
+			pv = append(pv, v)
+		}
 	}
-	n := int64(*v)
-	return &n
+	return pv
 }
 
 // float reads a number of a decoded document (json.Number, float64 or int64).
@@ -345,12 +342,7 @@ func modifiedArea(area map[string]any) *pb.EditMapMessage {
 	id, _ := area["id"].(string)
 	x, y, w, h := int32(float(area["x"])), int32(float(area["y"])), uint32(float(area["width"])), uint32(float(area["height"]))
 	props, _ := area["properties"].([]any)
-	pv := make([]*structpb.Value, 0, len(props))
-	for _, p := range props {
-		if v, err := structpb.NewValue(jsonNumbers(p)); err == nil {
-			pv = append(pv, v)
-		}
-	}
+	pv := toStructValues(props)
 	return &pb.EditMapMessage{Message: &pb.EditMapMessage_ModifyAreaMessage{ModifyAreaMessage: &pb.ModifyAreaMessage{
 		Id: id, Name: &name, X: &x, Y: &y, Width: &w, Height: &h, Properties: pv, ModifyProperties: proto.Bool(true), ModifyServerData: proto.Bool(false)}}}
 }

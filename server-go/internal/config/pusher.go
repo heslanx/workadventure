@@ -32,14 +32,14 @@ func (n digitString) int() int {
 	if uint64(n) > uint64(^uint(0)>>1) {
 		return int(^uint(0) >> 1)
 	}
-	return int(n)
+	return int(n) //nolint:gosec // G115: bounds-checked above
 }
 
 func (n digitString) int64() int64 {
 	if uint64(n) > uint64(math.MaxInt64) {
 		return math.MaxInt64
 	}
-	return int64(n)
+	return int64(n) //nolint:gosec // G115: bounds-checked above
 }
 
 func millis(n digitString) time.Duration {
@@ -47,7 +47,7 @@ func millis(n digitString) time.Duration {
 	if uint64(n) > maxMillis {
 		return time.Duration(math.MaxInt64)
 	}
-	return time.Duration(n) * time.Millisecond
+	return time.Duration(n) * time.Millisecond //nolint:gosec // G115: bounds-checked above
 }
 
 type Pusher struct {
