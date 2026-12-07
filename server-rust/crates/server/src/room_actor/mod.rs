@@ -493,10 +493,13 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
             }
             done = MapFile::next_done(&mut a.map) => {
                 let loaded = matches!(done, map_file::Done::Loaded { .. });
-                let outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
+                let mut outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
+                let refresh_load = if loaded { a.pending_refresh_load.take() } else { None };
+                if refresh_load.is_some() {
+                    outcomes.retain(|o| !matches!(o, map_file::Outcome::Reloaded));
+                }
                 deliver(outcomes, &a.map, &mut a.variables, &a.room, &mut a.sessions, &a.url);
-                if loaded
-                    && let Some((epoch, details)) = a.pending_refresh_load.take()
+                if let Some((epoch, details)) = refresh_load
                     && epoch == a.map_epoch
                 {
                     a.spawn_reload_metadata(epoch, details);
