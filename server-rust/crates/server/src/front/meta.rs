@@ -1,0 +1,204 @@
+use std::collections::HashMap;
+
+use axum::extract::{RawQuery, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::content_encoding::{Compression, send_document};
+use crate::local_admin;
+use crate::mustache::{Context, Template, Value as V};
+
+use super::env::{default_meta, posthog_browser_context, string_palette};
+use super::query_pairs;
+
+fn full_url(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
+    let proto = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("http");
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let path = uri.path_and_query().map_or("/", |p| p.as_str());
+    format!("{proto}://{host}{path}")
+}
+
+fn host_origin(headers: &HeaderMap) -> String {
+    let protocol = headers.get("x-forwarded-proto").and_then(|value| value.to_str().ok()).unwrap_or("http");
+    let authority = headers.get(header::HOST).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let Ok(url) = reqwest::Url::parse(&format!("{protocol}://{authority}")) else {
+        return format!("{protocol}://{authority}");
+    };
+    let hostname = url.host_str().unwrap_or_default();
+    format!("{protocol}://{hostname}")
+}
+
+pub(super) fn apply_map_preview(meta: &mut Value, map: &Value) {
+    let property =
+        |name: &str| map["properties"].as_array()?.iter().find(|property| property["name"] == name)?["value"].as_str();
+    if let Some(name) = property("mapName") {
+        meta["title"] = format!("Koncluí - {name}").into();
+    }
+    if let Some(description) = property("mapDescription") {
+        meta["description"] = description.into();
+    }
+}
+
+/// MetaTagsBuilder.getMeta: the admin's metatags (white label), else for a link preview the map's name and
+/// description, else the defaults.
+async fn meta_tags(state: &AppState, url: &str, map_details: Option<&Value>, user_agent: &str) -> Value {
+    let mut meta = default_meta();
+    let admin_meta = map_details.and_then(|details| details["metatags"].as_object());
+    if let Some(tags) = admin_meta {
+        for (key, value) in tags {
+            if !value.is_null() {
+                meta[key] = value.clone();
+            }
+        }
+    }
+    let user_agent = user_agent.to_lowercase();
+    if admin_meta.is_none()
+        && ["bot", "facebook", "preview"].iter().any(|bot| user_agent.contains(bot))
+        && let Some(map) = crate::room_map::tmj_of_page(state, url).await
+    {
+        apply_map_preview(&mut meta, &map);
+    }
+    meta
+}
+
+/// `/manifest.json?url=`: the PWA manifest of that room, dressed like its page.
+pub(super) async fn manifest(State(state): State<AppState>, headers: HeaderMap, RawQuery(q): RawQuery) -> Response {
+    let Some(url) = query_pairs(q.as_deref()).into_iter().find(|(k, _)| k == "url").map(|(_, v)| v) else {
+        return (StatusCode::BAD_REQUEST, "url is required").into_response();
+    };
+    let details = match &state.admin {
+        Some(admin) => Some(admin.map_details(&url, None, None).await).filter(|d| d.get("group").is_some()),
+        None => None,
+    };
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let meta = meta_tags(&state, &url, details.as_ref(), ua).await;
+    let origin = host_origin(&headers);
+    let manifest = json!({
+        "short_name": meta["title"], "name": meta["title"], "icons": meta["manifestIcons"],
+        "start_url": url.replacen(&origin, "", 1),
+        "background_color": meta["themeColor"],
+        "display_override": ["window-control-overlay", "minimal-ui"],
+        "display": "standalone", "orientation": "portrait-primary", "scope": "/", "lang": "en",
+        "theme_color": meta["themeColor"],
+        "shortcuts": [{
+            "name": meta["title"], "short_name": meta["title"], "description": meta["description"], "url": "/",
+            "icons": [{"src": "/static/images/konclui/icon-192x192.png", "sizes": "192x192", "type": "image/png"}],
+        }],
+        "description": meta["description"], "screenshots": [],
+    });
+    ([(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")], manifest.to_string()).into_response()
+}
+
+/// `/server.json`: who this server is.
+pub(super) async fn server_json(State(state): State<AppState>) -> Response {
+    let production = state.config.raw.get("NODE_ENV").is_some_and(|value| value == "production");
+    axum::Json(json!({
+        // The pusher's package version.
+        "version": if production { "1.0.0" } else { "1.0.0-dev" },
+    }))
+    .into_response()
+}
+
+pub(super) async fn page(State(state): State<AppState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let url = full_url(&parts.headers, &parts.uri);
+    let auth_token = if parts.method == Method::POST {
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
+        query_pairs(std::str::from_utf8(&bytes).ok()).into_iter().find(|(k, _)| k == "authToken").map(|(_, v)| v)
+    } else {
+        None
+    };
+    let template = state.front.template.read().clone();
+    let Some(template) = template else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "2")],
+            "WorkAdventure is starting, please retry in a few seconds.",
+        )
+            .into_response();
+    };
+    // MetaTagsBuilder with the admin (A2): it may send the browser elsewhere, and dresses the page (white label).
+    let lang = parts.headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok());
+    let details = match &state.admin {
+        Some(admin) => Some(admin.map_details(&url, None, lang).await),
+        None => None,
+    };
+    if let Some(to) = details.as_ref().and_then(|d| d["redirectUrl"].as_str()) {
+        return (StatusCode::FOUND, [(header::LOCATION, to.to_owned())]).into_response();
+    }
+    if let Some(key) = query_pairs(parts.uri.query())
+        .into_iter()
+        .find(|(k, _)| k == "access_key")
+        .map(|(_, v)| v)
+        .filter(|k| !k.is_empty())
+    {
+        let Some(autologin) = state.config.raw.get("AUTOLOGIN_URL").filter(|v| !v.is_empty()) else {
+            return (StatusCode::BAD_REQUEST, "AUTOLOGIN_URL is not configured.").into_response();
+        };
+        let mut c = Context::new();
+        c.insert("accessKey", V::Str(key));
+        c.insert("AUTOLOGIN_URL", V::Str(autologin.clone()));
+        let html = Template::parse(include_str!("../redirect_to_admin.html")).expect("valid template").render(&c);
+        return ([(header::CACHE_CONTROL, "no-cache"), (header::CONTENT_TYPE, "text/html; charset=utf-8")], html)
+            .into_response();
+    }
+    let map_details = details.filter(|d| d.get("group").is_some());
+    let user_agent = parts.headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let meta = meta_tags(&state, &url, map_details.as_ref(), user_agent).await;
+    let mut ctx = Context::new();
+    for key in ["title", "description", "author", "provider", "appName", "shortAppName", "themeColor", "cardImage"] {
+        ctx.insert(key, V::Str(meta[key].as_str().unwrap_or_default().to_owned()));
+    }
+    let fav: Vec<HashMap<&'static str, String>> = meta["favIcons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            ["rel", "sizes", "src"].into_iter().map(|k| (k, f[k].as_str().unwrap_or_default().to_owned())).collect()
+        })
+        .collect();
+    let tile = fav.last().and_then(|f| f.get("src").cloned()).unwrap_or_default();
+    ctx.insert("favIcons", V::List(fav));
+    ctx.insert("msApplicationTileImage", V::Str(tile));
+    insert_page_urls(&mut ctx, url);
+    ctx.insert("script", V::Str(state.page_script.to_string()));
+    let env = |k: &str| state.config.raw.get(k).cloned().unwrap_or_default();
+    ctx.insert("posthogApiKey", V::Str(env("POSTHOG_API_KEY")));
+    ctx.insert("posthogUrl", V::Str(env("POSTHOG_URL")));
+    ctx.insert("posthogReplayDisabled", V::Bool(!state.config.posthog_replay_enabled));
+    ctx.insert("posthogReplaySampleRate", V::Number(state.config.posthog_replay_sample_rate));
+    ctx.insert("posthogContext", V::Str(posthog_browser_context(&state.config)));
+    ctx.insert("googleDrivePickerClientId", V::Str(env("GOOGLE_DRIVE_PICKER_CLIENT_ID")));
+    let compression = if auth_token.as_deref().is_some_and(|token| !token.is_empty()) {
+        Compression::Forbidden
+    } else {
+        Compression::Allowed
+    };
+    ctx.insert("authToken", V::Str(auth_token.unwrap_or_default()));
+    ctx.insert(
+        "assetsOrigin",
+        V::Str(state.config.assets_url.as_deref().and_then(local_admin::world_of).unwrap_or_default()),
+    );
+    let palettes = [("primaryColor", "secondary"), ("backgroundColor", "contrast")]
+        .map(|(field, prefix)| string_palette(map_details.as_ref().and_then(|d| d[field].as_str()), prefix));
+    let css = if palettes.iter().any(|p| !p.is_empty()) {
+        format!(
+            "<style>\n\n        :root {{\n\n            {}\n{}\n            }}\n\n        </style>",
+            palettes[0], palettes[1]
+        )
+    } else {
+        String::new()
+    };
+    ctx.insert("cssVariablesOverride", V::Str(css));
+    send_document(&parts.headers, template.render(&ctx), compression)
+}
+
+/// The page's address as shared (`url`) and without its query string or fragment (`canonicalUrl`): a room shared with
+/// `utm_*` parameters is one page for a search engine.
+pub(super) fn insert_page_urls(ctx: &mut Context, url: String) {
+    let canonical = url.split(['?', '#']).next().unwrap_or_default().to_owned();
+    ctx.insert("canonicalUrl", V::Str(canonical));
+    ctx.insert("url", V::Str(url));
+}

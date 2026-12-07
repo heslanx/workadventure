@@ -1,0 +1,349 @@
+//! What the browser asks before the WebSocket: the HTML page (FrontController), its assets (proxied to the
+//! `front` container), the map details, the anonymous login and the woka lists.
+//!
+//! The page template is the front container's index.html (RemoteFrontAssets): polled with its ETag every 2 s
+//! until loaded, then every 30 s.
+
+mod assets;
+mod auth;
+mod env;
+mod meta;
+mod proxy;
+
+use axum::Router;
+use axum::response::Redirect;
+use axum::routing::{any, get, post};
+
+use crate::AppState;
+
+pub use assets::{FrontAssets, poll_template};
+pub use env::{default_meta, front_env, script, string_palette};
+
+pub fn query_pairs(raw: Option<&str>) -> Vec<(String, String)> {
+    form_urlencoded::parse(raw.unwrap_or("").as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect()
+}
+
+pub(super) fn query_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+pub fn routes() -> Router<AppState> {
+    let mut router = Router::new()
+        .route("/", get(meta::page))
+        .route("/login", get(meta::page))
+        // Deprecated, still the page.
+        .route("/jwt", get(meta::page))
+        .route("/manifest.json", get(meta::manifest))
+        .route("/server.json", get(meta::server_json))
+        .route("/_/{*rest}", get(meta::page).post(meta::page))
+        .route("/@/{*rest}", get(meta::page).post(meta::page))
+        .route("/~/{*rest}", get(meta::page).post(meta::page))
+        .route("/index.html", get(|| async { Redirect::to("/") }))
+        .route("/map", get(auth::map))
+        .route("/anonymLogin", post(auth::anonym_login))
+        .route("/me", get(auth::me))
+        .route("/woka/list", get(auth::woka_list))
+        .route("/companion/list", get(auth::companion_list))
+        .route("/local-script", get(proxy::local_script));
+    for prefix in ["/assets", "/static", "/resources", "/collections"] {
+        router = router.route(&format!("{prefix}/{{*rest}}"), any(proxy::proxy));
+    }
+    // One service worker: the page's, which also handles notification clicks (576bcb9df6, 7dfe35f327).
+    for file in ["/iframe_api.js", "/iframe_api.js.map", "/service-worker-prod.js"] {
+        router = router.route(file, any(proxy::proxy));
+    }
+    router
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::extract::RawQuery;
+    use axum::http::{StatusCode, header};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::config::{Config, Env};
+    use crate::mustache::{Context, Template};
+    use crate::url::host_of;
+
+    #[test]
+    fn the_canonical_link_drops_the_query_string() {
+        // Master 0694ac8557.
+        let tpl = Template::parse(r#"<link rel="canonical" href="{{{ canonicalUrl }}}"><meta content="{{{ url }}}">"#)
+            .unwrap();
+        let mut ctx = Context::new();
+        meta::insert_page_urls(&mut ctx, "https://play.test/_/global/maps.test/a.json?utm_source=mail#x".to_owned());
+        assert_eq!(
+            tpl.render(&ctx),
+            r#"<link rel="canonical" href="https://play.test/_/global/maps.test/a.json"><meta content="https://play.test/_/global/maps.test/a.json?utm_source=mail#x">"#
+        );
+    }
+
+    #[test]
+    fn asset_urls_point_to_the_front_container() {
+        let html = r#"<script type="module" src="./assets/index-1.js"></script>
+<link href="./assets/a.css"><img src="./static/x.png"><script src="/@vite/client">"#;
+        let out = assets::rewrite_asset_urls(html, "http://front");
+        assert!(out.contains(r#"src="http://front/assets/index-1.js""#));
+        assert!(out.contains(r#"href="http://front/assets/a.css""#));
+        assert!(out.contains(r#"src="./static/x.png""#), "static stays relative");
+        assert!(out.contains(r#"src="http://front/@vite/client""#));
+    }
+
+    #[test]
+    fn local_scripts_are_only_for_localhost() {
+        assert_eq!(host_of("http://maps.workadventure.localhost:8880/a.js"), Some("maps.workadventure.localhost"));
+        assert_eq!(host_of("http://u:p@localhost/a.js"), Some("localhost"));
+        assert_eq!(host_of("not a url"), None);
+    }
+
+    #[tokio::test]
+    async fn local_script_requires_http_or_https_scheme() {
+        for bad in ["javascript://localhost/x", "ftp://localhost/x", "data://localhost/x"] {
+            let q = format!("script={bad}");
+            let resp = proxy::local_script(RawQuery(Some(q))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        for good in ["http://localhost/a.js", "HTTPS://sub.localhost:8080/a.js"] {
+            let q = format!("script={good}");
+            let resp = proxy::local_script(RawQuery(Some(q))).await;
+            assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {good}");
+        }
+    }
+
+    #[test]
+    fn window_env_has_real_types_and_no_undefined_keys() {
+        let c = Config::load(Env::new(
+            [("SECRET_KEY", "s"), ("ICON_URL", "/icon")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        ))
+        .unwrap();
+        let env = front_env(&c);
+        assert_eq!(env["MAX_PER_GROUP"], json!(4));
+        assert_eq!(env["MINIMUM_DISTANCE"], json!(64));
+        assert_eq!(env["ENABLE_CHAT"], json!(true));
+        assert_eq!(env["LIVEKIT_PIXEL_DENSITY"], json!(2.0 / 3.0));
+        assert!(env.get("JITSI_URL").is_none());
+        // The uploader is gone (master b6ada89c9f): nothing announces an UPLOADER_URL to the front.
+        assert!(env.get("UPLOADER_URL").is_none());
+        // The front no longer reads it (94fd550008): a server setting, not the front's.
+        assert!(env.get("NODE_ENV").is_none());
+        assert!(script(&c, None).starts_with("window.env = {"));
+        // White label colours as the pusher computes them (expected values printed by chroma-js).
+        let p = string_palette(Some("#ff0000"), "secondary");
+        assert!(p.starts_with("--secondary-50: 0 100% 91%;\n--secondary-100: 0 100% 91%;\n"), "{p}");
+        assert!(p.contains("--secondary: 0 100% 55%;\n"), "{p}");
+        assert!(p.ends_with("--secondary-900: 0 100% 18%;\n"), "{p}");
+        let expected = "--contrast-50: 220 8% 85%;\n--contrast-100: 220 8% 85%;\n--contrast-200: 214 9% 70%;\n\
+            --contrast-300: 216 9% 55%;\n--contrast-400: 216 14% 40%;\n--contrast: 217 26% 25%;\n--contrast-600: 217 40% 16%;\n\
+            --contrast-700: 216 40% 13%;\n--contrast-800: 216 40% 10%;\n--contrast-900: 219 41% 7%;\n";
+        assert_eq!(string_palette(Some("#1b2a41"), "contrast"), expected);
+        assert_eq!(string_palette(Some("not a colour"), "x"), "");
+    }
+
+    #[test]
+    fn konclui_brand_defaults_are_exact() {
+        assert_eq!(
+            default_meta(),
+            json!({
+                "title": "Koncluí",
+                "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                "author": "Koncluí",
+                "provider": "Koncluí",
+                "favIcons": [{"rel": "icon", "sizes": "512x512", "src": "/static/images/konclui/icon.svg"}],
+                "manifestIcons": [{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
+                "appName": "Koncluí",
+                "shortAppName": "Koncluí",
+                "themeColor": "#03051A",
+                "cardImage": ""
+            })
+        );
+    }
+
+    #[test]
+    fn posthog_browser_context_preserves_field_order_and_escapes_less_than() {
+        let config = Config::load(Env::new(
+            [("SECRET_KEY", "s"), ("OBSERVABILITY_ENVIRONMENT", "prod"), ("OBSERVABILITY_RELEASE", "release-<script>")]
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string()))
+                .collect(),
+        ))
+        .unwrap();
+        let context = env::posthog_browser_context(&config);
+        let escaped_less_than = [char::from(92), 'u', '0', '0', '3', 'c'].into_iter().collect::<String>();
+        let expected =
+            [r#"{"service":"browser","environment":"prod","release":"release-"#, &escaped_less_than, r#"script>"}"#]
+                .concat();
+        assert_eq!(context, expected);
+    }
+
+    #[test]
+    fn map_preview_properties_override_only_title_and_description() {
+        let mut meta = default_meta();
+        meta::apply_map_preview(
+            &mut meta,
+            &json!({"properties": [
+                {"name": "mapName", "value": "Team room"},
+                {"name": "mapDescription", "value": "Meet here"}
+            ]}),
+        );
+        assert_eq!(meta["title"], "Koncluí - Team room");
+        assert_eq!(meta["description"], "Meet here");
+        assert_eq!(meta["provider"], "Koncluí");
+        assert_eq!(meta["themeColor"], "#03051A");
+    }
+
+    #[tokio::test]
+    async fn manifest_and_server_json_expose_the_konclui_response_shapes() {
+        let config = Config::load(Env::new(
+            [("SECRET_KEY", "test")].iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
+        ))
+        .unwrap();
+        let state = AppState::new(config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_url = format!("http://{address}");
+        let task = tokio::spawn(async move { axum::serve(listener, crate::router(state)).await.unwrap() });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+        let server: Value = client.get(format!("{server_url}/server.json")).send().await.unwrap().json().await.unwrap();
+        assert_eq!(server, json!({"version": "1.0.0-dev"}));
+
+        let room_url = "http://127.0.0.1/_/global/maps.test/room.json";
+        let manifest_response =
+            client.get(format!("{server_url}/manifest.json")).query(&[("url", room_url)]).send().await.unwrap();
+        assert_eq!(manifest_response.status(), StatusCode::OK);
+        let manifest: Value = manifest_response.json().await.unwrap();
+        assert_eq!(
+            manifest,
+            json!({
+                "short_name": "Koncluí",
+                "name": "Koncluí",
+                "icons": [{"src": "/static/images/konclui/icon-512x512.png", "sizes": "512x512", "type": "image/png"}],
+                "start_url": "/_/global/maps.test/room.json",
+                "background_color": "#03051A",
+                "display_override": ["window-control-overlay", "minimal-ui"],
+                "display": "standalone",
+                "orientation": "portrait-primary",
+                "scope": "/",
+                "lang": "en",
+                "theme_color": "#03051A",
+                "shortcuts": [{
+                    "name": "Koncluí",
+                    "short_name": "Koncluí",
+                    "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                    "url": "/",
+                    "icons": [{"src": "/static/images/konclui/icon-192x192.png", "sizes": "192x192", "type": "image/png"}]
+                }],
+                "description": "Koncluí: o escritório virtual para encontrar sua equipe, conversar e colaborar em tempo real.",
+                "screenshots": []
+            })
+        );
+
+        let ipv6_room_url = "http://[::1]:8080/@/org/world/room";
+        let ipv6_manifest: Value = client
+            .get(format!("{server_url}/manifest.json"))
+            .header(header::HOST, "[::1]:8080")
+            .query(&[("url", ipv6_room_url)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ipv6_manifest["start_url"], ":8080/@/org/world/room");
+
+        let redirect = client.get(format!("{server_url}/index.html")).send().await.unwrap();
+        assert_eq!(redirect.status(), StatusCode::SEE_OTHER);
+        assert_eq!(redirect.headers()[header::LOCATION], "/");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn page_compresses_only_without_auth_token_and_keeps_direct_access_key_branch() {
+        use std::io::Read;
+
+        let config = Config::load(Env::new(
+            [
+                ("SECRET_KEY", "test"),
+                ("ALLOWED_CORS_ORIGIN", "https://origin.test"),
+                ("AUTOLOGIN_URL", "https://login.test"),
+                ("POSTHOG_REPLAY_ENABLED", "1"),
+                ("POSTHOG_REPLAY_SAMPLE_RATE", "0.75"),
+                ("OBSERVABILITY_ENVIRONMENT", "page-<env"),
+                ("OBSERVABILITY_RELEASE", "release-42"),
+            ]
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
+        ))
+        .unwrap();
+        let expected_context = env::posthog_browser_context(&config);
+        let state = AppState::new(config);
+        let mut source =
+            "<html><body>{{{authToken}}}|{{posthogReplayDisabled}}|{{posthogReplaySampleRate}}|{{{posthogContext}}}|"
+                .to_owned();
+        source.push_str(&"repeated compressible page content ".repeat(100));
+        source.push_str("</body></html>");
+        *state.front.template.write() = Some(Template::parse(&source).unwrap());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::router(state);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let page_url = format!("{server_url}/_/global/maps.test/room.json");
+        let client = reqwest::Client::new();
+
+        let compressed = client
+            .get(&page_url)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::ORIGIN, "https://origin.test")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+        let vary = compressed
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(vary.contains("Accept-Encoding"), "{vary}");
+        assert!(vary.contains("Origin"), "{vary}");
+        let compressed_body = compressed.bytes().await.unwrap();
+        let mut decoder = flate2::read::GzDecoder::new(compressed_body.as_ref());
+        let mut decoded = String::new();
+        decoder.read_to_string(&mut decoded).unwrap();
+        assert!(decoded.contains("repeated compressible page content"));
+        assert!(decoded.contains(&format!("false|0.75|{expected_context}|")), "{decoded}");
+
+        let authenticated = client
+            .post(&page_url)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body("authToken=private-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(authenticated.status(), StatusCode::OK);
+        assert!(authenticated.headers().get(header::CONTENT_ENCODING).is_none());
+        assert!(authenticated.text().await.unwrap().contains("private-token"));
+
+        let direct = client
+            .get(format!("{page_url}?access_key=map-key"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert!(direct.headers().get(header::CONTENT_ENCODING).is_none());
+        let vary = direct
+            .headers()
+            .get_all(header::VARY)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(!vary.contains("Accept-Encoding"), "{vary}");
+    }
+}

@@ -1,0 +1,133 @@
+use std::time::Duration;
+
+use axum::http::header;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::Value;
+
+use crate::AppState;
+
+pub struct OidcConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub issuer: String,
+    pub scope: String,
+    pub prompt: Option<String>,
+    /// OPENID_ACCESS_TYPE: Google's `access_type` (`offline` for a refresh token); the spec's way is the
+    /// `offline_access` scope.
+    pub access_type: Option<String>,
+    pub username_claim: String,
+    pub locale_claim: String,
+    pub tags_claim: String,
+    pub redirect_url: String,
+}
+
+impl OidcConfig {
+    /// `None` when no OpenID provider is configured.
+    pub fn from(config: &crate::config::Config) -> Option<Self> {
+        let get = |new: &str, old: &str| {
+            config
+                .raw
+                .get(new)
+                .filter(|v| !v.is_empty())
+                .or_else(|| config.raw.get(old).filter(|v| !v.is_empty()))
+                .cloned()
+        };
+        let client_id = get("OPENID_CLIENT_ID", "OPID_CLIENT_ID")?;
+        let deprecated = config.raw.keys().any(|k| k.starts_with("OPID_"));
+        Some(Self {
+            client_id,
+            client_secret: get("OPENID_CLIENT_SECRET", "OPID_CLIENT_SECRET").unwrap_or_default(),
+            issuer: get("OPENID_CLIENT_ISSUER", "OPID_CLIENT_ISSUER").unwrap_or_default(),
+            scope: get("OPENID_SCOPE", "OPID_SCOPE").unwrap_or_else(|| "openid email profile ".into()),
+            prompt: get("OPENID_PROMPT", "OPID_PROMPT").or_else(|| deprecated.then(|| "login".into())),
+            access_type: config.raw.get("OPENID_ACCESS_TYPE").filter(|v| !v.is_empty()).cloned(),
+            username_claim: get("OPENID_USERNAME_CLAIM", "OPID_USERNAME_CLAIM").unwrap_or_else(|| "username".into()),
+            locale_claim: get("OPENID_LOCALE_CLAIM", "OPID_LOCALE_CLAIM").unwrap_or_else(|| "locale".into()),
+            tags_claim: get("OPENID_TAGS_CLAIM", "OPID_TAGS_CLAIM").unwrap_or_else(|| "tags".into()),
+            redirect_url: format!("{}/openid-callback", config.pusher_url.trim_end_matches('/')),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Provider {
+    pub(super) issuer: String,
+    pub(super) jwks_uri: Option<String>,
+    pub(super) authorization_endpoint: String,
+    pub(super) token_endpoint: String,
+    pub(super) userinfo_endpoint: String,
+    pub(super) revocation_endpoint: Option<String>,
+}
+
+pub(super) async fn provider(state: &AppState) -> Result<Provider, String> {
+    if let Some(p) = state.oidc_provider.lock().clone() {
+        return Ok(p);
+    }
+    let oidc = state.oidc.as_ref().ok_or("OpenID is not configured")?;
+    let url = format!("{}/.well-known/openid-configuration", oidc.issuer.trim_end_matches('/'));
+    let meta: Value = state
+        .http
+        .get(&url)
+        .timeout(Duration::from_secs(50))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let field = |k: &str| meta[k].as_str().map(str::to_owned);
+    let p = Provider {
+        issuer: field("issuer").ok_or("no issuer")?,
+        jwks_uri: field("jwks_uri"),
+        authorization_endpoint: field("authorization_endpoint").ok_or("no authorization_endpoint")?,
+        token_endpoint: field("token_endpoint").ok_or("no token_endpoint")?,
+        userinfo_endpoint: field("userinfo_endpoint").ok_or("no userinfo_endpoint")?,
+        revocation_endpoint: field("revocation_endpoint"),
+    };
+    *state.oidc_provider.lock() = Some(p.clone());
+    Ok(p)
+}
+
+/// Where the browser may be sent back after a login or a logout: the admin decides (A21, white label hosts),
+/// else LocalVerifyDomainService: only this server's own host.
+pub(super) async fn same_domain(state: &AppState, play_uri: &str) -> bool {
+    if let Some(admin) = state.admin.as_ref().filter(|a| a.has("api/domain/verify")) {
+        return admin.verify_domain(play_uri).await;
+    }
+    crate::url::host_of(play_uri)
+        .zip(crate::url::host_of(&state.config.pusher_url))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// The username, locale and tags of the provider's claims, under the configured claim names.
+pub(super) fn identity(oidc: &OidcConfig, info: &Value) -> (Option<String>, Option<String>, Option<Vec<String>>) {
+    let text = |k: &str| info[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let tags = match &info[oidc.tags_claim.as_str()] {
+        Value::Array(a) => Some(a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect()),
+        _ => None,
+    };
+    (text(&oidc.username_claim), text(&oidc.locale_claim), tags)
+}
+
+pub(super) fn basic_auth(oidc: &OidcConfig) -> String {
+    let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    format!("Basic {}", STANDARD.encode(format!("{}:{}", enc(&oidc.client_id), enc(&oidc.client_secret))))
+}
+
+/// A request to the token endpoint, authenticated as this client: the tokens it answers.
+pub(super) async fn token_request(state: &AppState, p: &Provider, form: &[(&str, &str)]) -> Result<Value, String> {
+    let oidc = state.oidc.as_ref().ok_or("OpenID is not configured")?;
+    let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
+    let r = state
+        .http
+        .post(&p.token_endpoint)
+        .header(header::AUTHORIZATION, basic_auth(oidc))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(Duration::from_secs(50))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    r.json().await.map_err(|e| e.to_string())
+}
