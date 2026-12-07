@@ -363,115 +363,147 @@ impl Wam {
         self.authorize(&edit, editor)?;
         let mut applied = Applied::default();
         match edit {
-            Edit::CreateArea(mut area) => {
-                let id = area.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let areas = self.areas_mut();
-                if areas.iter().any(|a| a["id"] == id.as_str()) {
-                    return Err(format!("MapEditorError: Could not execute CreateArea Command. Area ID: {id}"));
-                }
-                area.insert("visible".into(), true.into());
-                areas.push(Value::Object(area));
-            }
+            Edit::CreateArea(area) => self.apply_create_area(area)?,
             Edit::ModifyArea { id, fields, properties } => {
-                if !self.areas().iter().any(|a| a["id"] == id.as_str()) {
-                    // map-storage logs it and moves on.
-                    return Ok(applied);
-                }
-                let Some(Value::Object(area)) = self.areas_mut().iter_mut().find(|a| a["id"] == id.as_str()) else {
-                    return Ok(applied);
-                };
-                for (k, v) in fields {
-                    area.insert(k, v);
-                }
-                if let Some(mut new) = properties {
-                    let old = area.get("properties").and_then(Value::as_array).cloned().unwrap_or_default();
-                    applied.dropped_files = dropped(&old, &new);
-                    // A property sent without its server data keeps the stored one (GameMapAreas.updateArea).
-                    for p in &mut new {
-                        let kept = old.iter().find(|o| o["id"] == p["id"]).map(|o| &o["serverData"]);
-                        let empty = p.get("serverData").is_none_or(|s| s == &json!({}));
-                        if let (Some(kept), true) = (kept.filter(|k| !k.is_null()), empty) {
-                            p["serverData"] = kept.clone();
-                        }
-                    }
-                    area.insert("properties".into(), Value::Array(new));
-                }
+                self.apply_modify_area(&id, fields, properties, &mut applied);
             }
-            Edit::DeleteArea(id) => {
-                let areas = self.areas_mut();
-                if let Some(i) = areas.iter().position(|a| a["id"] == id.as_str()) {
-                    let area = areas.remove(i);
-                    applied.dropped_files = dropped(props(&area), &[]);
-                }
-            }
+            Edit::DeleteArea(id) => self.apply_delete_area(&id, &mut applied),
             Edit::CreateEntity { id, entity } => {
                 // An id that is already there is ignored (GameMapEntities.addEntity).
                 self.entities_mut().entry(id).or_insert(Value::Object(entity));
             }
-            Edit::ModifyEntity { id, mut fields, properties } => {
-                let Some(current) = self.doc["entities"].get(&id).cloned() else { return Ok(applied) };
-                let Some(Value::Object(entity)) = self.entities_mut().get_mut(&id) else { return Ok(applied) };
-                if let Some(new) = properties {
-                    applied.dropped_files = dropped(props(&current), &new);
-                    fields.insert("properties".into(), Value::Array(new));
-                }
-                for (k, v) in fields {
-                    match (entity.get_mut(&k), v) {
-                        (Some(Value::Object(old)), Value::Object(new)) if k != "properties" => old.extend(new),
-                        (_, v) => {
-                            entity.insert(k, v);
-                        }
-                    }
-                }
+            Edit::ModifyEntity { id, fields, properties } => {
+                self.apply_modify_entity(&id, fields, properties, &mut applied);
             }
-            Edit::DeleteEntity(id) => {
-                let Some(current) = self.doc["entities"].get(&id).cloned() else { return Ok(applied) };
-                self.entities_mut().remove(&id);
-                applied.dropped_files = dropped(props(&current), &[]);
-            }
+            Edit::DeleteEntity(id) => self.apply_delete_entity(&id, &mut applied),
             Edit::DeleteCustomEntity(prefab) => {
                 self.entities_mut().retain(|_, e| e["prefabRef"]["id"] != prefab.as_str());
             }
-            Edit::Settings { key, value } => {
-                if value.as_ref().is_some_and(|v| !v.is_object() && !v.is_null()) {
-                    return Err(format!("Invalid {key} settings"));
+            Edit::Settings { key, value } => self.apply_settings(key, value)?,
+            Edit::Metadata { fields, tags } => self.apply_metadata(fields, tags),
+        }
+        self.doc.insert("lastCommandId".into(), command_id.into());
+        Ok(applied)
+    }
+
+    fn ensure_object_mut(&mut self, key: &str) -> &mut Map<String, Value> {
+        let entry = self.doc.entry(key).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        entry.as_object_mut().expect("just made an object")
+    }
+
+    fn apply_create_area(&mut self, mut area: Map<String, Value>) -> Result<(), String> {
+        let id = area.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let areas = self.areas_mut();
+        if areas.iter().any(|a| a["id"] == id.as_str()) {
+            return Err(format!("MapEditorError: Could not execute CreateArea Command. Area ID: {id}"));
+        }
+        area.insert("visible".into(), true.into());
+        areas.push(Value::Object(area));
+        Ok(())
+    }
+
+    fn apply_modify_area(
+        &mut self,
+        id: &str,
+        fields: Map<String, Value>,
+        properties: Option<Vec<Value>>,
+        applied: &mut Applied,
+    ) {
+        if !self.areas().iter().any(|a| a["id"] == id) {
+            // map-storage logs it and moves on.
+            return;
+        }
+        let Some(Value::Object(area)) = self.areas_mut().iter_mut().find(|a| a["id"] == id) else {
+            return;
+        };
+        for (k, v) in fields {
+            area.insert(k, v);
+        }
+        if let Some(mut new) = properties {
+            let old = area.get("properties").and_then(Value::as_array).cloned().unwrap_or_default();
+            applied.dropped_files = dropped(&old, &new);
+            // A property sent without its server data keeps the stored one (GameMapAreas.updateArea).
+            for p in &mut new {
+                let kept = old.iter().find(|o| o["id"] == p["id"]).map(|o| &o["serverData"]);
+                let empty = p.get("serverData").is_none_or(|s| s == &json!({}));
+                if let (Some(kept), true) = (kept.filter(|k| !k.is_null()), empty) {
+                    p["serverData"] = kept.clone();
                 }
-                let settings = self.doc.entry("settings").or_insert_with(|| json!({}));
-                if !settings.is_object() {
-                    *settings = json!({});
-                }
-                let settings = settings.as_object_mut().expect("just made an object");
-                match value.filter(|v| !v.is_null()) {
-                    Some(v) => settings.insert(key.into(), v),
-                    None => settings.remove(key),
-                };
             }
-            Edit::Metadata { fields, tags } => {
-                for (key, value) in [("metadata", None), ("vendor", Some(tags))] {
-                    let block = self.doc.entry(key).or_insert_with(|| json!({}));
-                    if !block.is_object() {
-                        *block = json!({});
-                    }
-                    let block = block.as_object_mut().expect("just made an object");
-                    match value {
-                        Some(tags) => {
-                            block.insert("tags".into(), tags.into());
-                        }
-                        None => {
-                            for (k, v) in &fields {
-                                if v.is_null() {
-                                    block.remove(k)
-                                } else {
-                                    block.insert(k.clone(), v.clone())
-                                };
-                            }
-                        }
+            area.insert("properties".into(), Value::Array(new));
+        }
+    }
+
+    fn apply_delete_area(&mut self, id: &str, applied: &mut Applied) {
+        let areas = self.areas_mut();
+        if let Some(i) = areas.iter().position(|a| a["id"] == id) {
+            let area = areas.remove(i);
+            applied.dropped_files = dropped(props(&area), &[]);
+        }
+    }
+
+    fn apply_modify_entity(
+        &mut self,
+        id: &str,
+        mut fields: Map<String, Value>,
+        properties: Option<Vec<Value>>,
+        applied: &mut Applied,
+    ) {
+        let Some(current) = self.doc["entities"].get(id).cloned() else { return };
+        let Some(Value::Object(entity)) = self.entities_mut().get_mut(id) else { return };
+        if let Some(new) = properties {
+            applied.dropped_files = dropped(props(&current), &new);
+            fields.insert("properties".into(), Value::Array(new));
+        }
+        for (k, v) in fields {
+            match (entity.get_mut(&k), v) {
+                (Some(Value::Object(old)), Value::Object(new)) if k != "properties" => old.extend(new),
+                (_, v) => {
+                    entity.insert(k, v);
+                }
+            }
+        }
+    }
+
+    fn apply_delete_entity(&mut self, id: &str, applied: &mut Applied) {
+        let Some(current) = self.doc["entities"].get(id).cloned() else { return };
+        self.entities_mut().remove(id);
+        applied.dropped_files = dropped(props(&current), &[]);
+    }
+
+    fn apply_settings(&mut self, key: &str, value: Option<Value>) -> Result<(), String> {
+        if value.as_ref().is_some_and(|v| !v.is_object() && !v.is_null()) {
+            return Err(format!("Invalid {key} settings"));
+        }
+        let settings = self.ensure_object_mut("settings");
+        match value.filter(|v| !v.is_null()) {
+            Some(v) => settings.insert(key.into(), v),
+            None => settings.remove(key),
+        };
+        Ok(())
+    }
+
+    fn apply_metadata(&mut self, fields: Map<String, Value>, tags: Vec<String>) {
+        for (key, value) in [("metadata", None), ("vendor", Some(tags))] {
+            let block = self.ensure_object_mut(key);
+            match value {
+                Some(tags) => {
+                    block.insert("tags".into(), tags.into());
+                }
+                None => {
+                    for (k, v) in &fields {
+                        if v.is_null() {
+                            block.remove(k)
+                        } else {
+                            block.insert(k.clone(), v.clone())
+                        };
                     }
                 }
             }
         }
-        self.doc.insert("lastCommandId".into(), command_id.into());
-        Ok(applied)
     }
 
     /// EntityPermissions at an entity's top-left corner: the editor edits the map, or the point lies in an area

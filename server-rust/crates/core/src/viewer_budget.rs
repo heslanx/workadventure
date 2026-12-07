@@ -123,6 +123,63 @@ struct RankedPeer {
     rank: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Tier {
+    Scene,
+    Full,
+}
+
+impl Tier {
+    fn limits(self, t: &Thresholds) -> (usize, usize, usize) {
+        match self {
+            Self::Scene => (t.scene_enter, t.scene_exit, t.scene_claim),
+            Self::Full => (t.full_enter, t.full_exit, t.full_claim),
+        }
+    }
+
+    fn is_member(self, seat: Seat) -> bool {
+        match self {
+            Self::Scene => seat.in_scene(),
+            Self::Full => seat == Seat::Full,
+        }
+    }
+
+    fn is_candidate(self, seat: Seat) -> bool {
+        match self {
+            Self::Scene => seat == Seat::Out,
+            Self::Full => seat == Seat::Reduced,
+        }
+    }
+
+    fn exit_seat(self) -> Seat {
+        match self {
+            Self::Scene => Seat::Out,
+            Self::Full => Seat::Reduced,
+        }
+    }
+
+    fn enter_seat(self, budget: &ViewerBudget, user_id: i32, rank: usize, now_ms: u64) -> Seat {
+        match self {
+            Self::Scene => budget.initial_seat(user_id, rank, now_ms),
+            Self::Full => Seat::Full,
+        }
+    }
+
+    fn changed_at(self, state: PeerState) -> Option<u64> {
+        match self {
+            Self::Scene => state.scene_changed_at,
+            Self::Full => state.full_changed_at,
+        }
+    }
+
+    fn count(self, budget: &ViewerBudget) -> usize {
+        match self {
+            Self::Scene => budget.scene_count(),
+            Self::Full => budget.full_count(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Stagger {
     phase: Arc<Mutex<f64>>,
@@ -349,34 +406,42 @@ impl ViewerBudget {
         let origin = self.origin.or(self.viewport_center).unwrap_or((0.0, 0.0));
         let ranked = self.rank(snapshots, origin);
 
-        let beyond_scene_exit: Vec<_> = ranked
+        self.rebalance_tier(Tier::Scene, &ranked, now_ms, &mut changes);
+        self.rebalance_tier(Tier::Full, &ranked, now_ms, &mut changes);
+        changes
+    }
+
+    fn rebalance_tier(&mut self, tier: Tier, ranked: &[RankedPeer], now_ms: u64, changes: &mut Vec<SeatChange>) {
+        let (enter_limit, exit_limit, claim_limit) = tier.limits(&self.thresholds);
+
+        let beyond_exit: Vec<_> = ranked
             .iter()
             .filter(|peer| {
                 let state = self.peers[&peer.user_id];
-                state.seat.in_scene()
-                    && peer.rank > self.thresholds.scene_exit
-                    && cooled(now_ms, state.scene_changed_at, self.cooldown_ms)
+                tier.is_member(state.seat)
+                    && peer.rank > exit_limit
+                    && cooled(now_ms, tier.changed_at(state), self.cooldown_ms)
             })
             .map(|peer| peer.user_id)
             .collect();
-        for id in beyond_scene_exit {
-            if let Some(change) = self.transition(id, Seat::Out, now_ms) {
+        for id in beyond_exit {
+            if let Some(change) = self.transition(id, tier.exit_seat(), now_ms) {
                 changes.push(change);
             }
         }
 
-        for peer in &ranked {
-            if self.scene_count() >= self.thresholds.scene_enter {
+        for peer in ranked {
+            if tier.count(self) >= enter_limit {
                 break;
             }
-            if self.seat(peer.user_id) != Seat::Out || peer.rank > self.thresholds.scene_enter {
-                continue;
-            }
             let state = self.peers[&peer.user_id];
-            if !cooled(now_ms, state.scene_changed_at, self.cooldown_ms) {
+            if !tier.is_candidate(state.seat)
+                || peer.rank > enter_limit
+                || !cooled(now_ms, tier.changed_at(state), self.cooldown_ms)
+            {
                 continue;
             }
-            let seat = self.initial_seat(peer.user_id, peer.rank, now_ms);
+            let seat = tier.enter_seat(self, peer.user_id, peer.rank, now_ms);
             if let Some(change) = self.transition(peer.user_id, seat, now_ms) {
                 changes.push(change);
             }
@@ -386,10 +451,10 @@ impl ViewerBudget {
             .iter()
             .filter(|peer| {
                 let state = self.peers[&peer.user_id];
-                state.seat.in_scene()
-                    && peer.rank > self.thresholds.scene_enter
-                    && peer.rank <= self.thresholds.scene_exit
-                    && cooled(now_ms, state.scene_changed_at, self.cooldown_ms)
+                tier.is_member(state.seat)
+                    && peer.rank > enter_limit
+                    && peer.rank <= exit_limit
+                    && cooled(now_ms, tier.changed_at(state), self.cooldown_ms)
             })
             .copied()
             .collect();
@@ -398,84 +463,21 @@ impl ViewerBudget {
             .iter()
             .filter(|peer| {
                 let state = self.peers[&peer.user_id];
-                state.seat == Seat::Out
-                    && peer.rank <= self.thresholds.scene_claim
-                    && cooled(now_ms, state.scene_changed_at, self.cooldown_ms)
+                tier.is_candidate(state.seat)
+                    && peer.rank <= claim_limit
+                    && cooled(now_ms, tier.changed_at(state), self.cooldown_ms)
             })
             .copied()
             .collect();
         for (victim, challenger) in victims.into_iter().zip(challengers) {
-            if let Some(change) = self.transition(victim.user_id, Seat::Out, now_ms) {
+            if let Some(change) = self.transition(victim.user_id, tier.exit_seat(), now_ms) {
                 changes.push(change);
             }
-            let seat = self.initial_seat(challenger.user_id, challenger.rank, now_ms);
+            let seat = tier.enter_seat(self, challenger.user_id, challenger.rank, now_ms);
             if let Some(change) = self.transition(challenger.user_id, seat, now_ms) {
                 changes.push(change);
             }
         }
-
-        let full_downgrades: Vec<_> = ranked
-            .iter()
-            .filter(|peer| {
-                let state = self.peers[&peer.user_id];
-                state.seat == Seat::Full
-                    && peer.rank > self.thresholds.full_exit
-                    && cooled(now_ms, state.full_changed_at, self.cooldown_ms)
-            })
-            .map(|peer| peer.user_id)
-            .collect();
-        for id in full_downgrades {
-            if let Some(change) = self.transition(id, Seat::Reduced, now_ms) {
-                changes.push(change);
-            }
-        }
-
-        for peer in &ranked {
-            if self.full_count() >= self.thresholds.full_enter {
-                break;
-            }
-            if self.seat(peer.user_id) != Seat::Reduced || peer.rank > self.thresholds.full_enter {
-                continue;
-            }
-            let state = self.peers[&peer.user_id];
-            if cooled(now_ms, state.full_changed_at, self.cooldown_ms)
-                && let Some(change) = self.transition(peer.user_id, Seat::Full, now_ms)
-            {
-                changes.push(change);
-            }
-        }
-
-        let mut full_victims: Vec<_> = ranked
-            .iter()
-            .filter(|peer| {
-                let state = self.peers[&peer.user_id];
-                state.seat == Seat::Full
-                    && peer.rank > self.thresholds.full_enter
-                    && peer.rank <= self.thresholds.full_exit
-                    && cooled(now_ms, state.full_changed_at, self.cooldown_ms)
-            })
-            .copied()
-            .collect();
-        full_victims.sort_by_key(|peer| std::cmp::Reverse(peer.rank));
-        let full_challengers: Vec<_> = ranked
-            .iter()
-            .filter(|peer| {
-                let state = self.peers[&peer.user_id];
-                state.seat == Seat::Reduced
-                    && peer.rank <= self.thresholds.full_claim
-                    && cooled(now_ms, state.full_changed_at, self.cooldown_ms)
-            })
-            .copied()
-            .collect();
-        for (victim, challenger) in full_victims.into_iter().zip(full_challengers) {
-            if let Some(change) = self.transition(victim.user_id, Seat::Reduced, now_ms) {
-                changes.push(change);
-            }
-            if let Some(change) = self.transition(challenger.user_id, Seat::Full, now_ms) {
-                changes.push(change);
-            }
-        }
-        changes
     }
 
     fn rank(&self, peers: &[PeerSnapshot], origin: (f64, f64)) -> Vec<RankedPeer> {
