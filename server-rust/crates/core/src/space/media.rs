@@ -1,0 +1,220 @@
+use std::collections::BTreeSet;
+
+use super::Space;
+use super::types::{SpaceEvent, SpaceSink, SpaceUserId, emit};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comm {
+    None,
+    WebRtc,
+    Livekit,
+}
+
+impl Comm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Comm::None => "NONE",
+            Comm::WebRtc => "WEBRTC",
+            Comm::Livekit => "LIVEKIT",
+        }
+    }
+}
+
+/// TransitionPolicy's inputs.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaConfig {
+    /// MAX_USERS_FOR_WEBRTC: above, LiveKit.
+    pub max_webrtc: usize,
+    /// LiveKit credentials are configured.
+    pub livekit: bool,
+    /// LIVEKIT_SWITCH_ON_CPU_LIMITATION: a CPU-limited user in a bubble of 3 or more moves it to LiveKit.
+    pub switch_on_cpu: bool,
+}
+
+impl MediaConfig {
+    /// The world's own threshold (the admin's `maxUsersForWebrtc`) replaces MAX_USERS_FOR_WEBRTC when it has one:
+    /// 1 puts every conversation of the world on LiveKit.
+    #[must_use]
+    pub fn with_world_threshold(self, world: Option<std::num::NonZeroU64>) -> Self {
+        match world {
+            Some(max) => Self { max_webrtc: usize::try_from(max.get()).unwrap_or(usize::MAX), ..self },
+            None => self,
+        }
+    }
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self { max_webrtc: 4, livekit: false, switch_on_cpu: true }
+    }
+}
+
+/// Back to peer-to-peer this long after the space became small enough (restarted by each change).
+pub const LIVEKIT_TO_WEBRTC_MS: u64 = 20_000;
+/// The previous strategy is dropped this long after a switch.
+pub const FINALIZE_SWITCH_MS: u64 = 5_000;
+
+pub(super) struct NoClock;
+impl crate::room::Clock for NoClock {
+    fn now_ms(&self) -> u64 {
+        0
+    }
+}
+
+impl Space {
+    pub(super) fn wanted(&self) -> Option<Comm> {
+        let n = self.members.len();
+        let cpu = self.media.switch_on_cpu && self.members.iter().any(|m| m.cpu_limited);
+        match self.comm {
+            Comm::WebRtc if self.media.livekit && (n > self.media.max_webrtc || (cpu && n > 2)) => Some(Comm::Livekit),
+            Comm::Livekit if n <= self.media.max_webrtc && !self.recording && !cpu => Some(Comm::WebRtc),
+            _ => None,
+        }
+    }
+
+    /// After any change of who is there: to LiveKit at once, back to peer-to-peer after a quiet delay (each
+    /// change restarts it). Returns whether the space switched now.
+    pub fn evaluate(&mut self, sink: &mut impl SpaceSink) -> bool {
+        match self.wanted() {
+            Some(Comm::Livekit) => {
+                self.back_to_webrtc_at = None;
+                self.switch_to(Comm::Livekit, sink);
+                true
+            }
+            Some(Comm::WebRtc) => {
+                self.back_to_webrtc_at = Some(self.clock.now_ms() + LIVEKIT_TO_WEBRTC_MS);
+                false
+            }
+            _ => {
+                self.back_to_webrtc_at = None;
+                false
+            }
+        }
+    }
+
+    /// Forces LiveKit (a recording starts in a peer-to-peer space).
+    pub fn ensure_livekit(&mut self, sink: &mut impl SpaceSink) -> bool {
+        match self.comm {
+            Comm::Livekit => true,
+            Comm::WebRtc if self.media.livekit => {
+                self.back_to_webrtc_at = None;
+                self.switch_to(Comm::Livekit, sink);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// StateLifecycleManager.transitionTo.
+    pub(super) fn switch_to(&mut self, next: Comm, sink: &mut impl SpaceSink) {
+        self.finish_switch(sink);
+        let old = self.comm;
+        for m in &self.members {
+            emit(sink, &[m.space_user_id.as_str()], SpaceEvent::Switch(m, next));
+        }
+        self.comm = next;
+        match next {
+            Comm::Livekit => {
+                self.invited.clear();
+                self.room_open = false;
+                self.livekit_reconcile(sink);
+            }
+            Comm::WebRtc => {
+                if let Some(c) = &mut self.connections {
+                    c.clear();
+                }
+                self.dropped.clear();
+                let ids: Vec<SpaceUserId> = self.watchers.iter().cloned().collect();
+                for id in ids {
+                    self.reconcile(&id, sink);
+                }
+            }
+            Comm::None => {}
+        }
+        self.finalize = Some((old, self.clock.now_ms() + FINALIZE_SWITCH_MS));
+    }
+
+    /// finalizeSwitchMessage to everyone: the previous strategy is gone.
+    pub(super) fn finish_switch(&mut self, sink: &mut impl SpaceSink) {
+        let Some((old, _)) = self.finalize.take() else { return };
+        for m in &self.members {
+            emit(sink, &[m.space_user_id.as_str()], SpaceEvent::FinalizeSwitch(m, old));
+        }
+        match old {
+            Comm::WebRtc => {
+                if let Some(c) = &mut self.connections {
+                    c.clear();
+                }
+            }
+            Comm::Livekit => {
+                self.invited.clear();
+                if std::mem::take(&mut self.room_open) {
+                    sink.emit(&[], SpaceEvent::LivekitRoom(false));
+                }
+            }
+            Comm::None => {}
+        }
+    }
+
+    /// The next time `tick` has something to do.
+    pub fn next_deadline(&self) -> Option<u64> {
+        [self.finalize.map(|(_, at)| at), self.back_to_webrtc_at].into_iter().flatten().min()
+    }
+
+    /// Runs the timers that are due.
+    pub fn tick(&mut self, sink: &mut impl SpaceSink) {
+        let now = self.clock.now_ms();
+        if self.finalize.is_some_and(|(_, at)| at <= now) {
+            self.finish_switch(sink);
+        }
+        if self.back_to_webrtc_at.is_some_and(|at| at <= now) {
+            self.back_to_webrtc_at = None;
+            if self.wanted() == Some(Comm::WebRtc) {
+                self.switch_to(Comm::WebRtc, sink);
+            }
+        }
+    }
+
+    /// LivekitCommunicationStrategy: once a publisher is there the room opens, and every publisher and watcher
+    /// holds an invitation; when the last publisher goes, everyone is disconnected and the room closes.
+    pub(super) fn livekit_reconcile(&mut self, sink: &mut impl SpaceSink) {
+        if self.comm != Comm::Livekit {
+            return;
+        }
+        let publishing = self.members.iter().any(|m| self.active(m));
+        if publishing && !self.room_open {
+            self.room_open = true;
+            sink.emit(&[], SpaceEvent::LivekitRoom(true));
+        }
+        let should: BTreeSet<SpaceUserId> = if publishing {
+            self.members
+                .iter()
+                .filter(|m| self.active(m) || self.watchers.contains(&m.space_user_id))
+                .map(|m| m.space_user_id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let gone: Vec<SpaceUserId> = self.invited.difference(&should).cloned().collect();
+        for id in gone {
+            self.invited.remove(&id);
+            if let Some(m) = self.member(&id) {
+                emit(sink, &[id.as_str()], SpaceEvent::LivekitDisconnect(m));
+            }
+        }
+        let new: Vec<SpaceUserId> = should.difference(&self.invited).cloned().collect();
+        for id in new {
+            if let Some(m) = self.member(&id) {
+                emit(sink, &[id.as_str()], SpaceEvent::LivekitInvite(m));
+            }
+            self.invited.insert(id);
+        }
+        if !publishing && self.room_open {
+            self.server_stops_recording(sink);
+            self.room_open = false;
+            sink.emit(&[], SpaceEvent::LivekitRoom(false));
+        }
+    }
+
+    // ---------------------------------------------------------------- recording (RecordingManager)
+}
