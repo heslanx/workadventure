@@ -1742,8 +1742,14 @@ async fn an_unauthorized_area_edit_does_not_call_its_resource_url() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_update_to_a_missing_area_does_not_call_its_resource_url() {
+async fn an_update_to_a_missing_area_is_not_replayed_or_call_its_resource_url() {
+    use futures_util::StreamExt;
     use pb::edit_map_message::Message as E;
+    use prost::Message as _;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
 
     let (resource_server, calls) = fake_synapse().await;
     let dir = std::env::temp_dir().join(format!("wa-rust-missing-area-{}", std::process::id()));
@@ -1762,7 +1768,8 @@ async fn an_update_to_a_missing_area_does_not_call_its_resource_url() {
         ("WHITELISTED_RESOURCE_URLS", &resource_server),
     ])
     .await;
-    let (mut alice, mut inbox) = bot(&server, "http://play.test/~/maps/t.wam", "Alice", 100, 100).await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut alice, mut inbox) = bot(&server, room, "Alice", 100, 100).await;
     let property = serde_json::json!({
         "id": "room",
         "type": "matrixRoomPropertyData",
@@ -1779,11 +1786,53 @@ async fn an_update_to_a_missing_area_does_not_call_its_resource_url() {
     };
 
     alice.send(edit("cmd-missing-area", E::ModifyAreaMessage(update))).await.unwrap();
-    inbox
-        .expect(WAIT, |message| edit_echo(message).filter(|command| command.id == "cmd-missing-area").map(|_| ()))
+    let refusal = inbox
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-missing-area").and_then(|command| {
+                match command.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::ErrorCommandMessage(error) => Some(error.reason.clone()),
+                    _ => None,
+                }
+            })
+        })
         .await
         .unwrap();
+    assert_eq!(refusal, "WAM edit completed without a revision claim");
     assert!(calls.lock().is_empty(), "external resource calls: {:?}", *calls.lock());
+
+    let token: serde_json::Value =
+        reqwest::Client::new().post(format!("{server}/anonymLogin")).send().await.unwrap().json().await.unwrap();
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("roomId", room)
+        .append_pair("characterTextureIds", "male1")
+        .append_pair("version", "dev")
+        .append_pair("chatID", "")
+        .append_pair("roomName", "")
+        .append_pair("cameraState", "false")
+        .append_pair("microphoneState", "false")
+        .append_pair("tabId", "missing-area-replay-tab")
+        .append_pair("connectionId", "missing-area-replay-connection");
+    let url = format!("{}/ws/room?{}", server.replacen("http", "ws", 1), query.finish());
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_str(token["authToken"].as_str().unwrap()).unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let WsMessage::Binary(bytes) = tokio::time::timeout(WAIT, socket.next()).await.unwrap().unwrap().unwrap() else {
+        panic!("the server must send RoomConnected before any join request");
+    };
+    let connected = pb::PusherToFrontWebSocketMessage::decode(bytes).unwrap();
+    let replayed = match connected.message.and_then(|message| message.message) {
+        Some(Top::RoomConnectedMessage(connected)) => {
+            connected.edit_map_commands_array_message.map_or_else(Vec::new, |commands| commands.edit_map_commands)
+        }
+        other => panic!("expected RoomConnected, got {other:?}"),
+    };
+    assert!(
+        replayed.iter().all(|command| command.id != "cmd-missing-area"),
+        "a refused missing-area edit must not appear in replay history"
+    );
 
     alice.close().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -2010,19 +2059,26 @@ async fn stale_local_url_edits_are_refused_and_reloaded_from_the_shared_file() {
     .await
     .unwrap();
 
-    bob.close().await;
-    let (mut bob, mut ib) = bot(&server, "http://play.test/~/maps/t.wam?tenant=one", "Bob", 100, 100).await;
-    bob.send(edit("cmd-reloaded-area", E::CreateAreaMessage(area("area-reloaded")))).await.unwrap();
-    ib.expect(WAIT, |message| edit_echo(message).filter(|command| command.id == "cmd-reloaded-area").map(|_| ()))
+    bob.send(edit("cmd-same-room-retry", E::CreateAreaMessage(area("area-same-room-retry")))).await.unwrap();
+    let retry_result = ib
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-same-room-retry").and_then(|command| {
+                command.edit_map_message.as_ref()?.message.as_ref().map(|message| match message {
+                    E::ErrorCommandMessage(error) => Err(error.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
         .await
         .unwrap();
+    assert_eq!(retry_result, Ok(()), "a stale room should accept an edit after reloading the shared WAM");
 
     tokio::time::timeout(WAIT, async {
         loop {
             let wam: serde_json::Value = serde_json::from_slice(&std::fs::read(&wam_path).unwrap()).unwrap();
             let areas = wam["areas"].as_array().unwrap();
             if areas.iter().any(|area| area["id"] == "area-base")
-                && areas.iter().any(|area| area["id"] == "area-reloaded")
+                && areas.iter().any(|area| area["id"] == "area-same-room-retry")
             {
                 assert_eq!(areas.len(), 2);
                 break;
@@ -2627,7 +2683,7 @@ async fn outstanding_admin_queries_are_bounded_per_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_slow_first_join_livekit_fetch_does_not_block_a_space_leave() {
+async fn a_slow_first_join_livekit_fetch_keeps_details_and_does_not_block_a_space_leave() {
     use tokio::sync::{Notify, Semaphore};
 
     let credentials_requested = std::sync::Arc::new(Notify::new());
@@ -2696,6 +2752,7 @@ async fn a_slow_first_join_livekit_fetch_does_not_block_a_space_leave() {
         serde_json::json!({"api/livekit/credentials": "v1"}),
         reqwest::Client::new(),
     ));
+    let spaces = state.spaces.clone();
     let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = format!("http://{}", play_listener.local_addr().unwrap());
     let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
@@ -2712,7 +2769,15 @@ async fn a_slow_first_join_livekit_fetch_does_not_block_a_space_leave() {
     let space_name = "slow-credentials-space";
     let alice_join_id = alice.join_space(space_name, &MEDIA).await.unwrap();
     tokio::time::timeout(WAIT, credentials_requested.notified()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(25)).await;
+    let space_key = format!("acme.{space_name}");
+    let space_actor = spaces.get(&space_key).expect("space actor started the credential fetch");
+    space_actor
+        .send(wa_server::space_actor::SpaceCmd::Details {
+            id: alice.space_user_id(),
+            update: wa_core::space::DetailsUpdate { show_voice_indicator: Some(true), ..Default::default() },
+        })
+        .await
+        .unwrap();
     let (mut bob, mut bob_inbox) = bot(&server, "http://play.test/@/acme/world/lobby", "Bob", 200, 100).await;
     bob.join_space(space_name, &MEDIA).await.unwrap();
 
@@ -2747,6 +2812,17 @@ async fn a_slow_first_join_livekit_fetch_does_not_block_a_space_leave() {
         })
         .await
         .unwrap();
+    alice.watch_space(space_name).await.unwrap();
+    let users = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::InitSpaceUsersMessage(update)) if update.space_name == space_name => {
+                Some(update.users.clone())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert!(users.iter().any(|user| user.space_user_id == alice.space_user_id() && user.show_voice_indicator));
     alice.close().await;
     bob.close().await;
     let _ = stop_play.send(());
@@ -2757,6 +2833,9 @@ async fn a_slow_first_join_livekit_fetch_does_not_block_a_space_leave() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_users() {
+    use axum::response::IntoResponse;
+    use tokio::sync::{Notify, Semaphore};
+
     async fn group(actor: &wa_server::room_actor::RoomHandle) -> Option<String> {
         let (reply, answer) = tokio::sync::oneshot::channel();
         actor.send(wa_server::room_actor::RoomCmd::Group(reply)).await.ok()?;
@@ -2767,25 +2846,61 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
         actor.send(wa_server::room_actor::RoomCmd::ModeratorTag { space, reply }).await.ok()?;
         answer.await.ok().flatten()
     }
+    async fn room_variable(actor: &wa_server::room_actor::RoomHandle, name: &str) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor
+            .send(wa_server::room_actor::RoomCmd::Api(wa_server::room_actor::RoomApiCmd::Read {
+                name: name.into(),
+                reply,
+            }))
+            .await
+            .ok()?;
+        answer.await.ok().flatten()
+    }
+    async fn save_room_variable(
+        actor: &wa_server::room_actor::RoomHandle,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor
+            .send(wa_server::room_actor::RoomCmd::Api(wa_server::room_actor::RoomApiCmd::Save {
+                name: name.into(),
+                value: value.into(),
+                reply,
+            }))
+            .await
+            .expect("the room actor should accept the variable write");
+        answer.await.expect("the room actor should answer the variable write")
+    }
 
     let dir = std::env::temp_dir().join(format!("wa-rust-room-refresh-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("maps")).unwrap();
     let wam = |map: &str, tag: &str| {
         format!(
-            r#"{{"version":"2.1.0","mapUrl":"./{map}.tmj","areas":[{{"id":"meeting","name":"","x":0,"y":0,"width":32,"height":32,"properties":[{{"id":"moderation","type":"livekitRoomProperty","roomName":"Board","livekitRoomAdminTag":"{tag}"}}]}}],"entities":{{}},"entityCollections":[]}}"#
+            r#"{{"version":"2.1.0","mapUrl":"./{map}.tmj","areas":[{{"id":"meeting","name":"","x":0,"y":0,"width":32,"height":32,"visible":true,"properties":[{{"id":"moderation","type":"livekitRoomProperty","roomName":"Board","livekitRoomAdminTag":"{tag}"}}]}}],"entities":{{}},"entityCollections":[]}}"#
         )
     };
     std::fs::write(dir.join("maps/a.wam"), wam("a", "old-chair")).unwrap();
     std::fs::write(dir.join("maps/b.wam"), wam("b", "new-chair")).unwrap();
-    std::fs::write(dir.join("maps/a.tmj"), r#"{"properties":[]}"#).unwrap();
-    std::fs::write(dir.join("maps/b.tmj"), r#"{"properties":[]}"#).unwrap();
+    let tmj = r#"{"layers":[{"type":"objectgroup","objects":[{"name":"doorOpen","class":"variable","properties":[{"name":"default","value":true},{"name":"persist","value":true}]}]}]}"#;
+    std::fs::write(dir.join("maps/a.tmj"), tmj).unwrap();
+    std::fs::write(dir.join("maps/b.tmj"), tmj).unwrap();
 
     let details = std::sync::Arc::new(parking_lot::Mutex::new(serde_json::json!({
         "group": "old-world",
         "wamUrl": "http://maps.test/maps/a.wam",
     })));
     let next_details = details.clone();
+    let block_next_map = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let block_map = block_next_map.clone();
+    let fail_next_map = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_map = fail_next_map.clone();
+    let map_fetch_started = std::sync::Arc::new(Notify::new());
+    let started = map_fetch_started.clone();
+    let release_map = std::sync::Arc::new(Semaphore::new(0));
+    let release = release_map.clone();
     let admin_app = axum::Router::new()
         .route(
             "/api/room/access",
@@ -2793,7 +2908,7 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
                 axum::Json(serde_json::json!({
                     "status": "ok", "email": null, "userUuid": "refresh-user", "tags": ["member"],
                     "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
-                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false,
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": true,
                 }))
             }),
         )
@@ -2801,7 +2916,21 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
             "/api/map",
             axum::routing::get(move || {
                 let details = next_details.clone();
-                async move { axum::Json(details.lock().clone()) }
+                let block_map = block_map.clone();
+                let fail_map = fail_map.clone();
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    if block_map.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        started.notify_one();
+                        let permit = release.acquire().await.unwrap();
+                        permit.forget();
+                    }
+                    if fail_map.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    axum::Json(details.lock().clone()).into_response()
+                }
             }),
         );
     let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2821,6 +2950,7 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
             ("SECRET_KEY".to_owned(), "test".to_owned()),
             ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
             ("ADMIN_API_TOKEN".to_owned(), "refresh-token".to_owned()),
+            ("ENABLE_MAP_EDITOR".to_owned(), "true".to_owned()),
         ]
         .into_iter()
         .collect(),
@@ -2847,17 +2977,19 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
     });
 
     let room_url = "http://play.test/@/acme/world/lobby";
-    let (alice, mut inbox) = bot(&server, room_url, "Alice", 100, 100).await;
+    let (mut alice, mut inbox) = bot(&server, room_url, "Alice", 100, 100).await;
     let actor = state.rooms.get(room_url).expect("the connected room should be active");
     assert_eq!(group(&actor).await.as_deref(), Some("old-world"));
     let meeting = wa_core::wam::slugify_jitsi_room_name("Board", room_url);
     assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("old-chair"));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("true"));
 
     std::fs::write(dir.join("maps/a.wam"), wam("a", "same-path-chair")).unwrap();
     *details.lock() = serde_json::json!({
         "group": "same-path-world",
         "wamUrl": "http://maps.test/maps/a.wam",
     });
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
     let response = reqwest::Client::new()
         .post(format!("{server}/room/refresh"))
         .header("Authorization", "refresh-token")
@@ -2866,13 +2998,86 @@ async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_user
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    inbox
-        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(()))
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+    let mailbox_response = tokio::time::timeout(Duration::from_secs(1), group(&actor)).await;
+    release_map.add_permits(1);
+    assert_eq!(
+        mailbox_response.expect("the room mailbox answered during the Admin fetch").as_deref(),
+        Some("old-world")
+    );
+    let same_path_version = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Top(Top::RefreshRoomMessage(refresh)) => Some(refresh.version_number),
+            _ => None,
+        })
         .await
         .unwrap();
     assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
     assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
 
+    use pb::edit_map_message::Message as E;
+    assert_eq!(save_room_variable(&actor, "doorOpen", "false").await, Ok(()));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("false"));
+    inbox.clear();
+    fail_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+
+    release_map.add_permits(1);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+    inbox.clear();
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("false"));
+    assert!(save_room_variable(&actor, "notDefined", "1").await.is_err());
+
+    let area = pb::CreateAreaMessage { id: "after-failed-refresh".into(), width: 32, ..Default::default() };
+    alice.send(edit("edit-after-failed-refresh", E::CreateAreaMessage(area))).await.unwrap();
+    let edit_result = inbox
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "edit-after-failed-refresh").and_then(|command| {
+                command.edit_map_message.as_ref()?.message.as_ref().map(|message| match message {
+                    E::ErrorCommandMessage(error) => Err(error.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(edit_result, Ok(()), "the active map should remain editable after an Admin error");
+
+    release_map.add_permits(1);
+    let recovered_version = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Top(Top::RefreshRoomMessage(refresh)) => Some(refresh.version_number),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(recovered_version, same_path_version + 1);
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
+
+    inbox.clear();
     *details.lock() = serde_json::json!({
         "group": "new-world",
         "wamUrl": "http://maps.test/maps/b.wam",

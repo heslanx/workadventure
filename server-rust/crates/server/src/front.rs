@@ -328,7 +328,6 @@ fn host_origin(headers: &HeaderMap) -> String {
         return format!("{protocol}://{authority}");
     };
     let hostname = url.host_str().unwrap_or_default();
-    let hostname = if hostname.contains(':') { format!("[{hostname}]") } else { hostname.to_owned() };
     format!("{protocol}://{hostname}")
 }
 
@@ -977,6 +976,19 @@ mod tests {
                 "screenshots": []
             })
         );
+
+        let ipv6_room_url = "http://[::1]:8080/@/org/world/room";
+        let ipv6_manifest: Value = client
+            .get(format!("{server_url}/manifest.json"))
+            .header(header::HOST, "[::1]:8080")
+            .query(&[("url", ipv6_room_url)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ipv6_manifest["start_url"], ":8080/@/org/world/room");
 
         let redirect = client.get(format!("{server_url}/index.html")).send().await.unwrap();
         assert_eq!(redirect.status(), StatusCode::SEE_OTHER);

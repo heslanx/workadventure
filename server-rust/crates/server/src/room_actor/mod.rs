@@ -225,6 +225,28 @@ impl<T: Clone> Listeners<T> {
 
 type EventData = (Option<prost_types::Value>, Option<UserId>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapEpoch(u64);
+
+struct VariableReload {
+    epoch: MapEpoch,
+    defs: room_map::Defs,
+}
+
+fn apply_variable_reload(
+    current_epoch: MapEpoch,
+    room_vars: &mut RoomVariables,
+    map_warning: &mut Option<&'static str>,
+    reload: VariableReload,
+) -> bool {
+    if reload.epoch != current_epoch {
+        return false;
+    }
+    *map_warning = reload.defs.as_ref().err().copied();
+    room_vars.reload(reload.defs.ok());
+    true
+}
+
 /// The writer of a variable sent by a player.
 fn player<'a>(room: &'a Room, session: &'a Session) -> Writer<'a> {
     Writer::User {
@@ -355,10 +377,11 @@ struct RoomActor {
     app: AppState,
     url: String,
     map: Option<MapFile>,
+    map_epoch: MapEpoch,
     room_vars: RoomVariables,
     map_warning: Option<&'static str>,
     vars_loaded: std::time::Instant,
-    map_reload: JoinSet<room_map::Defs>,
+    map_reload: JoinSet<VariableReload>,
     retries: Vec<(Arc<Session>, String, String)>,
     var_listeners: Listeners<String>,
     event_listeners: Listeners<EventData>,
@@ -373,6 +396,8 @@ struct RoomActor {
     group_gauge: i64,
     registry: Arc<ActorRegistry<RoomCmd>>,
     details: serde_json::Value,
+    refresh_task: Option<tokio::task::JoinHandle<serde_json::Value>>,
+    refresh_again: bool,
 }
 
 async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app: AppState) {
@@ -398,7 +423,7 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
     let vars_loaded = std::time::Instant::now();
     // A refused write may come from a map changed since: it is read again (at most every 10 s) and the writes
     // waiting for it are tried again.
-    let map_reload: JoinSet<room_map::Defs> = JoinSet::new();
+    let map_reload: JoinSet<VariableReload> = JoinSet::new();
     let retries: Vec<(Arc<Session>, String, String)> = Vec::new();
     let var_listeners: Listeners<String> = Listeners::default();
     let event_listeners: Listeners<EventData> = Listeners::default();
@@ -423,6 +448,7 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         app,
         url,
         map,
+        map_epoch: MapEpoch(0),
         room_vars,
         map_warning,
         vars_loaded,
@@ -441,6 +467,8 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         group_gauge,
         registry,
         details,
+        refresh_task: None,
+        refresh_again: false,
     };
     loop {
         let viewer_delay = a.room.viewer_budget_delay_ms().map(std::time::Duration::from_millis);
@@ -451,19 +479,23 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
             }
         };
         tokio::pin!(viewer_timer);
+        let refresh_in_flight = a.refresh_task.is_some();
         let cmd = tokio::select! {
             cmd = mailbox.recv() => match cmd {
                 Some(cmd) => cmd,
                 None => break,
             },
+            result = async { a.refresh_task.as_mut().expect("refresh task is active").await }, if refresh_in_flight => {
+                a.refresh_fetched(result).await;
+                continue;
+            }
             done = MapFile::next_done(&mut a.map) => {
                 let outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
                 deliver(outcomes, &a.map, &mut a.variables, &a.room, &mut a.sessions, &a.url);
                 continue;
             }
-            Some(Ok(defs)) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
-                a.map_warning = defs.as_ref().err().copied();
-                a.room_vars.reload(defs.ok());
+            Some(Ok(reload)) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
+                apply_variable_reload(a.map_epoch, &mut a.room_vars, &mut a.map_warning, reload);
                 for (session, name, value) in std::mem::take(&mut a.retries) {
                     if let Err(e) = set_variable(&mut a.room_vars, &a.app, &a.url, &a.sessions, &mut a.var_listeners, player(&a.room, &session), &name, &value) {
                         refuse(&session, &e);
@@ -482,6 +514,10 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         a.metrics();
     }
     // Nobody holds a handle on this room any more.
+    if let Some(task) = a.refresh_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(m) = &mut a.map {
         m.drain().await;
     }
@@ -735,5 +771,37 @@ mod admin_listener_tests {
         assert!(overflowed.has_changed().unwrap(), "the socket must learn that its snapshot was incomplete");
         assert_eq!(events.try_recv().unwrap(), "already queued");
         assert!(events.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod variable_reload_tests {
+    use super::*;
+
+    fn variable(name: &str) -> wa_core::variables::VariableDef {
+        wa_core::variables::VariableDef {
+            name: name.into(),
+            default: None,
+            persist: false,
+            readable_by: None,
+            writable_by: None,
+        }
+    }
+
+    #[test]
+    fn a_stale_map_reload_does_not_replace_current_variable_definitions() {
+        let mut room_vars = RoomVariables::new(Some(vec![variable("currentMapOnly")]));
+        let mut map_warning = None;
+
+        let applied = apply_variable_reload(
+            MapEpoch(2),
+            &mut room_vars,
+            &mut map_warning,
+            VariableReload { epoch: MapEpoch(1), defs: Ok(vec![variable("staleMapOnly")]) },
+        );
+
+        assert!(!applied, "a reload from an older map must be discarded");
+        assert!(room_vars.set("currentMapOnly", "1", Writer::RoomApi).is_ok());
+        assert!(room_vars.set("staleMapOnly", "1", Writer::RoomApi).is_err());
     }
 }

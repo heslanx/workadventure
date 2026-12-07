@@ -56,8 +56,13 @@ impl RoomActor {
                 self.retries.push((session, name, value));
                 let (app2, url2) = (self.app.clone(), self.url.clone());
                 let wam = self.map.as_ref().and_then(|m| Some((m.rel.clone(), m.wam.clone()?)));
+                let epoch = self.map_epoch;
                 self.map_reload.spawn(async move {
-                    room_map::variable_defs(&app2, &url2, wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam))).await
+                    VariableReload {
+                        epoch,
+                        defs: room_map::variable_defs(&app2, &url2, wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam)))
+                            .await,
+                    }
                 });
             }
             _ => {}

@@ -98,10 +98,18 @@ pub fn install_jwt_crypto() {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
-        install_jwt_crypto();
-        session::set_idle_timer(config.socket_idle_timer);
         let http = reqwest::Client::new();
         let observability = Arc::new(observability::Observability::new(&config.raw, http.clone()));
+        Self::with_observability(config, observability, http)
+    }
+
+    pub fn with_observability(
+        config: Config,
+        observability: Arc<observability::Observability>,
+        http: reqwest::Client,
+    ) -> Self {
+        install_jwt_crypto();
+        session::set_idle_timer(config.socket_idle_timer);
         Self {
             room_config: RoomConfig {
                 minimum_distance: config.minimum_distance,

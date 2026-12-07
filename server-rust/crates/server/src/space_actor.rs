@@ -82,8 +82,6 @@ pub enum SpaceCmd {
         session_id: String,
         result: Result<String, String>,
     },
-    /// The first join's admin-provided LiveKit configuration, fetched outside the actor loop.
-    LivekitCredentialsReady(Result<crate::admin_types::LivekitCredentials, String>),
     /// An egress webhook for one of this space's recordings: started (false) or ended (true).
     /// An egress webhook for one of this space's recordings, as received (checked here).
     Egress {
@@ -92,6 +90,11 @@ pub enum SpaceCmd {
         body: axum::body::Bytes,
         reply: tokio::sync::oneshot::Sender<axum::http::StatusCode>,
     },
+}
+
+struct AwaitingCredentials {
+    task: tokio::task::JoinHandle<Result<crate::admin_types::LivekitCredentials, String>>,
+    queued: VecDeque<SpaceCmd>,
 }
 
 pub type SpaceHandle = tokio::sync::mpsc::Sender<SpaceCmd>;
@@ -117,7 +120,7 @@ pub(crate) fn retain_pending_recording(
 pub fn get_or_spawn(app: &AppState, key: &str, local_name: &str) -> SpaceHandle {
     app.spaces.get_or_spawn(key, || {
         let (tx, rx) = tokio::sync::mpsc::channel(MAILBOX);
-        tokio::spawn(run(key.to_owned(), local_name.to_owned(), rx, app.clone(), tx.downgrade()));
+        tokio::spawn(run(key.to_owned(), local_name.to_owned(), rx, app.clone()));
         tx
     })
 }
@@ -348,13 +351,7 @@ impl SpaceSink for Out<'_> {
     }
 }
 
-async fn run(
-    key: String,
-    local_name: String,
-    mut mailbox: tokio::sync::mpsc::Receiver<SpaceCmd>,
-    app: AppState,
-    actor: tokio::sync::mpsc::WeakSender<SpaceCmd>,
-) {
+async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Receiver<SpaceCmd>, app: AppState) {
     let registry = app.spaces.clone();
     METRICS.nb_spaces.inc();
     let mut media =
@@ -369,10 +366,9 @@ async fn run(
         switch_on_cpu: !matches!(raw("LIVEKIT_SWITCH_ON_CPU_LIMITATION").as_deref(), Some("false" | "0")),
     };
     let mut space: Option<Space> = None;
-    let mut pending_joins: VecDeque<SpaceCmd> = VecDeque::new();
-    let mut credentials_pending = false;
+    let mut awaiting_credentials: Option<AwaitingCredentials> = None;
     let mut credentials_loaded = false;
-    let mut credentials_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut backlog: VecDeque<SpaceCmd> = VecDeque::new();
     let mut sessions: HashMap<String, Arc<Session>> = HashMap::new();
     let instance = format!("{:x}", rand_u64());
     // The back's SessionAnalytics: the space is looked at after every change.
@@ -388,12 +384,36 @@ async fn run(
             a.meeting_rows(&world, m.take_rows());
         }
         let deadline = space.as_ref().and_then(Space::next_deadline);
-        let queued = if space.is_some() { pending_joins.pop_front() } else { None };
+        let queued = backlog.pop_front();
+        let credentials_pending = awaiting_credentials.is_some();
+        let can_receive = awaiting_credentials.as_ref().is_none_or(|pending| pending.queued.len() < MAILBOX);
         let cmd = if let Some(cmd) = queued {
             cmd
         } else {
             tokio::select! {
-                cmd = mailbox.recv() => match cmd {
+                biased;
+                result = async {
+                    (&mut awaiting_credentials.as_mut().expect("credential fetch is pending").task).await
+                }, if credentials_pending => {
+                    credentials_loaded = true;
+                    let awaiting = awaiting_credentials.take().expect("credential fetch completed");
+                    match result {
+                        Ok(Ok(credentials)) => {
+                            media_config = media_config.with_world_threshold(credentials.max_users_for_webrtc);
+                            media.livekit = Some(Livekit {
+                                host: credentials.livekit_host.trim_end_matches('/').to_owned(),
+                                key: credentials.livekit_api_key,
+                                secret: credentials.livekit_api_secret,
+                            });
+                        }
+                        Ok(Err(error)) => tracing::error!(%error, "the admin did not give LiveKit credentials"),
+                        Err(error) => tracing::error!(%error, "the LiveKit credential task failed"),
+                    }
+                    media_config.livekit = media.livekit.is_some();
+                    backlog = awaiting.queued;
+                    continue;
+                }
+                cmd = mailbox.recv(), if can_receive => match cmd {
                     Some(cmd) => cmd,
                     None => break,
                 },
@@ -412,69 +432,43 @@ async fn run(
                 }
             }
         };
-        let cmd = match cmd {
-            SpaceCmd::LivekitCredentialsReady(result) => {
-                credentials_pending = false;
-                credentials_loaded = true;
-                credentials_task = None;
-                match result {
-                    Ok(credentials) => {
-                        media_config = media_config.with_world_threshold(credentials.max_users_for_webrtc);
-                        media.livekit = Some(Livekit {
-                            host: credentials.livekit_host.trim_end_matches('/').to_owned(),
-                            key: credentials.livekit_api_key,
-                            secret: credentials.livekit_api_secret,
-                        });
+        if space.is_none()
+            && let Some(pending) = awaiting_credentials.as_mut()
+        {
+            match &cmd {
+                SpaceCmd::Leave { session, id, query_id } => {
+                    pending.queued.retain(|queued| {
+                        !matches!(queued, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
+                    });
+                    if let Some(query_id) = query_id {
+                        session.push(wire::answer(*query_id, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
                     }
-                    Err(error) => tracing::error!(%error, "the admin did not give LiveKit credentials"),
                 }
-                media_config.livekit = media.livekit.is_some();
-                let Some(first_join) = pending_joins.pop_front() else { continue };
-                let SpaceCmd::Join { filter, properties_to_sync, .. } = &first_join else { unreachable!() };
-                let mut initialized =
-                    Space::new(local_name.clone(), *filter, properties_to_sync.clone(), instance.clone());
-                initialized.configure_media(media_config, Box::new(SystemClock));
-                space = Some(initialized);
-                first_join
+                _ => pending.queued.push_back(cmd),
             }
-            cmd => cmd,
-        };
+            continue;
+        }
+        if space.is_none()
+            && !credentials_loaded
+            && let (Some(admin), SpaceCmd::Join { user, .. }) = (admin_livekit.as_ref(), &cmd)
+        {
+            let admin = admin.clone();
+            let play_uri = user.play_uri.clone();
+            let task = tokio::spawn(async move { admin.livekit_credentials(&play_uri).await });
+            let mut queued = VecDeque::new();
+            queued.push_back(cmd);
+            awaiting_credentials = Some(AwaitingCredentials { task, queued });
+            continue;
+        }
         let space = match (&mut space, &cmd) {
             (Some(s), _) => s,
-            (None, SpaceCmd::Join { session, user, filter, properties_to_sync, query_id })
-                if admin_livekit.is_some() && !credentials_loaded =>
-            {
-                pending_joins.push_back(SpaceCmd::Join {
-                    session: session.clone(),
-                    user: user.clone(),
-                    filter: *filter,
-                    properties_to_sync: properties_to_sync.clone(),
-                    query_id: *query_id,
-                });
-                if !credentials_pending {
-                    credentials_pending = true;
-                    let admin = admin_livekit.as_ref().expect("checked above").clone();
-                    let play_uri = user.play_uri.clone();
-                    let actor = actor.clone();
-                    credentials_task = Some(tokio::spawn(async move {
-                        let result = admin.livekit_credentials(&play_uri).await;
-                        if let Some(actor) = actor.upgrade() {
-                            let _ = actor.send(SpaceCmd::LivekitCredentialsReady(result)).await;
-                        }
-                    }));
-                }
-                continue;
-            }
             (None, SpaceCmd::Join { filter, properties_to_sync, .. }) => {
                 let mut initialized =
                     Space::new(local_name.clone(), *filter, properties_to_sync.clone(), instance.clone());
                 initialized.configure_media(media_config, Box::new(SystemClock));
                 space.insert(initialized)
             }
-            (None, SpaceCmd::Leave { session, id, query_id }) => {
-                pending_joins.retain(|pending| {
-                    !matches!(pending, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
-                });
+            (None, SpaceCmd::Leave { session, query_id, .. }) => {
                 if let Some(query_id) = query_id {
                     session.push(wire::answer(*query_id, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
                 }
@@ -756,7 +750,6 @@ async fn run(
                 let Some(event) = event.event else { continue };
                 Out { name: &local_name, sessions: &sessions, media: &media }.private(&receiver, sender, event);
             }
-            SpaceCmd::LivekitCredentialsReady(_) => continue,
             SpaceCmd::Restart { id, peer, connection_id } => space.restart_connection(
                 &id,
                 peer.as_deref(),
@@ -765,9 +758,9 @@ async fn run(
             ),
         }
     }
-    if let Some(task) = credentials_task {
-        task.abort();
-        let _ = task.await;
+    if let Some(awaiting) = awaiting_credentials {
+        awaiting.task.abort();
+        let _ = awaiting.task.await;
     }
     if let (Some(s), Some((a, mut m))) = (&space, meetings) {
         m.observe(s, crate::redis_store::now_ms());

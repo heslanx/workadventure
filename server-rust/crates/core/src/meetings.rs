@@ -21,7 +21,8 @@ pub fn iso_at(ms: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    let year = if year > 9999 { format!("+{year:06}") } else { format!("{year:04}") };
+    format!("{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -302,5 +303,17 @@ impl Meetings {
             room_id: self.room_id.clone(),
             properties: merge(merge(head, interval(s.opened_ms, now)), transport(&s, s.opened_ms, now)),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::iso_at;
+
+    #[test]
+    fn iso_at_uses_javascript_extended_years() {
+        assert_eq!(iso_at(8_640_000_000_000_000), "+275760-09-13T00:00:00.000Z");
+        assert_eq!(iso_at(253_402_300_799_999), "9999-12-31T23:59:59.999Z");
+        assert_eq!(iso_at(253_402_300_800_000), "+010000-01-01T00:00:00.000Z");
     }
 }

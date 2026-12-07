@@ -243,6 +243,7 @@ impl MapFile {
             match self.storage.claim(&self.rel, self.generation, self.revision) {
                 Some(claim) => Some(claim),
                 None => {
+                    self.queue.push_front(Pending::Load);
                     return Some(self.complete(
                         session,
                         command,
@@ -442,13 +443,13 @@ impl MapFile {
             }
             None => return Err("Empty map edit".into()),
         };
-        self.history.push(SystemClock.now_ms(), command.id.clone(), command.clone());
         if wam_changed {
             let claim = claim.ok_or("WAM edit completed without a revision claim")?;
             self.revision = claim.revision();
             claim.commit();
             self.saves.send_replace(Some((self.generation, self.revision, wam.to_json())));
         }
+        self.history.push(SystemClock.now_ms(), command.id.clone(), command.clone());
         Ok(command)
     }
 

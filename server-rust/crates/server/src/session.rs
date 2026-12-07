@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use bytes::Bytes;
-use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -36,7 +36,19 @@ const APP_PING_EVERY: Duration = Duration::from_secs(80);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const INBOX_CAPACITY: usize = 256;
 
-pub type WsSink = SplitSink<WebSocket, Message>;
+#[derive(Clone, Copy)]
+struct WriterTiming {
+    send_timeout: Duration,
+    ws_ping_every: Duration,
+    app_ping_every: Duration,
+}
+
+impl WriterTiming {
+    const PRODUCTION: Self =
+        Self { send_timeout: SEND_TIMEOUT, ws_ping_every: WS_PING_EVERY, app_ping_every: APP_PING_EVERY };
+}
+
+pub type WsSink = Box<dyn futures_util::Sink<Message, Error = std::io::Error> + Send + Unpin>;
 pub type WsStream = SplitStream<WebSocket>;
 
 /// Who the client is, fixed at upgrade.
@@ -71,7 +83,7 @@ pub struct SessionInfo {
 }
 
 enum WriterCmd {
-    Attach { sink: WsSink, last_received: u32, reply: oneshot::Sender<bool> },
+    Attach { sink: WsSink, last_received: u32, reply: oneshot::Sender<Option<u64>> },
     Detach { generation: u64 },
 }
 
@@ -86,7 +98,7 @@ pub struct Session {
     writer: mpsc::Sender<WriterCmd>,
     inbox: mpsc::Sender<pb::ClientToServerMessage>,
     ended: watch::Sender<bool>,
-    retention: Duration,
+    resume_limits: ResumeLimits,
     resume_budget: Arc<Budget>,
 }
 
@@ -109,11 +121,12 @@ impl Session {
     pub fn start(
         info: SessionInfo,
         socket: WebSocket,
-        retention: Duration,
+        resume_limits: ResumeLimits,
         timing: BatchTiming,
         budgets: &Budgets,
     ) -> SessionParts {
         let (sink, stream) = socket.split();
+        let sink: WsSink = Box::new(sink.sink_map_err(std::io::Error::other));
         let (writer_tx, writer_rx) = mpsc::channel(4);
         let (inbox_tx, inbox_rx) = mpsc::channel(INBOX_CAPACITY);
         let (ended_tx, ended_rx) = watch::channel(false);
@@ -127,10 +140,10 @@ impl Session {
             writer: writer_tx,
             inbox: inbox_tx,
             ended: ended_tx,
-            retention,
+            resume_limits,
             resume_budget: budgets.resume.clone(),
         });
-        tokio::spawn(writer(session.clone(), sink, writer_rx));
+        tokio::spawn(writer(session.clone(), sink, writer_rx, WriterTiming::PRODUCTION));
         tokio::spawn(reader(session.clone(), stream, 0));
         SessionParts { session, inbox: inbox_rx, ended: ended_rx }
     }
@@ -181,14 +194,12 @@ impl Session {
     /// transport is then closed with 1008 and the front opens a fresh connection.
     pub async fn resume(self: &Arc<Self>, socket: WebSocket, last_received: u32) -> bool {
         let (sink, stream) = socket.split();
+        let sink: WsSink = Box::new(sink.sink_map_err(std::io::Error::other));
         let (reply, answer) = oneshot::channel();
         if self.writer.send(WriterCmd::Attach { sink, last_received, reply }).await.is_err() {
             return false;
         }
-        if answer.await != Ok(true) {
-            return false;
-        }
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let Ok(Some(generation)) = answer.await else { return false };
         tokio::spawn(reader(self.clone(), stream, generation));
         true
     }
@@ -198,14 +209,14 @@ impl Session {
             return; // An old transport, already replaced.
         }
         let final_close = matches!(code, Some(1000 | 1001 | CLOSE_SESSION_DESTROYED));
-        if final_close || self.info.connection_id.is_none() || self.retention.is_zero() {
+        if final_close || self.info.connection_id.is_none() || self.resume_limits.retention.is_zero() {
             self.end();
             return;
         }
         let _ = self.writer.try_send(WriterCmd::Detach { generation });
         let session = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(session.retention).await;
+            tokio::time::sleep(session.resume_limits.retention).await;
             if session.generation.load(Ordering::SeqCst) == generation {
                 session.end();
             }
@@ -213,30 +224,42 @@ impl Session {
     }
 }
 
-async fn send_frame<S>(session: &Session, sink: &mut Option<S>, frame: Bytes, send_timeout: Duration)
-where
-    S: futures_util::Sink<Message> + Unpin,
-{
-    let Some(s) = sink else { return };
-    match timeout(send_timeout, s.send(Message::Binary(frame))).await {
-        Ok(Ok(())) => METRICS.ws_frames_sent.inc(),
-        Ok(Err(_)) => *sink = None,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendOutcome {
+    Sent,
+    Failed,
+    TimedOut,
+}
+
+async fn bounded_send(sink: &mut Option<WsSink>, message: Message, send_timeout: Duration) -> SendOutcome {
+    let Some(s) = sink else { return SendOutcome::Failed };
+    match timeout(send_timeout, s.send(message)).await {
+        Ok(Ok(())) => SendOutcome::Sent,
+        Ok(Err(_)) => {
+            *sink = None;
+            SendOutcome::Failed
+        }
         Err(_) => {
             *sink = None;
-            session.end();
+            SendOutcome::TimedOut
         }
     }
 }
 
-async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiver<WriterCmd>) {
+async fn send_frame(session: &Session, sink: &mut Option<WsSink>, frame: Bytes, send_timeout: Duration) {
+    match bounded_send(sink, Message::Binary(frame), send_timeout).await {
+        SendOutcome::Sent => METRICS.ws_frames_sent.inc(),
+        SendOutcome::Failed => {}
+        SendOutcome::TimedOut => session.end(),
+    }
+}
+
+async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiver<WriterCmd>, timing: WriterTiming) {
     let mut sink = Some(first);
     let mut nonce: u32 = 0;
-    let mut store = ResumeStore::new(
-        ResumeLimits { retention: session.retention, max_frames: 2000, max_bytes: 4 * 1024 * 1024 },
-        session.resume_budget.clone(),
-    );
-    let mut ws_ping = tokio::time::interval_at(Instant::now() + WS_PING_EVERY, WS_PING_EVERY);
-    let mut app_ping = tokio::time::interval_at(Instant::now() + APP_PING_EVERY, APP_PING_EVERY);
+    let mut store = ResumeStore::new(session.resume_limits, session.resume_budget.clone());
+    let mut ws_ping = tokio::time::interval_at(Instant::now() + timing.ws_ping_every, timing.ws_ping_every);
+    let mut app_ping = tokio::time::interval_at(Instant::now() + timing.app_ping_every, timing.app_ping_every);
     let mut subs: Vec<Sub> = Vec::new();
 
     let closed = loop {
@@ -255,18 +278,30 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                     match cmd {
                         WriterCmd::Attach { sink: new, last_received, reply } => {
                             if !store.can_resume_after(last_received, std::time::Instant::now()) {
-                                let mut new = new;
-                                let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
-                                let _ = reply.send(false);
+                                let mut rejected = Some(new);
+                                let _ = bounded_send(
+                                    &mut rejected,
+                                    close(1008, "Cannot replace socket: server is missing messages to replay"),
+                                    timing.send_timeout,
+                                )
+                                .await;
+                                let _ = reply.send(None);
                                 continue;
                             }
-                            if let Some(mut old) = sink.replace(new) {
-                                let _ = old.send(close(1008, "Replaced by a reconnected socket")).await;
+                            let generation = session.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut previous = sink.replace(new);
+                            if previous.is_some() {
+                                let _ = bounded_send(
+                                    &mut previous,
+                                    close(1008, "Replaced by a reconnected socket"),
+                                    timing.send_timeout,
+                                )
+                                .await;
                             }
-                            let _ = reply.send(true);
+                            let _ = reply.send(Some(generation));
                             let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
                             for frame in missed {
-                                send_frame(&session, &mut sink, frame, SEND_TIMEOUT).await;
+                                send_frame(&session, &mut sink, frame, timing.send_timeout).await;
                             }
                         }
                         WriterCmd::Detach { generation } => {
@@ -278,13 +313,16 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                     continue;
                 }
                 _ = ws_ping.tick() => {
-                    if let Some(s) = &mut sink && s.send(Message::Ping(Bytes::new())).await.is_err() {
-                        sink = None;
+                    if bounded_send(&mut sink, Message::Ping(Bytes::new()), timing.send_timeout).await
+                        == SendOutcome::TimedOut
+                    {
+                        session.end();
                     }
                     continue;
                 }
                 _ = app_ping.tick() => {
                     let _ = session.outbox.push(Frame::Sub(wire::ping_entry()));
+                    continue;
                 }
                 _ = session.outbox.wait() => {
                     if !session.outbox.has_direct() && !session.outbox.is_closed() {
@@ -307,12 +345,12 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                         nonce += 1;
                         let env = wire::envelope(nonce, &batch);
                         store.add(nonce, env.clone(), std::time::Instant::now());
-                        send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
+                        send_frame(&session, &mut sink, env, timing.send_timeout).await;
                     }
                     nonce += 1;
                     let env = wire::envelope(nonce, &body);
                     store.add(nonce, env.clone(), std::time::Instant::now());
-                    send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
+                    send_frame(&session, &mut sink, env, timing.send_timeout).await;
                 }
             }
         }
@@ -323,7 +361,7 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
             nonce += 1;
             let env = wire::envelope(nonce, &batch);
             store.add(nonce, env.clone(), std::time::Instant::now());
-            send_frame(&session, &mut sink, env, SEND_TIMEOUT).await;
+            send_frame(&session, &mut sink, env, timing.send_timeout).await;
         }
         if let Some(reason) = drained.closed {
             break reason;
@@ -334,8 +372,9 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
         METRICS.slow_consumers.inc();
         tracing::warn!(user = %session.info.user_uuid, "closing a slow consumer");
     }
-    if let Some(mut s) = sink {
-        let _ = timeout(SEND_TIMEOUT, s.send(close(CLOSE_SESSION_DESTROYED, "Session ended"))).await;
+    if let Some(s) = sink {
+        let mut closing = Some(s);
+        let _ = bounded_send(&mut closing, close(CLOSE_SESSION_DESTROYED, "Session ended"), timing.send_timeout).await;
     }
     let _ = session.ended.send(true);
 }
@@ -450,12 +489,180 @@ mod tests {
             writer,
             inbox,
             ended,
-            retention: Duration::ZERO,
+            resume_limits: ResumeLimits { retention: Duration::ZERO, max_frames: None, max_bytes: None },
             resume_budget,
         };
-        let mut sink = Some(StuckSink);
+        let mut sink = Some(Box::new(StuckSink) as WsSink);
         send_frame(&session, &mut sink, Bytes::from_static(b"frame"), Duration::from_millis(5)).await;
         assert!(sink.is_none());
         assert!(session.outbox.is_closed());
+    }
+
+    struct RecordingSink {
+        messages: mpsc::UnboundedSender<Message>,
+    }
+
+    impl futures_util::Sink<Message> for RecordingSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            self.messages.send(item).map_err(std::io::Error::other)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct BlockingCloseSink {
+        started: Option<oneshot::Sender<()>>,
+    }
+
+    impl futures_util::Sink<Message> for BlockingCloseSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if matches!(item, Message::Close(_))
+                && let Some(started) = self.get_mut().started.take()
+            {
+                let _ = started.send(());
+            }
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    fn test_session(batch_timing: BatchTiming) -> (Arc<Session>, mpsc::Receiver<WriterCmd>, watch::Receiver<bool>) {
+        let outboxes = Arc::new(Budget::new(usize::MAX));
+        let resume_budget = Arc::new(Budget::new(usize::MAX));
+        let (writer_tx, writer_rx) = mpsc::channel(4);
+        let (inbox, _) = mpsc::channel(1);
+        let (ended, ended_rx) = watch::channel(false);
+        let session = Arc::new(Session {
+            info: SessionInfo::default(),
+            outbox: Outbox::new(Limits::default(), outboxes, batch_timing),
+            user_id: OnceLock::new(),
+            joined_at: OnceLock::new(),
+            last_client_nonce: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+            writer: writer_tx,
+            inbox,
+            ended,
+            resume_limits: ResumeLimits { retention: Duration::from_secs(30), max_frames: None, max_bytes: None },
+            resume_budget,
+        });
+        (session, writer_rx, ended_rx)
+    }
+
+    fn recording_sink() -> (WsSink, mpsc::UnboundedReceiver<Message>) {
+        let (messages, received) = mpsc::unbounded_channel();
+        (Box::new(RecordingSink { messages }), received)
+    }
+
+    fn short_timing() -> WriterTiming {
+        WriterTiming {
+            send_timeout: Duration::from_millis(5),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_secs(3600),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stuck_replacement_close_is_bounded_and_stale_detach_keeps_the_new_sink() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (close_started, started) = oneshot::channel();
+        let old_sink: WsSink = Box::new(BlockingCloseSink { started: Some(close_started) });
+        let (new_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), old_sink, commands, short_timing()));
+
+        let (reply, attached) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: new_sink, last_received: 0, reply }).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(100), started).await.unwrap().unwrap();
+        session.writer.send(WriterCmd::Detach { generation: 0 }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(100), attached).await.unwrap().unwrap(), Some(1));
+        assert_eq!(session.generation.load(Ordering::SeqCst), 1);
+
+        session.push(Frame::Direct(Bytes::from_static(b"after-attach")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(100), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stuck_resume_refusal_close_does_not_end_the_existing_session() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (initial_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), initial_sink, commands, short_timing()));
+
+        let (reply, refused) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: Box::new(StuckSink), last_received: 1, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(100), refused).await.unwrap().unwrap(), None);
+        assert!(!session.is_ended());
+
+        session.push(Frame::Direct(Bytes::from_static(b"existing-socket")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(100), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stuck_websocket_ping_ends_the_session() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let timing = WriterTiming {
+            send_timeout: Duration::from_millis(5),
+            ws_ping_every: Duration::from_millis(5),
+            app_ping_every: Duration::from_secs(3600),
+        };
+        tokio::spawn(writer(session.clone(), Box::new(StuckSink), commands, timing));
+
+        tokio::time::timeout(Duration::from_millis(200), ended.changed()).await.unwrap().unwrap();
+        assert!(session.is_ended());
+    }
+
+    #[tokio::test]
+    async fn app_ping_does_not_flush_an_open_batch_before_its_deadline() {
+        let batch_timing = BatchTiming::new(100, 0);
+        let (session, commands, mut ended) = test_session(batch_timing);
+        let (sink, mut writes) = recording_sink();
+        session.push(Frame::Sub(wire::ping_entry()));
+        let timing = WriterTiming {
+            send_timeout: Duration::from_millis(50),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_millis(5),
+        };
+        tokio::spawn(writer(session.clone(), sink, commands, timing));
+
+        assert!(tokio::time::timeout(Duration::from_millis(30), writes.recv()).await.is_err());
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(200), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
     }
 }

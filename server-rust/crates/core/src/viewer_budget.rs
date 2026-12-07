@@ -251,8 +251,9 @@ impl ViewerBudget {
     }
 
     fn set_origin(&mut self, point: (i32, i32), now_ms: u64) {
+        let first_origin = self.origin.is_none();
         self.origin = Some((f64::from(point.0), f64::from(point.1)));
-        if self.admit_by_distance {
+        if first_origin && self.admit_by_distance {
             self.immediate_at = Some(self.immediate_at.map_or(now_ms, |at| at.min(now_ms)));
         }
     }
@@ -821,6 +822,42 @@ mod tests {
         assert_eq!(budgets.next_deadline(), None);
         budgets.remove_viewer(7);
         assert_eq!(budgets.next_deadline(), None);
+    }
+
+    #[test]
+    fn later_origin_moves_wait_for_the_rank_cadence() {
+        let stagger_ms = Stagger::default().next_offset_ms(RERANK_INTERVAL_MS);
+        let mut budgets = ViewerBudgets::with_stagger(limits(2, 4), 0, true, Stagger::default());
+        budgets.add_viewer(7);
+        for id in 1..=4 {
+            budgets.enter_peer(7, id, 0);
+        }
+        let peers = [peer(1, 0.0, 0.0), peer(2, 100.0, 0.0), peer(3, 200.0, 0.0), peer(4, 300.0, 0.0)];
+
+        budgets.set_origin(7, (0, 0), 0);
+        assert_eq!(budgets.next_deadline(), Some(0), "the first explicit origin schedules an immediate admission");
+        assert_eq!(budgets.due_viewers(0), vec![7]);
+        budgets.tick(7, &peers, 0);
+        assert_eq!(budgets.seat(7, 1), Some(Seat::Full));
+        assert_eq!(budgets.seat(7, 2), Some(Seat::Full));
+        assert_eq!(budgets.next_deadline(), Some(stagger_ms));
+
+        budgets.set_origin(7, (300, 0), 1);
+        budgets.set_origin(7, (200, 0), 2);
+        budgets.set_origin(7, (300, 0), 10);
+        assert_eq!(
+            budgets.next_deadline(),
+            Some(stagger_ms),
+            "later origins must not schedule immediate rebalance ticks"
+        );
+        assert!(budgets.due_viewers(stagger_ms - 1).is_empty());
+        assert!(budgets.tick(7, &peers, stagger_ms - 1).seat_changes.is_empty());
+        assert_eq!(budgets.seat(7, 1), Some(Seat::Full));
+        assert_eq!(budgets.seat(7, 2), Some(Seat::Full));
+
+        assert_eq!(budgets.due_viewers(stagger_ms), vec![7]);
+        budgets.tick(7, &peers, stagger_ms);
+        assert_eq!(budgets.seat(7, 4), Some(Seat::Full), "the rank tick uses the most recent origin");
     }
 
     #[test]

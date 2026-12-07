@@ -10,11 +10,19 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::error::ErrorReport;
 
+const MAX_PENDING_REPORTS: usize = 100;
+const FLUSH_AT: usize = 20;
+
 struct QueueState {
-    pending: Vec<ErrorReport>,
+    pending: VecDeque<ErrorReport>,
     seen: HashSet<Uuid>,
     seen_order: VecDeque<Uuid>,
+    dropped: u64,
+    backlog_flusher: Option<tokio::task::JoinHandle<()>>,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct IntentionalNotReady;
 
 pub struct Observability {
     posthog: Option<PostHogConfig>,
@@ -26,6 +34,7 @@ pub struct Observability {
     pub enabled: bool,
     pub sample_rate: f64,
     queue: Mutex<QueueState>,
+    flush_lock: tokio::sync::Mutex<()>,
 }
 
 impl Observability {
@@ -63,14 +72,22 @@ impl Observability {
             release,
             enabled,
             sample_rate,
-            queue: Mutex::new(QueueState { pending: Vec::new(), seen: HashSet::new(), seen_order: VecDeque::new() }),
+            queue: Mutex::new(QueueState {
+                pending: VecDeque::new(),
+                seen: HashSet::new(),
+                seen_order: VecDeque::new(),
+                dropped: 0,
+                backlog_flusher: None,
+            }),
+            flush_lock: tokio::sync::Mutex::new(()),
         }
     }
 
     pub fn capture(self: &Arc<Self>, report: ErrorReport) {
-        if self.posthog.is_none() && self.sentry.is_none() {
+        if self.posthog.is_none() && self.sentry.is_none() && !(self.enabled && self.otlp.is_some()) {
             return;
         }
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let mut queue = self.queue.lock();
         if !queue.seen.insert(report.id()) {
             return;
@@ -81,12 +98,42 @@ impl Observability {
         {
             queue.seen.remove(&expired);
         }
-        queue.pending.push(report);
-        let flush_now = queue.pending.len() >= 20;
-        drop(queue);
-        if flush_now && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        if queue.pending.len() == MAX_PENDING_REPORTS {
+            queue.pending.pop_front();
+            queue.dropped = queue.dropped.saturating_add(1);
+        }
+        queue.pending.push_back(report);
+        if queue.pending.len() >= FLUSH_AT
+            && queue.backlog_flusher.is_none()
+            && let Some(runtime) = runtime
+        {
             let observability = Arc::clone(self);
-            runtime.spawn(async move { observability.flush().await });
+            queue.backlog_flusher = Some(runtime.spawn(async move { observability.flush_backlog().await }));
+        }
+        drop(queue);
+    }
+
+    async fn flush_backlog(self: Arc<Self>) {
+        loop {
+            self.flush().await;
+            let mut queue = self.queue.lock();
+            if queue.pending.len() >= FLUSH_AT {
+                continue;
+            }
+            queue.backlog_flusher = None;
+            break;
+        }
+    }
+
+    pub async fn cancel_backlog_flush(&self) {
+        let backlog_flusher = { self.queue.lock().backlog_flusher.take() };
+        if let Some(backlog_flusher) = backlog_flusher {
+            backlog_flusher.abort();
+            if let Err(error) = backlog_flusher.await
+                && !error.is_cancelled()
+            {
+                tracing::warn!(%error, "telemetry backlog flusher failed while stopping");
+            }
         }
     }
 
@@ -109,14 +156,26 @@ impl Observability {
     }
 
     pub async fn flush(&self) {
-        let reports = std::mem::take(&mut self.queue.lock().pending);
+        let _single_flight = self.flush_lock.lock().await;
+        let (reports, dropped) = {
+            let mut queue = self.queue.lock();
+            let reports = std::mem::take(&mut queue.pending);
+            (reports, std::mem::take(&mut queue.dropped))
+        };
+        if dropped > 0 {
+            tracing::warn!(dropped, "telemetry reports were dropped after reaching the queue limit");
+        }
         if reports.is_empty() {
             return;
         }
         if let Some(config) = &self.posthog {
             let events = reports.iter().map(|report| self.posthog_event(report)).collect::<Vec<_>>();
             let body = posthog_batch(config, events, &iso_timestamp());
-            let result = self.http.post(config.capture_url()).timeout(Duration::from_secs(3)).json(&body).send().await;
+            let mut request = self.http.post(config.capture_url()).timeout(Duration::from_secs(3)).json(&body);
+            if config.capture_mode == CaptureMode::V1 {
+                request = request.bearer_auth(config.api_key());
+            }
+            let result = request.send().await;
             match result {
                 Ok(response) if response.status().is_success() => {}
                 Ok(response) => tracing::warn!(status = response.status().as_u16(), "PostHog exception capture failed"),
@@ -127,6 +186,11 @@ impl Observability {
             for report in &reports {
                 self.send_sentry(sentry, report).await;
             }
+        }
+        if self.enabled
+            && let Some(target) = &self.otlp
+        {
+            self.send_otlp(target, &reports).await;
         }
     }
 
@@ -198,6 +262,19 @@ impl Observability {
             Err(error) => tracing::warn!(%error, "Sentry error capture failed"),
         }
     }
+
+    async fn send_otlp(&self, target: &OtlpTarget, reports: &VecDeque<ErrorReport>) {
+        let body = otlp_logs(reports, &self.environment, &self.release);
+        let mut request = self.http.post(target.endpoint(OtlpSignal::Logs)).timeout(Duration::from_secs(3)).json(&body);
+        if let Some(api_key) = target.api_key() {
+            request = request.bearer_auth(api_key);
+        }
+        match request.send().await {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => tracing::warn!(status = response.status().as_u16(), "OTLP log export failed"),
+            Err(error) => tracing::warn!(%error, "OTLP log export failed"),
+        }
+    }
 }
 
 pub async fn capture_errors(
@@ -206,13 +283,16 @@ pub async fn capture_errors(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let mut response = next.run(request).await;
-    let report = response.extensions_mut().remove::<ErrorReport>().or_else(|| {
-        response.status().is_server_error().then(|| {
-            ErrorReport::new("HttpError", format!("HTTP {} response", response.status().as_u16()), "pusher.error")
-        })
-    });
-    if let Some(report) = report {
-        state.observability.capture(report);
+    let intentional_not_ready = response.extensions_mut().remove::<IntentionalNotReady>().is_some();
+    if !intentional_not_ready {
+        let report = response.extensions_mut().remove::<ErrorReport>().or_else(|| {
+            response.status().is_server_error().then(|| {
+                ErrorReport::new("HttpError", format!("HTTP {} response", response.status().as_u16()), "pusher.error")
+            })
+        });
+        if let Some(report) = report {
+            state.observability.capture(report);
+        }
     }
     response
 }
@@ -336,8 +416,37 @@ impl PostHogConfig {
 fn posthog_batch(config: &PostHogConfig, batch: Vec<Value>, timestamp: &str) -> Value {
     match config.capture_mode {
         CaptureMode::V0 => json!({ "api_key": config.api_key, "batch": batch, "sent_at": timestamp }),
-        CaptureMode::V1 => json!({ "api_key": config.api_key, "batch": batch, "created_at": timestamp }),
+        CaptureMode::V1 => json!({ "batch": batch, "created_at": timestamp }),
     }
+}
+
+fn otlp_logs(reports: &VecDeque<ErrorReport>, environment: &str, release: &str) -> Value {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let time_unix_nano = now.as_nanos().min(u64::MAX as u128).to_string();
+    let attribute =
+        |key: &str, value: &str| json!({ "key": key, "value": { "stringValue": redact_diagnostic(value) } });
+    json!({
+        "resourceLogs": [{
+            "resource": {"attributes": [
+                attribute("service.name", "pusher"),
+                attribute("deployment.environment", environment),
+                attribute("service.version", release),
+            ]},
+            "scopeLogs": [{
+                "scope": {"name": "workadventure-rust"},
+                "logRecords": reports.iter().map(|report| json!({
+                    "timeUnixNano": time_unix_nano,
+                    "severityNumber": 17,
+                    "severityText": "ERROR",
+                    "body": {"stringValue": redact_diagnostic(&report.message)},
+                    "attributes": [
+                        attribute("exception.type", &report.kind),
+                        attribute("entryPoint", &report.entry_point),
+                    ],
+                })).collect::<Vec<_>>(),
+            }],
+        }],
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -357,10 +466,10 @@ impl OtlpSignal {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum OtlpTarget {
     Custom(reqwest::Url),
-    PostHog(reqwest::Url),
+    PostHog { base_url: reqwest::Url, api_key: String },
 }
 
 impl OtlpTarget {
@@ -371,14 +480,22 @@ impl OtlpTarget {
             return Some(Self::Custom(endpoint));
         }
         let posthog = posthog?;
-        Some(Self::PostHog(append_path(&posthog.base_url, "/i")))
+        Some(Self::PostHog { base_url: append_path(&posthog.base_url, "/i"), api_key: posthog.api_key.clone() })
     }
 
     pub fn endpoint(&self, signal: OtlpSignal) -> reqwest::Url {
         let base = match self {
-            Self::Custom(url) | Self::PostHog(url) => url,
+            Self::Custom(url) => url,
+            Self::PostHog { base_url, .. } => base_url,
         };
         append_path(base, &format!("/v1/{}", signal.path()))
+    }
+
+    fn api_key(&self) -> Option<&str> {
+        match self {
+            Self::Custom(_) => None,
+            Self::PostHog { api_key, .. } => Some(api_key),
+        }
     }
 }
 
@@ -509,58 +626,317 @@ fn sanitize_frame(frame: &Value) -> Option<Value> {
 }
 
 fn redact_diagnostic(input: &str) -> String {
-    let mut output = Vec::new();
-    let mut redact_next = false;
-    for word in input.split_whitespace() {
-        let lower = word.to_ascii_lowercase();
-        if redact_next {
-            output.push("[REDACTED]".to_owned());
-            redact_next = lower == "bearer";
-            continue;
+    let mut output = String::with_capacity(input.len());
+    for chunk in input.split_inclusive('\n') {
+        let (line, ending) = if let Some(line) = chunk.strip_suffix("\r\n") {
+            (line, "\r\n")
+        } else if let Some(line) = chunk.strip_suffix('\n') {
+            (line, "\n")
+        } else {
+            (chunk, "")
+        };
+        output.push_str(&redact_line(line));
+        output.push_str(ending);
+    }
+    output
+}
+
+fn redact_line(line: &str) -> String {
+    let words: Vec<_> = line.split_whitespace().collect();
+    let mut output = Vec::with_capacity(words.len());
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index];
+        if let Some(prefix) = diagnostic_header_prefix(word) {
+            output.push(format!("{prefix} [REDACTED]"));
+            break;
         }
-        if lower == "bearer" {
-            output.push("Bearer [REDACTED]".to_owned());
-            redact_next = true;
-            continue;
-        }
-        if let Some((key, value)) = word.split_once(['=', ':']) {
-            let key = key.trim_start_matches('$').to_ascii_lowercase();
-            if is_sensitive_key(&key) {
-                output.push(format!("{key}=[REDACTED]"));
-                redact_next = value.is_empty();
-                continue;
+        if let Some((replacement, consumed, open_quote, skip_value)) =
+            redact_sensitive_assignment(word, words.get(index + 1).copied())
+        {
+            output.push(replacement);
+            index += consumed;
+            if let Some(quote) = open_quote {
+                while index < words.len() {
+                    let closes_quote = words[index].contains(quote);
+                    index += 1;
+                    if closes_quote {
+                        break;
+                    }
+                }
+            } else if skip_value {
+                index = skip_credential_value(&words, index);
             }
-        }
-        if lower.ends_with(':') && is_sensitive_key(lower.trim_end_matches(':')) {
-            output.push(format!("{} [REDACTED]", lower.trim_end_matches(':')));
-            redact_next = true;
             continue;
         }
-        if lower.starts_with("http://") || lower.starts_with("https://") {
-            let suffix = word.find(['?', '#']).unwrap_or(word.len());
-            output.push(word[..suffix].to_owned());
+        if let Some(scheme) = auth_scheme(word) {
+            output.push(format!("{scheme} [REDACTED]"));
+            index = skip_credential_value(&words, index + 1);
             continue;
         }
-        let trimmed = word.trim_matches(|character: char| !character.is_ascii_alphanumeric());
-        let dots = trimmed.chars().filter(|&character| character == '.').count();
-        if (trimmed.contains('@') && trimmed.rsplit_once('.').is_some()) || dots == 2 && trimmed.len() >= 12 {
-            output.push("[REDACTED]".to_owned());
-            continue;
-        }
-        output.push(word.to_owned());
+        output.push(redact_inline(word));
+        index += 1;
     }
     output.join(" ")
 }
 
+fn diagnostic_header_prefix(word: &str) -> Option<&str> {
+    let start = word.find(|character: char| character.is_ascii_alphanumeric())?;
+    let rest = &word[start..];
+    let colon = rest.find(':')?;
+    let key = rest[..colon].trim_matches(|character| character == '"' || character == '\'');
+    if key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("cookie") {
+        Some(&word[..start + colon + 1])
+    } else {
+        None
+    }
+}
+
+fn redact_sensitive_assignment(word: &str, next: Option<&str>) -> Option<(String, usize, Option<char>, bool)> {
+    let separator = word.char_indices().find(|(_, character)| matches!(character, '=' | ':'));
+    let Some((delimiter_index, delimiter)) = separator else {
+        let key = normalized_sensitive_key(word);
+        if !is_sensitive_key(&key) {
+            return None;
+        }
+        let value_token = next?;
+        let delimiter = value_token.chars().next().filter(|character| matches!(*character, '=' | ':'))?;
+        let value = &value_token[delimiter.len_utf8()..];
+        let open_quote = value
+            .chars()
+            .next()
+            .filter(|quote| matches!(*quote, '"' | '\''))
+            .filter(|quote| !value[quote.len_utf8()..].contains(*quote));
+        let scheme_value = value.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+        let (consumed, skip_value) = if value.is_empty() {
+            (2, true)
+        } else if auth_scheme(scheme_value).is_some() {
+            (1, true)
+        } else {
+            (2, false)
+        };
+        let replacement = format!("{}{delimiter}[REDACTED]", word);
+        return Some((replacement, consumed, open_quote, skip_value));
+    };
+    let key = normalized_sensitive_key(&word[..delimiter_index]);
+    if !is_sensitive_key(&key) {
+        return None;
+    }
+    let value = &word[delimiter_index + 1..];
+    let open_quote = value
+        .chars()
+        .next()
+        .filter(|quote| matches!(*quote, '"' | '\''))
+        .filter(|quote| !value[quote.len_utf8()..].contains(*quote));
+    let scheme_value = value.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+    let skip_value = value.is_empty() || auth_scheme(scheme_value).is_some();
+    Some((format!("{}{delimiter}[REDACTED]", &word[..delimiter_index]), 1, open_quote, skip_value))
+}
+
+fn normalized_sensitive_key(key: &str) -> String {
+    key.trim_matches(|character: char| !character.is_ascii_alphanumeric())
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect()
+}
+
+fn skip_credential_value(words: &[&str], mut index: usize) -> usize {
+    if words.get(index).is_some_and(|word| auth_scheme(word).is_some()) {
+        index += 1;
+    }
+    let Some(word) = words.get(index) else { return index };
+    let quote = word.chars().next().filter(|quote| matches!(quote, '"' | '\''));
+    if let Some(quote) = quote.filter(|quote| !word[quote.len_utf8()..].contains(*quote)) {
+        while let Some(word) = words.get(index) {
+            let closes_quote = word.contains(quote);
+            index += 1;
+            if closes_quote {
+                break;
+            }
+        }
+    } else {
+        index += 1;
+    }
+    index
+}
+
+fn auth_scheme(word: &str) -> Option<&'static str> {
+    let token = word.trim_matches(|character: char| !character.is_ascii_alphanumeric());
+    if token.eq_ignore_ascii_case("bearer") {
+        Some("Bearer")
+    } else if token.eq_ignore_ascii_case("basic") {
+        Some("Basic")
+    } else {
+        None
+    }
+}
+
+fn redact_inline(word: &str) -> String {
+    let without_urls = redact_urls(word);
+    redact_emails(&redact_jwts(&without_urls))
+}
+
+fn redact_urls(input: &str) -> String {
+    let mut output = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some((start, _)) = next_url(input, cursor) {
+        let end = input[start..]
+            .char_indices()
+            .find(|(offset, character)| {
+                *offset > 0
+                    && (character.is_whitespace()
+                        || matches!(character, '"' | '\'' | ')' | ']' | '}' | '<' | '>' | ',' | ';'))
+            })
+            .map_or(input.len(), |(offset, _)| start + offset);
+        output.push_str(&input[cursor..start]);
+        output.push_str(&strip_url_secrets(&input[start..end]));
+        cursor = end;
+    }
+    output.push_str(&input[cursor..]);
+    output
+}
+
+fn next_url(input: &str, mut cursor: usize) -> Option<(usize, usize)> {
+    let schemes = ["https://", "http://", "wss://"];
+    loop {
+        let (start, scheme_length) = schemes
+            .iter()
+            .filter_map(|scheme| {
+                input
+                    .as_bytes()
+                    .get(cursor..)?
+                    .windows(scheme.len())
+                    .position(|candidate| candidate.eq_ignore_ascii_case(scheme.as_bytes()))
+                    .map(|offset| (cursor + offset, scheme.len()))
+            })
+            .min_by_key(|(start, _)| *start)?;
+        let boundary = input[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|character| !character.is_ascii_alphanumeric() && !matches!(character, '+' | '-' | '.'));
+        if boundary {
+            return Some((start, scheme_length));
+        }
+        cursor = start + 1;
+    }
+}
+
+fn strip_url_secrets(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else { return url.to_owned() };
+    let authority_start = scheme_end + 3;
+    let authority_end =
+        url[authority_start..].find(['/', '?', '#']).map_or(url.len(), |offset| authority_start + offset);
+    let authority = &url[authority_start..authority_end];
+    let safe_authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let path_end = url[authority_end..].find(['?', '#']).map_or(url.len(), |offset| authority_end + offset);
+    format!("{}://{}{}", &url[..scheme_end], safe_authority, &url[authority_end..path_end])
+}
+
+fn redact_jwts(input: &str) -> String {
+    let mut output = String::new();
+    let mut cursor = 0;
+    let mut index = 0;
+    while index < input.len() {
+        let character = input[index..].chars().next().expect("valid character boundary");
+        if !is_jwt_character(character) {
+            index += character.len_utf8();
+            continue;
+        }
+        let start = index;
+        while index < input.len() {
+            let character = input[index..].chars().next().expect("valid character boundary");
+            if !is_jwt_character(character) {
+                break;
+            }
+            index += character.len_utf8();
+        }
+        let token = &input[start..index];
+        let candidate = token.trim_end_matches('.');
+        if is_jwt(candidate) {
+            let candidate_end = start + candidate.len();
+            output.push_str(&input[cursor..start]);
+            output.push_str("[REDACTED]");
+            output.push_str(&input[candidate_end..index]);
+            cursor = index;
+        }
+    }
+    output.push_str(&input[cursor..]);
+    output
+}
+
+fn is_jwt_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+}
+
+fn is_jwt(token: &str) -> bool {
+    use base64::Engine as _;
+
+    let mut parts = token.split('.');
+    let (Some(header), Some(payload), Some(signature)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if parts.next().is_some() || header.is_empty() || payload.is_empty() || signature.is_empty() {
+        return false;
+    }
+    let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(header) else { return false };
+    serde_json::from_slice::<Value>(&decoded)
+        .ok()
+        .and_then(|header| header.get("alg").and_then(Value::as_str).map(str::to_owned))
+        .is_some()
+}
+
+fn redact_emails(input: &str) -> String {
+    let mut output = String::new();
+    let mut cursor = 0;
+    let mut search = 0;
+    while search < input.len() {
+        let Some(offset) = input[search..].find('@') else { break };
+        let at = search + offset;
+        let local_start =
+            input[..at].rfind(|character: char| !is_email_local_character(character)).map_or(0, |index| index + 1);
+        let mut domain_end = input[at + 1..]
+            .find(|character: char| !character.is_ascii_alphanumeric() && !matches!(character, '.' | '-'))
+            .map_or(input.len(), |offset| at + 1 + offset);
+        while domain_end > at + 1 && input.as_bytes()[domain_end - 1] == b'.' {
+            domain_end -= 1;
+        }
+        let local = &input[local_start..at];
+        let domain = &input[at + 1..domain_end];
+        let valid = !local.is_empty()
+            && !local.starts_with('.')
+            && !local.ends_with('.')
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && domain.split('.').all(|part| !part.is_empty());
+        if valid {
+            output.push_str(&input[cursor..local_start]);
+            output.push_str("[REDACTED]");
+            cursor = domain_end;
+            search = domain_end;
+        } else {
+            search = at + 1;
+        }
+    }
+    output.push_str(&input[cursor..]);
+    output
+}
+
+fn is_email_local_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(character)
+}
+
 fn is_sensitive_key(key: &str) -> bool {
-    ["token", "password", "secret", "api_key", "api-key", "authorization", "cookie"]
-        .iter()
-        .any(|needle| key.contains(needle))
+    ["token", "password", "secret", "apikey", "authorization", "cookie"].iter().any(|needle| key.contains(needle))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Observability, OtlpSignal, OtlpTarget, PostHogConfig, posthog_batch, sanitize_posthog_exception};
+    use super::{
+        Observability, OtlpSignal, OtlpTarget, PostHogConfig, posthog_batch, redact_diagnostic,
+        sanitize_posthog_exception,
+    };
     use serde_json::{Value, json};
     use std::collections::HashMap;
 
@@ -625,7 +1001,8 @@ mod tests {
         let v1_body = posthog_batch(&v1, vec![json!({"event": "$exception"})], "created-time");
         assert_eq!(v1_body["created_at"], "created-time");
         assert!(v1_body.get("sent_at").is_none());
-        assert_eq!(v1_body.as_object().unwrap().len(), 3);
+        assert!(v1_body.get("api_key").is_none());
+        assert_eq!(v1_body.as_object().unwrap().len(), 2);
     }
 
     #[test]
@@ -744,6 +1121,46 @@ mod tests {
             "api-secret",
         ] {
             assert!(!value.contains(secret), "diagnostic leaked {secret}: {value}");
+        }
+    }
+
+    #[test]
+    fn diagnostic_redaction_strips_url_credentials_and_preserves_safe_diagnostics() {
+        let quoted_url = r#"GET "https://alice:private@example.test:8443/path?token=query-secret#fragment""#;
+        assert_eq!(redact_diagnostic(quoted_url), r#"GET "https://example.test:8443/path""#,);
+
+        let parenthesized_wss = "(wss://admin.konclui.com:8443/ws?ticket=private#fragment)";
+        assert_eq!(redact_diagnostic(parenthesized_wss), "(wss://admin.konclui.com:8443/ws)",);
+
+        let uppercase_https = "HTTPS://alice:private@example.test:8443/path?token=query-secret#fragment";
+        assert_eq!(redact_diagnostic(uppercase_https), "HTTPS://example.test:8443/path");
+
+        let safe_diagnostics = "konclui-1.2.3 1.25.3-hotfix admin.konclui.com:443";
+        assert_eq!(redact_diagnostic(safe_diagnostics), safe_diagnostics);
+    }
+
+    #[test]
+    fn diagnostic_redaction_removes_basic_cookie_and_assignment_secrets() {
+        let cases: &[(&str, &[&str])] = &[
+            ("Authorization: Basic dXNlcjpwYXNz", &["dXNlcjpwYXNz"]),
+            ("Cookie: sid=private; refresh=refresh-secret", &["private", "refresh-secret"]),
+            ("api_key=phc_private", &["phc_private"]),
+            ("password = hunter2", &["hunter2"]),
+            ("password =hunter2", &["hunter2"]),
+            ("apiKey=ak-secret", &["ak-secret"]),
+            ("\"Bearer quoted-secret\"", &["quoted-secret"]),
+            ("password: colon-secret", &["colon-secret"]),
+            (
+                "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1In0.signature",
+                &["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJ1In0", "signature"],
+            ),
+        ];
+
+        for (input, secrets) in cases {
+            let sanitized = redact_diagnostic(input);
+            for secret in *secrets {
+                assert!(!sanitized.contains(secret), "diagnostic leaked {secret}: {sanitized}");
+            }
         }
     }
 

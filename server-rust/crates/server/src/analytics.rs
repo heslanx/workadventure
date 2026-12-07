@@ -74,19 +74,31 @@ fn jitter_ms() -> u64 {
     50 + u64::from(nanos) % 201
 }
 
+fn flush_interval(config: &Config) -> Option<Duration> {
+    let every =
+        config.raw.get("ANALYTICS_FLUSH_INTERVAL_MS").and_then(|value| value.parse::<i64>().ok()).unwrap_or(10_000);
+    (every > 0).then(|| Duration::from_millis(every as u64))
+}
+
 impl Analytics {
     pub fn new(config: &Config, admin: &AdminApi, http: reqwest::Client) -> Option<Arc<Self>> {
         if !admin.has("api/analytics/events-batch") || admin.token.is_empty() {
             return None;
         }
-        let num = |k: &str, d: u64| config.raw.get(k).and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(d);
+        let num = |k: &str, d: u64| config.raw.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+        let timeout_ms = config
+            .raw
+            .get("ANALYTICS_TIMEOUT_MS")
+            .and_then(|value| value.parse().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(2_000);
         let raw = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
         Some(Arc::new(Self {
             url: format!("{}/api/analytics/events-batch", admin.base.trim_end_matches('/')),
             authorization: format!("Bearer {}", admin.token),
             http,
             instance: raw("HOSTNAME").or_else(|| raw("SERVER_NAME")).unwrap_or_else(|| "pusher".into()),
-            timeout: Duration::from_millis(num("ANALYTICS_TIMEOUT_MS", 2_000)),
+            timeout: Duration::from_millis(timeout_ms),
             max_queue: num("ANALYTICS_MAX_QUEUE_SIZE", 10_000) as usize,
             max_batch: num("ANALYTICS_MAX_BATCH_SIZE", 1_000) as usize,
             queue: Default::default(),
@@ -96,16 +108,10 @@ impl Analytics {
 
     /// Flushes every ANALYTICS_FLUSH_INTERVAL_MS.
     pub fn spawn(self: &Arc<Self>, config: &Config) {
-        let every = config
-            .raw
-            .get("ANALYTICS_FLUSH_INTERVAL_MS")
-            .and_then(|v| v.parse().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(10_000);
+        let Some(interval) = flush_interval(config) else { return };
         let me = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(every));
-            tick.tick().await;
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
             loop {
                 tick.tick().await;
                 me.flush(None).await;
@@ -114,6 +120,9 @@ impl Analytics {
     }
 
     pub fn enqueue(&self, event: Value) {
+        if !self.can_send() {
+            return;
+        }
         let mut q = self.queue.lock();
         if q.len() >= self.max_queue {
             q.pop_front();
@@ -130,8 +139,15 @@ impl Analytics {
         self.len() == 0
     }
 
+    fn can_send(&self) -> bool {
+        self.max_queue > 0 && self.max_batch > 0
+    }
+
     /// Sends the oldest batch, if any.
     pub async fn flush(&self, deadline: Option<Instant>) {
+        if !self.can_send() {
+            return;
+        }
         let Ok(_one) = self.flushing.try_lock() else { return };
         let events: Vec<Value> = {
             let mut q = self.queue.lock();
@@ -210,14 +226,16 @@ impl Analytics {
         Err(last)
     }
 
-    /// On SIGTERM: sends what is queued, for at most `timeout` (DRAIN_TIMEOUT_MS).
-    pub async fn drain(&self, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
+    pub async fn drain_until(&self, deadline: Instant) {
+        if !self.can_send() {
+            return;
+        }
         while !self.is_empty() && Instant::now() < deadline {
             let before = self.len();
             self.flush(Some(deadline)).await;
             if self.len() == before {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::time::sleep(Duration::from_millis(50).min(remaining)).await;
             }
         }
     }
@@ -515,6 +533,55 @@ fn video_sample(s: &pb::VideoQualitySampleMessage) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_config(pairs: &[(&str, &str)]) -> Config {
+        let mut vars = HashMap::from([("SECRET_KEY".to_owned(), "test-secret".to_owned())]);
+        vars.extend(pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+        Config::load(crate::config::Env::new(vars)).expect("valid analytics test config")
+    }
+
+    fn analytics_for(pairs: &[(&str, &str)]) -> Arc<Analytics> {
+        let config = test_config(pairs);
+        let admin = AdminApi::with(
+            "http://127.0.0.1:1",
+            "test-token",
+            json!({"api/analytics/events-batch": "v1"}),
+            reqwest::Client::new(),
+        );
+        Analytics::new(&config, &admin, reqwest::Client::new()).expect("analytics capability enabled")
+    }
+
+    #[test]
+    fn a_zero_analytics_queue_limit_rejects_events() {
+        let analytics = analytics_for(&[("ANALYTICS_MAX_QUEUE_SIZE", "0")]);
+        analytics.enqueue(json!({"eventName": "test"}));
+        assert!(analytics.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_zero_analytics_batch_limit_does_not_drain_queued_events() {
+        let analytics = analytics_for(&[("ANALYTICS_MAX_BATCH_SIZE", "0")]);
+        analytics.queue.lock().push_back(json!({"eventName": "test"}));
+
+        analytics.flush(Some(Instant::now())).await;
+
+        assert_eq!(analytics.len(), 1);
+    }
+
+    #[test]
+    fn non_positive_analytics_flush_intervals_disable_the_timer() {
+        for value in ["0", "-1", "-10"] {
+            let config = test_config(&[("ANALYTICS_FLUSH_INTERVAL_MS", value)]);
+            assert_eq!(flush_interval(&config), None, "interval {value}");
+        }
+        assert_eq!(flush_interval(&test_config(&[])), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_zero_analytics_timeout_keeps_its_existing_default() {
+        let analytics = analytics_for(&[("ANALYTICS_TIMEOUT_MS", "0")]);
+        assert_eq!(analytics.timeout, Duration::from_secs(2));
+    }
 
     // A sender's capture size and quality setting are reported on its outbound samples only, and a size above 65535 is dropped.
     #[test]

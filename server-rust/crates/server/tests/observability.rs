@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -22,6 +22,57 @@ struct Captures(Arc<Mutex<Vec<(String, String)>>>);
 async fn capture(State(captures): State<Captures>, uri: Uri, body: Bytes) -> StatusCode {
     captures.0.lock().unwrap().push((uri.path().to_owned(), String::from_utf8(body.to_vec()).unwrap()));
     StatusCode::SERVICE_UNAVAILABLE
+}
+
+#[derive(Clone)]
+struct GatedCaptures {
+    batches: Arc<Mutex<Vec<Value>>>,
+    active: Arc<AtomicUsize>,
+    peak_active: Arc<AtomicUsize>,
+    batch_started: Arc<tokio::sync::Notify>,
+    release_first: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for GatedCaptures {
+    fn default() -> Self {
+        Self {
+            batches: Arc::new(Mutex::new(Vec::new())),
+            active: Arc::new(AtomicUsize::new(0)),
+            peak_active: Arc::new(AtomicUsize::new(0)),
+            batch_started: Arc::new(tokio::sync::Notify::new()),
+            release_first: Arc::new(tokio::sync::Semaphore::new(0)),
+        }
+    }
+}
+
+async fn capture_gated_batch(State(captures): State<GatedCaptures>, Json(body): Json<Value>) -> StatusCode {
+    let batch_number = {
+        let mut batches = captures.batches.lock().unwrap();
+        batches.push(body);
+        batches.len()
+    };
+    let active = captures.active.fetch_add(1, Ordering::SeqCst) + 1;
+    captures.peak_active.fetch_max(active, Ordering::SeqCst);
+    captures.batch_started.notify_one();
+    if batch_number == 1 {
+        let permit = captures.release_first.acquire().await.unwrap();
+        permit.forget();
+    }
+    captures.active.fetch_sub(1, Ordering::SeqCst);
+    StatusCode::OK
+}
+
+#[derive(Clone, Default)]
+struct JsonCaptures(Arc<Mutex<Vec<(String, HeaderMap, Value)>>>);
+
+async fn capture_json(
+    State(captures): State<JsonCaptures>,
+    uri: Uri,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    captures.0.lock().unwrap().push((uri.path().to_owned(), headers, body));
+    StatusCode::OK
 }
 
 async fn wait_for_posthog_batches(captures: &Captures, count: usize, timeout: Duration) {
@@ -202,4 +253,191 @@ async fn http_errors_and_unhandled_panics_reach_telemetry_without_changing_respo
         .map(|(_, body)| serde_json::from_str::<Value>(body).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(batches[3]["batch"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn intentional_readiness_503s_are_not_captured_but_other_503s_are() {
+    let captures = Captures::default();
+    let sink_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sink_address = sink_listener.local_addr().unwrap();
+    let sink = Router::new().route("/batch/", post(capture)).with_state(captures.clone());
+    tokio::spawn(async move { axum::serve(sink_listener, sink).await.unwrap() });
+
+    let posthog_url = format!("http://{sink_address}/");
+    let config = Config::load(raw(&[
+        ("SECRET_KEY", "test-key".into()),
+        ("ASSETS_INTERNAL_URL", "http://assets.test".into()),
+        ("POSTHOG_API_KEY", "phc-test-project".into()),
+        ("POSTHOG_URL", posthog_url),
+    ]))
+    .unwrap();
+    let state = AppState::new(config);
+    assert!(!state.is_ready());
+    let app = wa_server::http::routes()
+        .merge(Router::new().route(
+            "/ordinary-server-error",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "ordinary service failure") }),
+        ))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), observability::capture_errors))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    for path in ["/ready", "/api-version"] {
+        assert_eq!(
+            reqwest::get(format!("{server_url}{path}")).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert_eq!(
+        reqwest::get(format!("{server_url}/ordinary-server-error")).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    state.observability.flush().await;
+    let received = captures.0.lock().unwrap().clone();
+    assert_eq!(received.len(), 1, "only the unmarked 503 should reach PostHog");
+    let batch: Value = serde_json::from_str(&received[0].1).unwrap();
+    assert_eq!(batch["batch"].as_array().unwrap().len(), 1);
+    assert_eq!(batch["batch"][0]["properties"]["$exception_list"][0]["value"], "HTTP 503 response");
+}
+
+#[tokio::test]
+async fn pending_reports_are_capped_and_flush_requests_are_single_flight() {
+    let captures = GatedCaptures::default();
+    let sink_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sink_address = sink_listener.local_addr().unwrap();
+    let sink = Router::new().route("/batch/", post(capture_gated_batch)).with_state(captures.clone());
+    tokio::spawn(async move { axum::serve(sink_listener, sink).await.unwrap() });
+
+    let config = Config::load(raw(&[
+        ("SECRET_KEY", "test-key".into()),
+        ("POSTHOG_API_KEY", "phc-test-project".into()),
+        ("POSTHOG_URL", format!("http://{sink_address}/")),
+    ]))
+    .unwrap();
+    let observability = Arc::new(observability::Observability::new(&config.raw, reqwest::Client::new()));
+    for index in 0..20 {
+        observability.capture(ErrorReport::new("QueueError", format!("report-{index}"), "pusher.error"));
+    }
+    tokio::time::timeout(Duration::from_secs(2), captures.batch_started.notified()).await.unwrap();
+    assert_eq!(captures.batches.lock().unwrap()[0]["batch"].as_array().unwrap().len(), 20);
+
+    for index in 20..170 {
+        observability.capture(ErrorReport::new("QueueError", format!("report-{index}"), "pusher.error"));
+    }
+    let pending_flush = observability.clone();
+    let (attempted, attempt_started) = tokio::sync::oneshot::channel();
+    let manual_flush = tokio::spawn(async move {
+        let _ = attempted.send(());
+        pending_flush.flush().await;
+    });
+    attempt_started.await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), captures.batch_started.notified()).await.is_err(),
+        "a second request must wait for the in-flight PostHog request"
+    );
+    assert_eq!(captures.batches.lock().unwrap().len(), 1);
+
+    captures.release_first.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if captures.batches.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the capped pending batch should flush after the first request completes");
+    manual_flush.await.unwrap();
+
+    let batches = captures.batches.lock().unwrap().clone();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(captures.peak_active.load(Ordering::SeqCst), 1, "PostHog requests must not overlap");
+    let first = batches[0]["batch"].as_array().unwrap();
+    assert_eq!(first.len(), 20);
+    assert_eq!(first.first().unwrap()["properties"]["$exception_list"][0]["value"], "report-0");
+    assert_eq!(first.last().unwrap()["properties"]["$exception_list"][0]["value"], "report-19");
+    let second = batches[1]["batch"].as_array().unwrap();
+    assert_eq!(second.len(), 100);
+    assert_eq!(second.first().unwrap()["properties"]["$exception_list"][0]["value"], "report-70");
+    assert_eq!(second.last().unwrap()["properties"]["$exception_list"][0]["value"], "report-169");
+}
+
+#[tokio::test]
+async fn sanitized_otlp_logs_reach_a_custom_collector_only_when_enabled() {
+    let captures = JsonCaptures::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let collector = Router::new()
+        .route("/batch/", post(capture_json))
+        .route("/v1/logs", post(capture_json))
+        .with_state(captures.clone());
+    tokio::spawn(async move { axum::serve(listener, collector).await.unwrap() });
+    let endpoint = format!("http://{address}/");
+
+    let disabled =
+        Config::load(raw(&[("SECRET_KEY", "test-key".into()), ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint.clone())]))
+            .unwrap();
+    let disabled_observability = Arc::new(observability::Observability::new(&disabled.raw, reqwest::Client::new()));
+    disabled_observability.capture(ErrorReport::new("Error", "no export", "pusher.error"));
+    disabled_observability.flush().await;
+    assert!(captures.0.lock().unwrap().is_empty(), "OTLP export must stay off when observability is disabled");
+
+    let enabled = Config::load(raw(&[
+        ("SECRET_KEY", "test-key".into()),
+        ("OBSERVABILITY_ENABLED", "true".into()),
+        ("OBSERVABILITY_SAMPLE_RATE", "1".into()),
+        ("POSTHOG_API_KEY", "phc-do-not-forward".into()),
+        ("POSTHOG_URL", endpoint.clone()),
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint),
+        ("OBSERVABILITY_ENVIRONMENT", "integration-test".into()),
+        ("OBSERVABILITY_RELEASE", "konclui-1.2.3".into()),
+    ]))
+    .unwrap();
+    let enabled_observability = Arc::new(observability::Observability::new(&enabled.raw, reqwest::Client::new()));
+    enabled_observability.capture(ErrorReport::new("Error", "password=secret-x on konclui-1.2.3", "pusher.error"));
+    enabled_observability.flush().await;
+
+    let requests = captures.0.lock().unwrap().clone();
+    let otlp = requests.iter().find(|(path, _, _)| path == "/v1/logs").expect("OTLP logs request");
+    assert_eq!(requests.iter().filter(|(path, _, _)| path == "/v1/logs").count(), 1);
+    assert!(!otlp.1.contains_key("authorization"), "a custom collector must not receive the PostHog key");
+    let body = serde_json::to_string(&otlp.2).unwrap();
+    assert!(!body.contains("secret-x"), "OTLP diagnostic leaked a sensitive assignment: {body}");
+    assert!(!body.contains("phc-do-not-forward"), "OTLP payload leaked the PostHog key: {body}");
+    assert!(body.contains("konclui-1.2.3"), "OTLP should preserve a safe version: {body}");
+    assert_eq!(otlp.2["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["severityNumber"], 17);
+}
+
+#[tokio::test]
+async fn posthog_v1_authenticates_by_header_and_omits_api_key_from_the_body() {
+    let captures = JsonCaptures::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sink = Router::new().route("/i/v1/analytics/events", post(capture_json)).with_state(captures.clone());
+    tokio::spawn(async move { axum::serve(listener, sink).await.unwrap() });
+
+    let config = Config::load(raw(&[
+        ("SECRET_KEY", "test-key".into()),
+        ("POSTHOG_API_KEY", "phc-v1-project".into()),
+        ("POSTHOG_URL", format!("http://{address}/")),
+        ("POSTHOG_CAPTURE_MODE", "v1".into()),
+    ]))
+    .unwrap();
+    let observability = Arc::new(observability::Observability::new(&config.raw, reqwest::Client::new()));
+    observability.capture(ErrorReport::new("Error", "v1 payload", "pusher.error"));
+    observability.flush().await;
+
+    let requests = captures.0.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let (path, headers, body) = &requests[0];
+    assert_eq!(path, "/i/v1/analytics/events");
+    assert_eq!(headers.get("authorization").unwrap(), "Bearer phc-v1-project");
+    assert_eq!(body.as_object().unwrap().len(), 2);
+    assert!(body.get("created_at").is_some());
+    assert!(body.get("batch").is_some());
+    assert!(body.get("api_key").is_none());
 }

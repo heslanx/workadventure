@@ -32,6 +32,8 @@ pub struct Config {
     pub outbox_budget: usize,
     /// SERVER_RESUME_BUDGET_MB: what all the resume buffers may hold together (new, default 256).
     pub resume_budget: usize,
+    pub resume_store_max_messages: Option<usize>,
+    pub resume_store_max_bytes: Option<usize>,
 
     // --- Proximity (back) ---
     pub minimum_distance: f64,
@@ -133,6 +135,11 @@ impl Env {
     }
 }
 
+fn optional_limit(env: &mut Env, name: &str) -> Option<usize> {
+    let value = env.saturating_digits(name, 0);
+    (value > 0).then(|| usize::try_from(value).unwrap_or(usize::MAX))
+}
+
 pub(crate) fn js_number(value: &str) -> f64 {
     let value = value.trim();
     if value.is_empty() {
@@ -174,6 +181,8 @@ impl Config {
             env.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100),
             env.saturating_digits("PUSHER_BATCH_EARLY_FLUSH_MS", 0),
         );
+        let resume_store_max_messages = optional_limit(&mut env, "PUSHER_RESUME_STORE_MAX_MESSAGES");
+        let resume_store_max_bytes = optional_limit(&mut env, "PUSHER_RESUME_STORE_MAX_BYTES");
         let local_admin_room_metadata = match env.str("LOCAL_ADMIN_ROOM_METADATA") {
             Some(raw) => match LocalAdminRoomMetadata::parse(&raw) {
                 Ok(metadata) => metadata,
@@ -198,6 +207,8 @@ impl Config {
             viewer_budget,
             outbox_budget: env.number::<usize>("SERVER_OUTBOX_BUDGET_MB", 256) * 1024 * 1024,
             resume_budget: env.number::<usize>("SERVER_RESUME_BUDGET_MB", 256) * 1024 * 1024,
+            resume_store_max_messages,
+            resume_store_max_bytes,
             minimum_distance: env.number("MINIMUM_DISTANCE", 64.0),
             group_radius: env.number("GROUP_RADIUS", 48.0),
             max_per_group: env.number("MAX_PER_GROUP", 4),
@@ -248,6 +259,31 @@ mod tests {
         assert_eq!(c.client_disconnection_retention, Duration::from_secs(30));
         assert_eq!(c.batch, BatchTiming::DEFAULT);
         assert_eq!(c.viewer_budget, None);
+    }
+
+    #[test]
+    fn resume_store_limits_default_to_unlimited_and_parse_configured_values() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.resume_store_max_messages, None);
+        assert_eq!(defaults.resume_store_max_bytes, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_RESUME_STORE_MAX_MESSAGES", "75"),
+            ("PUSHER_RESUME_STORE_MAX_BYTES", "2048"),
+        ]))
+        .unwrap();
+        assert_eq!(configured.resume_store_max_messages, Some(75));
+        assert_eq!(configured.resume_store_max_bytes, Some(2048));
+
+        let zeros = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_RESUME_STORE_MAX_MESSAGES", "0"),
+            ("PUSHER_RESUME_STORE_MAX_BYTES", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(zeros.resume_store_max_messages, None);
+        assert_eq!(zeros.resume_store_max_bytes, None);
     }
 
     #[test]

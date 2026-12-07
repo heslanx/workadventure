@@ -68,9 +68,18 @@ fn main() {
     runtime.block_on(serve(config));
 }
 
+fn initialize_runtime_state<T>(
+    config: Config,
+    initialize: impl FnOnce(Config, std::sync::Arc<wa_server::observability::Observability>, reqwest::Client) -> T,
+) -> T {
+    let http = reqwest::Client::new();
+    let observability = std::sync::Arc::new(wa_server::observability::Observability::new(&config.raw, http.clone()));
+    wa_server::observability::install_panic_hook(observability.clone());
+    initialize(config, observability, http)
+}
+
 async fn serve(config: Config) {
-    let mut state = AppState::new(config);
-    wa_server::observability::install_panic_hook(state.observability.clone());
+    let mut state = initialize_runtime_state(config, AppState::with_observability);
     let observability_task = state.observability.clone().spawn(state.shutdown.subscribe());
     // Like the pusher and the back: nothing listens before the admin gave its capabilities.
     state.admin = wa_server::admin_api::AdminApi::connect(&state.config, state.http.clone()).await;
@@ -123,11 +132,42 @@ async fn serve(config: Config) {
         .expect("HTTP server");
     // Like the pusher and the back on SIGTERM: open intervals end, then what is queued goes out.
     stopping.shutdown.send_replace(true);
-    let _ = observability_task.await;
-    if let Some(a) = &stopping.analytics {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let drain = stopping.config.raw.get("DRAIN_TIMEOUT_MS").and_then(|v| v.parse().ok()).unwrap_or(20_000);
-        a.drain(std::time::Duration::from_millis(drain)).await;
+    let drain_ms = stopping.config.raw.get("DRAIN_TIMEOUT_MS").and_then(|v| v.parse().ok()).unwrap_or(20_000);
+    drain_on_shutdown(
+        observability_task,
+        stopping.observability.clone(),
+        stopping.analytics.clone(),
+        std::time::Duration::from_millis(drain_ms),
+    )
+    .await;
+}
+
+async fn drain_on_shutdown(
+    mut observability_task: tokio::task::JoinHandle<()>,
+    observability: std::sync::Arc<wa_server::observability::Observability>,
+    analytics: Option<std::sync::Arc<wa_server::analytics::Analytics>>,
+    drain_timeout: std::time::Duration,
+) {
+    let deadline = tokio::time::Instant::now() + drain_timeout;
+    let analytics_deadline = deadline.into_std();
+    let mut telemetry_finished = false;
+    let flush_telemetry = async {
+        let _ = (&mut observability_task).await;
+        telemetry_finished = true;
+    };
+    let drain_analytics = async move {
+        if let Some(analytics) = analytics {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            analytics.drain_until(analytics_deadline).await;
+        }
+    };
+    if tokio::time::timeout_at(deadline, async { tokio::join!(flush_telemetry, drain_analytics) }).await.is_err() {
+        if !telemetry_finished {
+            observability_task.abort();
+            let _ = observability_task.await;
+        }
+        observability.cancel_backlog_flush().await;
+        tracing::warn!("shutdown drains exceeded DRAIN_TIMEOUT_MS");
     }
 }
 
@@ -143,4 +183,148 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     let _ = ctrl_c.await;
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+    use axum::body::Bytes;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use tokio::sync::{Notify, Semaphore};
+    use wa_server::admin_api::AdminApi;
+    use wa_server::config::Env;
+    use wa_server::error::ErrorReport;
+
+    #[derive(Clone, Default)]
+    struct PanicCaptures(Arc<std::sync::Mutex<Vec<Value>>>);
+
+    async fn capture_posthog(State(captures): State<PanicCaptures>, Json(body): Json<Value>) -> StatusCode {
+        captures.0.lock().unwrap().push(body);
+        StatusCode::OK
+    }
+
+    #[derive(Clone)]
+    struct ShutdownRequests {
+        telemetry_started: Arc<Notify>,
+        analytics_started: Arc<Notify>,
+        release_telemetry: Arc<Semaphore>,
+    }
+
+    async fn hold_sentry(State(requests): State<ShutdownRequests>, _body: Bytes) -> StatusCode {
+        requests.telemetry_started.notify_one();
+        let permit = requests.release_telemetry.acquire().await.unwrap();
+        permit.forget();
+        StatusCode::OK
+    }
+
+    async fn accept_analytics(State(requests): State<ShutdownRequests>, Json(_body): Json<Value>) -> StatusCode {
+        requests.analytics_started.notify_one();
+        StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn panic_during_state_initialization_is_captured_by_the_installed_hook() {
+        let captures = PanicCaptures::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sink = Router::new().route("/batch/", post(capture_posthog)).with_state(captures.clone());
+        tokio::spawn(async move { axum::serve(listener, sink).await.unwrap() });
+
+        let config = Config::load(Env::new(std::collections::HashMap::from([
+            ("SECRET_KEY".to_owned(), "test-secret".to_owned()),
+            ("POSTHOG_API_KEY".to_owned(), "phc-test-project".to_owned()),
+            ("POSTHOG_URL".to_owned(), format!("http://{address}/")),
+        ])))
+        .unwrap();
+        let observability_slot = Arc::new(std::sync::Mutex::new(None));
+        let slot = observability_slot.clone();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            initialize_runtime_state(config, |_, observability, _| -> AppState {
+                *slot.lock().unwrap() = Some(observability);
+                panic!("state initialization token=t0k");
+            });
+        }));
+        assert!(failed.is_err());
+
+        let observability = observability_slot.lock().unwrap().take().expect("startup observability instance");
+        observability.flush().await;
+        let reports = captures.0.lock().unwrap().clone();
+        assert_eq!(reports.len(), 1, "the startup panic should produce one captured report");
+        let diagnostic = reports[0]["batch"][0]["properties"]["$exception_list"][0]["value"].as_str().unwrap();
+        assert!(!diagnostic.contains("t0k"), "the panic report leaked the credential-shaped value: {diagnostic}");
+    }
+
+    #[tokio::test]
+    async fn telemetry_and_analytics_shutdown_share_one_deadline() {
+        let requests = ShutdownRequests {
+            telemetry_started: Arc::new(Notify::new()),
+            analytics_started: Arc::new(Notify::new()),
+            release_telemetry: Arc::new(Semaphore::new(0)),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sink = Router::new()
+            .route("/api/42/envelope/", post(hold_sentry))
+            .route("/api/analytics/events-batch", post(accept_analytics))
+            .with_state(requests.clone());
+        tokio::spawn(async move { axum::serve(listener, sink).await.unwrap() });
+
+        let config = Config::load(Env::new(std::collections::HashMap::from([
+            ("SECRET_KEY".to_owned(), "test-secret".to_owned()),
+            ("SENTRY_DSN_PUSHER".to_owned(), format!("http://public-key@{address}/42")),
+        ])))
+        .unwrap();
+        let observability = Arc::new(wa_server::observability::Observability::new(&config.raw, reqwest::Client::new()));
+        for index in 0..20 {
+            observability.capture(ErrorReport::new("ShutdownError", format!("pending report {index}"), "pusher.error"));
+        }
+        let weak_observability = Arc::downgrade(&observability);
+        tokio::time::timeout(std::time::Duration::from_secs(2), requests.telemetry_started.notified())
+            .await
+            .expect("backlog flush should reach the held Sentry endpoint");
+
+        let admin = AdminApi::with(
+            &format!("http://{address}"),
+            "admin-token",
+            json!({"api/analytics/events-batch": "v1"}),
+            reqwest::Client::new(),
+        );
+        let analytics = wa_server::analytics::Analytics::new(&config, &admin, reqwest::Client::new()).unwrap();
+        analytics.enqueue(json!({"eventName": "shutdown-test"}));
+
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let observability_task = observability.clone().spawn(receiver);
+        shutdown.send_replace(true);
+        let mut draining = tokio::spawn(drain_on_shutdown(
+            observability_task,
+            observability.clone(),
+            Some(analytics),
+            std::time::Duration::from_millis(500),
+        ));
+
+        let analytics_started =
+            tokio::time::timeout(std::time::Duration::from_millis(350), requests.analytics_started.notified())
+                .await
+                .is_ok();
+        let drain_finished = tokio::time::timeout(std::time::Duration::from_secs(1), &mut draining).await.is_ok();
+        if !drain_finished {
+            draining.abort();
+            let _ = draining.await;
+        }
+        drop(observability);
+        let backlog_kept_observability_alive = weak_observability.upgrade().is_some();
+        requests.release_telemetry.add_permits(1);
+
+        assert!(analytics_started, "analytics drain must start while telemetry is blocked");
+        assert!(drain_finished, "both shutdown drains must stop at the shared deadline");
+        assert!(
+            !backlog_kept_observability_alive,
+            "the backlog flusher must stop when the shared shutdown deadline expires"
+        );
+    }
 }

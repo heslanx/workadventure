@@ -24,19 +24,21 @@ pub fn prometheus_routes() -> Router<AppState> {
 }
 
 async fn ready(State(state): State<AppState>) -> Response {
-    if state.is_ready() {
-        "ready".into_response()
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response()
-    }
+    if state.is_ready() { "ready".into_response() } else { intentional_not_ready("not ready") }
 }
 
 /// The protocol hash (apiVersionHash) the front must match: the SaaS pipeline checks it against the front.
 async fn api_version(State(state): State<AppState>) -> Response {
     match state.front.api_version() {
         Some(v) => v.into_response(),
-        None => (StatusCode::SERVICE_UNAVAILABLE, "unknown until the front template is loaded").into_response(),
+        None => intentional_not_ready("unknown until the front template is loaded"),
     }
+}
+
+fn intentional_not_ready(body: &'static str) -> Response {
+    let mut response = (StatusCode::SERVICE_UNAVAILABLE, body).into_response();
+    response.extensions_mut().insert(crate::observability::IntentionalNotReady);
+    response
 }
 
 async fn main_port_metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {

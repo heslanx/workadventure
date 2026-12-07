@@ -58,7 +58,7 @@ impl RoomActor {
                     }
                 }
             }
-            RoomCmd::Refresh => self.refresh().await,
+            RoomCmd::Refresh => self.request_refresh(),
             RoomCmd::AdminMessage(message) => {
                 let frame = wire::direct(Top::SendUserMessage(message));
                 Fanout::new(&mut self.sessions).each_all(&frame);
@@ -98,8 +98,34 @@ impl RoomActor {
         }
     }
 
-    async fn refresh(&mut self) {
-        let details = room_map::details(&self.app, &self.url).await;
+    pub(super) fn request_refresh(&mut self) {
+        if self.refresh_task.is_some() {
+            self.refresh_again = true;
+            return;
+        }
+        let (app, url) = (self.app.clone(), self.url.clone());
+        self.refresh_task = Some(tokio::spawn(async move { room_map::details(&app, &url).await }));
+    }
+
+    pub(super) async fn refresh_fetched(&mut self, result: Result<serde_json::Value, tokio::task::JoinError>) {
+        self.refresh_task = None;
+        match result {
+            Ok(details) if crate::admin_types::fits::<crate::admin_types::ErrorApiData>(&details) => {
+                tracing::warn!(room = %self.url, "the Admin map refresh returned error data; keeping the current map");
+            }
+            Ok(details) if crate::admin_types::fits::<crate::admin_types::RoomRedirect>(&details) => {
+                tracing::warn!(room = %self.url, "the Admin map refresh redirected; keeping the current map");
+            }
+            Ok(details) => self.refresh(details).await,
+            Err(error) => tracing::error!(%error, room = %self.url, "the Admin map refresh task failed"),
+        }
+        if std::mem::take(&mut self.refresh_again) {
+            self.request_refresh();
+        }
+    }
+
+    async fn refresh(&mut self, details: serde_json::Value) {
+        self.map_epoch.0 = self.map_epoch.0.checked_add(1).expect("room map epoch overflow");
         let previous = room_map::map_ref(&self.app, &self.url, &self.details);
         let next = room_map::map_ref(&self.app, &self.url, &details);
         let same_map = match (&previous, &next) {
