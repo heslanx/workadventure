@@ -1,0 +1,388 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::error::ErrorReport;
+
+mod redact;
+mod sanitize;
+mod sinks;
+
+pub use sanitize::sanitize_posthog_exception;
+pub use sinks::{OtlpSignal, OtlpTarget, PostHogConfig};
+
+use sinks::{CaptureMode, SentryConfig, otlp_logs, posthog_batch};
+
+const MAX_PENDING_REPORTS: usize = 100;
+const FLUSH_AT: usize = 20;
+
+struct QueueState {
+    pending: VecDeque<ErrorReport>,
+    seen: HashSet<Uuid>,
+    seen_order: VecDeque<Uuid>,
+    dropped: u64,
+    backlog_flusher: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct IntentionalNotReady;
+
+pub struct Observability {
+    posthog: Option<PostHogConfig>,
+    sentry: Option<SentryConfig>,
+    pub otlp: Option<OtlpTarget>,
+    http: reqwest::Client,
+    environment: String,
+    release: String,
+    pub enabled: bool,
+    pub sample_rate: f64,
+    queue: Mutex<QueueState>,
+    flush_lock: tokio::sync::Mutex<()>,
+}
+
+impl Observability {
+    pub fn new(raw: &HashMap<String, String>, http: reqwest::Client) -> Self {
+        let posthog = PostHogConfig::from_raw(raw);
+        if (raw.contains_key("POSTHOG_API_KEY") || raw.contains_key("POSTHOG_URL")) && posthog.is_none() {
+            tracing::warn!("PostHog exception capture disabled because its configuration is invalid");
+        }
+        let sentry = SentryConfig::from_raw(raw);
+        if raw.contains_key("SENTRY_DSN_PUSHER") && sentry.is_none() {
+            tracing::warn!("Sentry error capture disabled because its configuration is invalid");
+        }
+        let otlp = OtlpTarget::from_raw(raw, posthog.as_ref());
+        if raw.contains_key("OTEL_EXPORTER_OTLP_ENDPOINT") && otlp.is_none() {
+            tracing::warn!("OTLP export target disabled because its configuration is invalid");
+        }
+        let environment = nonempty(raw, "OBSERVABILITY_ENVIRONMENT")
+            .or_else(|| nonempty(raw, "NODE_ENV"))
+            .unwrap_or_else(|| "development".into());
+        let release = nonempty(raw, "OBSERVABILITY_RELEASE").unwrap_or_else(|| "unknown".into());
+        let configured_sample_rate = nonempty(raw, "OBSERVABILITY_SAMPLE_RATE");
+        let parsed_sample_rate = configured_sample_rate.as_deref().map(crate::config::js_number).unwrap_or(0.1);
+        let valid_sample_rate = parsed_sample_rate.is_finite() && (0.0..=1.0).contains(&parsed_sample_rate);
+        if configured_sample_rate.is_some() && !valid_sample_rate {
+            tracing::warn!("observability telemetry disabled because its sample rate is invalid");
+        }
+        let sample_rate = if valid_sample_rate { parsed_sample_rate } else { 0.1 };
+        let enabled = raw.get("OBSERVABILITY_ENABLED").is_some_and(|value| value == "true") && valid_sample_rate;
+        Self {
+            posthog,
+            sentry,
+            otlp,
+            http,
+            environment,
+            release,
+            enabled,
+            sample_rate,
+            queue: Mutex::new(QueueState {
+                pending: VecDeque::new(),
+                seen: HashSet::new(),
+                seen_order: VecDeque::new(),
+                dropped: 0,
+                backlog_flusher: None,
+            }),
+            flush_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn capture(self: &Arc<Self>, report: ErrorReport) {
+        if self.posthog.is_none() && self.sentry.is_none() && !(self.enabled && self.otlp.is_some()) {
+            return;
+        }
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let mut queue = self.queue.lock();
+        if !queue.seen.insert(report.id()) {
+            return;
+        }
+        queue.seen_order.push_back(report.id());
+        if queue.seen_order.len() > 4096
+            && let Some(expired) = queue.seen_order.pop_front()
+        {
+            queue.seen.remove(&expired);
+        }
+        if queue.pending.len() == MAX_PENDING_REPORTS {
+            queue.pending.pop_front();
+            queue.dropped = queue.dropped.saturating_add(1);
+        }
+        queue.pending.push_back(report);
+        if queue.pending.len() >= FLUSH_AT
+            && queue.backlog_flusher.is_none()
+            && let Some(runtime) = runtime
+        {
+            let observability = Arc::clone(self);
+            queue.backlog_flusher = Some(runtime.spawn(async move { observability.flush_backlog().await }));
+        }
+        drop(queue);
+    }
+
+    async fn flush_backlog(self: Arc<Self>) {
+        loop {
+            self.flush().await;
+            let mut queue = self.queue.lock();
+            if queue.pending.len() >= FLUSH_AT {
+                continue;
+            }
+            queue.backlog_flusher = None;
+            break;
+        }
+    }
+
+    pub async fn cancel_backlog_flush(&self) {
+        let backlog_flusher = { self.queue.lock().backlog_flusher.take() };
+        if let Some(backlog_flusher) = backlog_flusher {
+            backlog_flusher.abort();
+            if let Err(error) = backlog_flusher.await
+                && !error.is_cancelled()
+            {
+                tracing::warn!(%error, "telemetry backlog flusher failed while stopping");
+            }
+        }
+    }
+
+    pub fn spawn(self: Arc<Self>, mut shutdown: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let interval = Duration::from_secs(10);
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => self.flush().await,
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            self.flush().await;
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    pub async fn flush(&self) {
+        let _single_flight = self.flush_lock.lock().await;
+        let (reports, dropped) = {
+            let mut queue = self.queue.lock();
+            let reports = std::mem::take(&mut queue.pending);
+            (reports, std::mem::take(&mut queue.dropped))
+        };
+        if dropped > 0 {
+            tracing::warn!(dropped, "telemetry reports were dropped after reaching the queue limit");
+        }
+        if reports.is_empty() {
+            return;
+        }
+        if let Some(config) = &self.posthog {
+            let events = reports.iter().map(|report| self.posthog_event(report)).collect::<Vec<_>>();
+            let body = posthog_batch(config, events, &iso_timestamp());
+            let mut request = self.http.post(config.capture_url()).timeout(Duration::from_secs(3)).json(&body);
+            if config.capture_mode == CaptureMode::V1 {
+                request = request.bearer_auth(config.api_key());
+            }
+            let result = request.send().await;
+            match result {
+                Ok(response) if response.status().is_success() => {}
+                Ok(response) => tracing::warn!(status = response.status().as_u16(), "PostHog exception capture failed"),
+                Err(error) => tracing::warn!(%error, "PostHog exception capture failed"),
+            }
+        }
+        if let Some(sentry) = &self.sentry {
+            for report in &reports {
+                self.send_sentry(sentry, report).await;
+            }
+        }
+        if self.enabled
+            && let Some(target) = &self.otlp
+        {
+            self.send_otlp(target, &reports).await;
+        }
+    }
+
+    fn posthog_event(&self, report: &ErrorReport) -> Value {
+        let event = json!({
+            "distinct_id": Uuid::new_v4().to_string(),
+            "event": "$exception",
+            "timestamp": iso_timestamp(),
+            "uuid": Uuid::now_v7().to_string(),
+            "properties": {
+                "$exception_level": "error",
+                "$process_person_profile": false,
+                "service": "pusher",
+                "environment": self.environment,
+                "release": self.release,
+                "entryPoint": report.entry_point,
+                "$exception_list": [{
+                    "type": report.kind,
+                    "value": report.message,
+                    "mechanism": {"type": "generic", "handled": true}
+                }]
+            }
+        });
+        let mut event = sanitize_posthog_exception(&event);
+        if let Some(properties) = event.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.insert("$lib".into(), Value::String("posthog-node".into()));
+            properties.insert("$lib_version".into(), Value::String("5.70.0".into()));
+            properties.insert("$geoip_disable".into(), Value::Bool(true));
+        }
+        event
+    }
+
+    async fn send_sentry(&self, sentry: &SentryConfig, report: &ErrorReport) {
+        let event_id = Uuid::new_v4().simple().to_string();
+        let timestamp = iso_timestamp();
+        let event = json!({
+            "event_id": event_id,
+            "timestamp": timestamp,
+            "platform": "rust",
+            "level": "error",
+            "logger": "workadventure",
+            "message": {"formatted": report.message},
+            "exception": {"values": [{"type": report.kind, "value": report.message, "mechanism": {"type": "generic", "handled": true}}]},
+            "tags": {"service": "pusher", "entryPoint": report.entry_point}
+        });
+        let event = match serde_json::to_vec(&event) {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::warn!(%error, "Sentry event serialization failed");
+                return;
+            }
+        };
+        let envelope = format!(
+            "{event_id}\n{{\"sent_at\":\"{timestamp}\"}}\n{{\"type\":\"event\",\"content_type\":\"application/json\",\"length\":{}}}\n{}",
+            event.len(),
+            String::from_utf8_lossy(&event),
+        );
+        let result = self
+            .http
+            .post(sentry.envelope_url.clone())
+            .timeout(Duration::from_secs(3))
+            .header("Content-Type", "application/x-sentry-envelope")
+            .body(envelope)
+            .send()
+            .await;
+        match result {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => tracing::warn!(status = response.status().as_u16(), "Sentry error capture failed"),
+            Err(error) => tracing::warn!(%error, "Sentry error capture failed"),
+        }
+    }
+
+    async fn send_otlp(&self, target: &OtlpTarget, reports: &VecDeque<ErrorReport>) {
+        let body = otlp_logs(reports, &self.environment, &self.release);
+        let mut request = self.http.post(target.endpoint(OtlpSignal::Logs)).timeout(Duration::from_secs(3)).json(&body);
+        if let Some(api_key) = target.api_key() {
+            request = request.bearer_auth(api_key);
+        }
+        match request.send().await {
+            Ok(response) if response.status().is_success() => {}
+            Ok(response) => tracing::warn!(status = response.status().as_u16(), "OTLP log export failed"),
+            Err(error) => tracing::warn!(%error, "OTLP log export failed"),
+        }
+    }
+}
+
+pub async fn capture_errors(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    let intentional_not_ready = response.extensions_mut().remove::<IntentionalNotReady>().is_some();
+    if !intentional_not_ready {
+        let report = response.extensions_mut().remove::<ErrorReport>().or_else(|| {
+            response.status().is_server_error().then(|| {
+                ErrorReport::new("HttpError", format!("HTTP {} response", response.status().as_u16()), "pusher.error")
+            })
+        });
+        if let Some(report) = report {
+            state.observability.capture(report);
+        }
+    }
+    response
+}
+
+pub fn install_panic_hook(observability: Arc<Observability>) {
+    static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let previous = std::panic::take_hook();
+        let observability = Arc::downgrade(&observability);
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(observability) = observability.upgrade() {
+                observability.capture(ErrorReport::panic(info));
+            }
+            previous(info);
+        }));
+    });
+}
+
+fn nonempty(raw: &HashMap<String, String>, name: &str) -> Option<String> {
+    raw.get(name).filter(|value| !value.is_empty()).cloned()
+}
+
+fn iso_timestamp() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let seconds = now.as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let mut year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let hour = day_seconds / 3_600;
+    let minute = day_seconds % 3_600 / 60;
+    let second = day_seconds % 60;
+    let millis = now.subsec_millis();
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Observability;
+    use std::collections::HashMap;
+
+    fn raw(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
+    }
+
+    #[test]
+    fn observability_flags_and_invalid_sample_rate_follow_nonfatal_defaults() {
+        let disabled = Observability::new(
+            &raw(&[("OBSERVABILITY_ENABLED", "True"), ("OBSERVABILITY_SAMPLE_RATE", "1.5")]),
+            reqwest::Client::new(),
+        );
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.sample_rate, 0.1);
+
+        let enabled = Observability::new(
+            &raw(&[("OBSERVABILITY_ENABLED", "true"), ("OBSERVABILITY_SAMPLE_RATE", "0.75")]),
+            reqwest::Client::new(),
+        );
+        assert!(enabled.enabled);
+        assert_eq!(enabled.sample_rate, 0.75);
+
+        let invalid_rate = Observability::new(
+            &raw(&[("OBSERVABILITY_ENABLED", "true"), ("OBSERVABILITY_SAMPLE_RATE", "1.5")]),
+            reqwest::Client::new(),
+        );
+        assert!(!invalid_rate.enabled);
+        assert_eq!(invalid_rate.sample_rate, 0.1);
+
+        let whitespace = Observability::new(
+            &raw(&[("OBSERVABILITY_ENABLED", "true"), ("OBSERVABILITY_SAMPLE_RATE", " ")]),
+            reqwest::Client::new(),
+        );
+        assert!(whitespace.enabled);
+        assert_eq!(whitespace.sample_rate, 0.0);
+    }
+}
