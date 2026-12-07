@@ -720,7 +720,16 @@ fn host_of(url: &str) -> Option<&str> {
 /// iframe needs a real origin for it, see IframeListener).
 async fn local_script(RawQuery(q): RawQuery) -> Response {
     let pairs = query_pairs(q.as_deref());
-    let Some((script, host)) = query_get(&pairs, "script").and_then(|s| Some((s, host_of(s)?))) else {
+    let Some(script) = query_get(&pairs, "script") else {
+        return (StatusCode::BAD_REQUEST, "Invalid query parameters").into_response();
+    };
+    let Some((scheme, _)) = script.split_once("://") else {
+        return (StatusCode::BAD_REQUEST, "Invalid query parameters").into_response();
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return (StatusCode::BAD_REQUEST, "Script URL must use http or https").into_response();
+    }
+    let Some(host) = host_of(script) else {
         return (StatusCode::BAD_REQUEST, "Invalid query parameters").into_response();
     };
     let host = host.to_ascii_lowercase();
@@ -847,6 +856,20 @@ mod tests {
         assert_eq!(host_of("http://maps.workadventure.localhost:8880/a.js"), Some("maps.workadventure.localhost"));
         assert_eq!(host_of("http://u:p@localhost/a.js"), Some("localhost"));
         assert_eq!(host_of("not a url"), None);
+    }
+
+    #[tokio::test]
+    async fn local_script_requires_http_or_https_scheme() {
+        for bad in ["javascript://localhost/x", "ftp://localhost/x", "data://localhost/x"] {
+            let q = format!("script={bad}");
+            let resp = local_script(RawQuery(Some(q))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+        }
+        for good in ["http://localhost/a.js", "HTTPS://sub.localhost:8080/a.js"] {
+            let q = format!("script={good}");
+            let resp = local_script(RawQuery(Some(q))).await;
+            assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {good}");
+        }
     }
 
     #[test]

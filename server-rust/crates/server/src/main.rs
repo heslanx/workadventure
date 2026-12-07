@@ -109,8 +109,7 @@ async fn serve(config: Config) {
     tokio::spawn(async move { axum::serve(maps, app).await });
 
     if wa_server::room_api::enabled(&state) {
-        let port = state.config.raw.get("ROOM_API_PORT").and_then(|p| p.parse().ok()).unwrap_or(50051u16);
-        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        let addr = SocketAddr::from(([0, 0, 0, 0], state.config.room_api_port));
         let grpc = tokio::net::TcpListener::bind(addr).await.expect("bind ROOM_API_PORT");
         tracing::info!(%addr, "Room API listening");
         let app = tonic::service::Routes::new(wa_server::room_api::service(state.clone())).into_axum_router();
@@ -132,7 +131,7 @@ async fn serve(config: Config) {
         .expect("HTTP server");
     // Like the pusher and the back on SIGTERM: open intervals end, then what is queued goes out.
     stopping.shutdown.send_replace(true);
-    let drain_ms = stopping.config.raw.get("DRAIN_TIMEOUT_MS").and_then(|v| v.parse().ok()).unwrap_or(20_000);
+    let drain_ms = stopping.config.drain_timeout_ms;
     drain_on_shutdown(
         observability_task,
         stopping.observability.clone(),

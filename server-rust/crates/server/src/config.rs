@@ -18,6 +18,11 @@ pub struct Config {
     /// PROMETHEUS_PORT: a separate port for /metrics, or 0 to serve it on the main port.
     pub prometheus_port: u16,
     pub prometheus_token: Option<String>,
+    pub room_api_port: u16,
+    pub drain_timeout_ms: u64,
+    pub allowed_cors_origin: String,
+    pub enable_openapi_endpoint: bool,
+    pub admin_url: Option<String>,
 
     // --- Security ---
     pub secret_key: String,
@@ -197,6 +202,11 @@ impl Config {
             http_port,
             prometheus_port: if prometheus_port == http_port { 0 } else { prometheus_port },
             prometheus_token: env.str("PROMETHEUS_AUTHORIZATION_TOKEN"),
+            room_api_port: env.number("ROOM_API_PORT", 50051),
+            drain_timeout_ms: env.number("DRAIN_TIMEOUT_MS", 20_000),
+            allowed_cors_origin: env.str("ALLOWED_CORS_ORIGIN").unwrap_or_default(),
+            enable_openapi_endpoint: env.bool("ENABLE_OPENAPI_ENDPOINT", false),
+            admin_url: env.str("ADMIN_URL"),
             secret_key: env.required("SECRET_KEY"),
             disable_anonymous: env.bool("DISABLE_ANONYMOUS", false),
             socket_idle_timer: Duration::from_secs(env.number("SOCKET_IDLE_TIMER", 120)),
@@ -405,5 +415,30 @@ mod tests {
     fn prometheus_on_the_http_port_means_the_main_listener() {
         let c = Config::load(env(&[("SECRET_KEY", "s"), ("PROMETHEUS_PORT", "3000")])).unwrap();
         assert_eq!(c.prometheus_port, 0);
+    }
+
+    #[test]
+    fn typed_server_http_and_openapi_settings_parse_and_default() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.room_api_port, 50051);
+        assert_eq!(defaults.drain_timeout_ms, 20_000);
+        assert_eq!(defaults.allowed_cors_origin, "");
+        assert!(!defaults.enable_openapi_endpoint);
+        assert_eq!(defaults.admin_url, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("ROOM_API_PORT", "50052"),
+            ("DRAIN_TIMEOUT_MS", "5000"),
+            ("ALLOWED_CORS_ORIGIN", "https://play.example.com"),
+            ("ENABLE_OPENAPI_ENDPOINT", "true"),
+            ("ADMIN_URL", "https://admin.example.com"),
+        ]))
+        .unwrap();
+        assert_eq!(configured.room_api_port, 50052);
+        assert_eq!(configured.drain_timeout_ms, 5000);
+        assert_eq!(configured.allowed_cors_origin, "https://play.example.com");
+        assert!(configured.enable_openapi_endpoint);
+        assert_eq!(configured.admin_url.as_deref(), Some("https://admin.example.com"));
     }
 }

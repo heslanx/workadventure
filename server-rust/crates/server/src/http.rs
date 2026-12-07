@@ -71,7 +71,7 @@ fn serve_metrics(state: &AppState, headers: &HeaderMap) -> Response {
 
 /// The pusher's cors() middleware: ALLOWED_CORS_ORIGIN, where "*" reflects the caller's origin; "*" when unset.
 pub async fn cors(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let allowed = state.config.raw.get("ALLOWED_CORS_ORIGIN").map(String::as_str).unwrap_or_default();
+    let allowed = state.config.allowed_cors_origin.as_str();
     let origin = request.headers().get(header::ORIGIN).cloned();
     let preflight =
         request.method() == Method::OPTIONS && request.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
