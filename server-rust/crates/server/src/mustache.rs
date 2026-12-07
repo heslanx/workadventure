@@ -99,7 +99,7 @@ fn render(tokens: &[Token], ctx: &Context, item: Option<&HashMap<&'static str, S
             Token::Var { name, escape } => {
                 let v = lookup(name).unwrap_or_default();
                 if *escape {
-                    escape_html(&v, out);
+                    crate::html::push_escaped_html(&v, out);
                 } else {
                     out.push_str(&v);
                 }
@@ -131,23 +131,6 @@ fn number_to_string(value: f64) -> String {
         "0".into()
     } else {
         value.to_string()
-    }
-}
-
-/// mustache.js escapeHtml.
-fn escape_html(s: &str, out: &mut String) {
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '/' => out.push_str("&#x2F;"),
-            '`' => out.push_str("&#x60;"),
-            '=' => out.push_str("&#x3D;"),
-            c => out.push(c),
-        }
     }
 }
 
