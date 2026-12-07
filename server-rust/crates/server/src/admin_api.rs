@@ -365,6 +365,36 @@ impl AdminApi {
         }
         tracing::error!("the admin did not take a recording event");
     }
+
+    /// AdminAuthenticator: `GET /api/room-api/authorization?roomUrl=` with the key.
+    pub async fn room_api_authorize(&self, key: &str, room: &str) -> Result<(), tonic::Status> {
+        let response = self
+            .http
+            .get(format!("{}/api/room-api/authorization", self.base))
+            .header("X-API-Key", key)
+            .query(&[("roomUrl", room)])
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "the admin did not answer the Room API authorization");
+                tonic::Status::internal("Internal error, please contact us!")
+            })?;
+        let body: Value =
+            response.json().await.map_err(|_| tonic::Status::internal("Unexpected error! Please contact us!"))?;
+        if body["success"] == true {
+            return Ok(());
+        }
+        let message = body["message"].as_str().unwrap_or_default().to_owned();
+        Err(match body["error"].as_str() {
+            Some("UNAUTHENTICATED") => tonic::Status::unauthenticated(message),
+            Some("NOT_FOUND") => tonic::Status::not_found(message),
+            Some("PERMISSION_DENIED") => tonic::Status::permission_denied(message),
+            Some("INTERNAL") => tonic::Status::internal(message),
+            Some("UNKNOWN") => tonic::Status::unknown(message),
+            _ => tonic::Status::internal("Unexpected error! Please contact us!"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -402,5 +432,56 @@ mod tests {
             .await;
         let details = access["details"].as_str().unwrap();
         assert!(!details.contains("secret-access-token"), "{details}");
+    }
+
+    #[tokio::test]
+    async fn room_api_authorize_handles_success_refusal_and_network_failure() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/api/room-api/authorization",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                let key = headers.get("X-API-Key").and_then(|v| v.to_str().ok()).unwrap_or("");
+                match key {
+                    "valid-key" => axum::Json(json!({ "success": true })).into_response(),
+                    "bad-key" => (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({ "success": false, "error": "UNAUTHENTICATED", "message": "bad key" })),
+                    )
+                        .into_response(),
+                    "forbidden-key" => (
+                        axum::http::StatusCode::FORBIDDEN,
+                        axum::Json(json!({ "success": false, "error": "PERMISSION_DENIED", "message": "forbidden" })),
+                    )
+                        .into_response(),
+                    _ => (axum::http::StatusCode::BAD_GATEWAY, "not-json").into_response(),
+                }
+            }),
+        );
+        use axum::response::IntoResponse;
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let admin = AdminApi::with(&base, "test", json!({}), reqwest::Client::new());
+
+        assert!(admin.room_api_authorize("valid-key", "https://play.test/room").await.is_ok());
+
+        let err = admin.room_api_authorize("bad-key", "https://play.test/room").await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Unauthenticated);
+        assert_eq!(err.message(), "bad key");
+
+        let err = admin.room_api_authorize("forbidden-key", "https://play.test/room").await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+        assert_eq!(err.message(), "forbidden");
+
+        let err = admin.room_api_authorize("broken-json", "https://play.test/room").await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
+
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_base = format!("http://{}", closed_listener.local_addr().unwrap());
+        drop(closed_listener);
+        let unreachable_admin = AdminApi::with(&closed_base, "test", json!({}), reqwest::Client::new());
+        let err = unreachable_admin.room_api_authorize("valid-key", "https://play.test/room").await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::Internal);
     }
 }
