@@ -3,15 +3,20 @@ package mapstorage
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"hash/crc32"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -390,6 +395,104 @@ func TestAMapUploadedAloneStartsFromTheWAMTemplate(t *testing.T) {
 		len(doc.Coll) != 1 || doc.Coll[0]["url"] != "https://collections.test/a.json" {
 		t.Fatalf("the template, with the map's URL and its own name; its copyright goes with the template's: %+v", doc)
 	}
+}
+
+func TestFetchRedactsUserinfoAndQueryFromErrors(t *testing.T) {
+	assertSafeError := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("fetch succeeded, want an error")
+		}
+		for _, secret := range []string{"alice", "cr3t", "token=abc"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatal("fetch error exposed configured URL credentials")
+			}
+		}
+	}
+	withCredentials := func(t *testing.T, raw string) string {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal("test URL was invalid")
+		}
+		u.User = url.UserPassword("alice", "s3cr3t")
+		u.RawQuery = "token=abc"
+		return u.String()
+	}
+
+	t.Run("HTTP status", func(t *testing.T) {
+		requestInfo := make(chan [3]string, 1)
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, password, _ := r.BasicAuth()
+			requestInfo <- [3]string{user, password, r.URL.Query().Get("token")}
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer tpl.Close()
+
+		_, err := fetch(context.Background(), withCredentials(t, tpl.URL+"/template.wam"))
+		assertSafeError(t, err)
+		got := <-requestInfo
+		if got != [3]string{"alice", "s3cr3t", "abc"} {
+			t.Fatal("fetch did not preserve configured URL credentials on the request")
+		}
+		if !strings.Contains(err.Error(), tpl.URL+"/template.wam") || !strings.Contains(err.Error(), "403 Forbidden") {
+			t.Fatal("sanitized HTTP error lost its URL or status context")
+		}
+	})
+
+	t.Run("transport error keeps its cause", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		url := withCredentials(t, tpl.URL+"/template.wam")
+		tpl.Close()
+		_, err := fetch(context.Background(), url)
+		assertSafeError(t, err)
+		if !errors.Is(err, syscall.ECONNREFUSED) || !strings.Contains(err.Error(), tpl.URL+"/template.wam") {
+			t.Fatal("sanitized transport error lost its URL or cause")
+		}
+	})
+
+	t.Run("redirect to an unparsable Location", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://alice:s3cr3t@elsewhere.test/%zz?token=abc")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer tpl.Close()
+		_, err := fetch(context.Background(), tpl.URL+"/template.wam")
+		assertSafeError(t, err)
+		if !strings.Contains(err.Error(), tpl.URL+"/template.wam") {
+			t.Fatal("sanitized redirect error lost its URL")
+		}
+	})
+
+	t.Run("body read keeps its cause", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("{"))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}))
+		defer tpl.Close()
+		_, err := fetch(context.Background(), withCredentials(t, tpl.URL+"/template.wam"))
+		assertSafeError(t, err)
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "read body") {
+			t.Fatal("sanitized body-read error lost its cause")
+		}
+	})
+
+	t.Run("invalid URL", func(t *testing.T) {
+		for _, raw := range []string{
+			"http://alice:s3cr3t@example.test/template.wam?token=abc\n",
+			"http://alice:s3cr3t/x@example.test/template.wam?token=abc",
+			"http:alice:s3cr3t@host/template.wam?token=abc",
+		} {
+			_, err := fetch(context.Background(), raw)
+			assertSafeError(t, err)
+		}
+	})
 }
 
 func TestPrivateFilesBehindAPathPrefix(t *testing.T) {

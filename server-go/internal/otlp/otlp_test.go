@@ -455,6 +455,44 @@ func TestPostHogFallbackExportsUnderSlashIWithBearer(t *testing.T) {
 	}
 }
 
+func TestPostHogFallbackRedactsURLCredentialsFromLogBodyAndAttributes(t *testing.T) {
+	c := newCollector(t, http.StatusOK, answer)
+	cfg := ConfigFrom(config.Observability{Enabled: true, SampleRate: 1},
+		config.PostHog{APIKey: "phc_test_key", URL: c.URL, Active: true})
+	e := Start(cfg, &fallbackLog{})
+	unsafeURL := "https://alice:s3cr3t@templates.example/t.json?token=abc#frag"
+	slog.New(e.Handler(&fallbackLog{})).With("cfg", unsafeURL).Error("fetch failed: "+unsafeURL+" (retrying)",
+		"template", unsafeURL,
+		"error", fmt.Errorf("Get %q: dial tcp: refused", unsafeURL),
+		slog.Group("req", "url", unsafeURL),
+		"handle", "https://chat.example/users/@me",
+		"route", "/api/rooms?id=7")
+	closeWithin(t, e, 5*time.Second)
+
+	reqs := c.received("/i/v1/logs")
+	if len(reqs) != 1 {
+		t.Fatal("PostHog did not receive exactly one log record")
+	}
+	for _, secret := range []string{"alice", "s3cr3t", "token=abc", "frag"} {
+		if strings.Contains(string(reqs[0].body), secret) {
+			t.Fatal("PostHog log payload contained URL credentials")
+		}
+	}
+	var doc logsDoc
+	decodeOTLP(t, reqs[0], &doc)
+	record := doc.ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	want := "https://templates.example/t.json"
+	got := attrs(record.Attributes)
+	if str(record.Body) != "fetch failed: "+want+" (retrying)" ||
+		str(got["cfg"]) != want || str(got["template"]) != want || str(got["req.url"]) != want ||
+		str(got["error"]) != `Get "`+want+`": dial tcp: refused` {
+		t.Fatal("PostHog did not receive redacted log body and attributes with their surrounding text")
+	}
+	if str(got["handle"]) != "https://chat.example/users/@me" || str(got["route"]) != "/api/rooms?id=7" {
+		t.Fatal("PostHog log redaction altered a path or route that carries no URL credentials")
+	}
+}
+
 func TestMetricsExportThePrometheusSnapshot(t *testing.T) {
 	c := newCollector(t, http.StatusOK, answer)
 	reg := prometheus.NewRegistry()

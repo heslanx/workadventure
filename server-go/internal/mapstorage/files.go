@@ -14,6 +14,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -531,19 +532,42 @@ func (s *Store) moveOrCopy(w http.ResponseWriter, r *http.Request, move bool) {
 // templateClient fetches the WAM template, a small document: 10 s is plenty.
 var templateClient = &http.Client{Timeout: 10 * time.Second}
 
-// fetch reads a small document over HTTP (the WAM template).
-func fetch(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func urlWithoutSecrets(u url.URL) url.URL {
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment, u.Opaque = nil, "", false, "", "", ""
+	return u
+}
+
+func fetch(ctx context.Context, rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		// The parse error quotes the raw URL, and a malformed one can keep its password outside the userinfo.
+		return nil, errors.New("invalid WAM_TEMPLATE_URL")
 	}
+	safe := urlWithoutSecrets(*req.URL)
 	resp, err := templateClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("GET %s: %w", &safe, safeCause(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("GET %s: %s", &safe, resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: read body: %w", &safe, safeCause(err))
+	}
+	return body, nil
+}
+
+// safeCause drops the *url.Error envelope, which quotes the request URL, and keeps the cause only when its text
+// names no URL: a redirect's Location parse error quotes the server-supplied target.
+func safeCause(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	if msg := err.Error(); strings.Contains(msg, "://") || strings.ContainsAny(msg, "?@#") {
+		return errors.New("request failed")
+	}
+	return err
 }

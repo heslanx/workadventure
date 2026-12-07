@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -285,7 +286,7 @@ func (h *logHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.e.logs.push(logRecord{
 		TimeUnixNano: unixNano(at), ObservedTimeUnixNano: unixNano(observed),
 		SeverityNumber: min(max(int(r.Level)+9, 1), 24), SeverityText: r.Level.String(),
-		Body: stringValue(r.Message), Attributes: attrs,
+		Body: redactedLogString(r.Message), Attributes: attrs,
 	}, h.e.wake)
 	return h.next.Handle(ctx, r)
 }
@@ -311,7 +312,7 @@ func appendAttr(kvs []keyValue, prefix string, a slog.Attr) []keyValue {
 func toAnyValue(v slog.Value) anyValue {
 	switch v.Kind() {
 	case slog.KindString:
-		return stringValue(v.String())
+		return redactedLogString(v.String())
 	case slog.KindInt64:
 		return intValue(v.Int64())
 	case slog.KindUint64:
@@ -329,9 +330,19 @@ func toAnyValue(v slog.Value) anyValue {
 		return stringValue(v.Time().Format(time.RFC3339Nano))
 	case slog.KindAny:
 		// fmt recovers a panicking Error or String method, which must not crash the logging goroutine.
-		return stringValue(fmt.Sprint(v.Any()))
+		return redactedLogString(fmt.Sprint(v.Any()))
 	}
-	return stringValue(v.String())
+	return redactedLogString(v.String())
+}
+
+// Userinfo cannot contain "/", so an "@" in a path is not mistaken for it.
+var urlSecrets = regexp.MustCompile("(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?:[^\\s\"'<>`/?#]*@)?(?P<hostpath>[^\\s\"'<>`?#]*)(?:[?#][^\\s\"'<>`]*)?")
+
+func redactedLogString(s string) anyValue {
+	if strings.Contains(s, "://") {
+		s = urlSecrets.ReplaceAllString(s, "${scheme}${hostpath}")
+	}
+	return stringValue(s)
 }
 
 // Middleware records a server span for a sampled share of requests. WebSocket and other upgrades pass through

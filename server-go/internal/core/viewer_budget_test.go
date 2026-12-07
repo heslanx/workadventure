@@ -177,8 +177,8 @@ func TestSelectViewerBudgetEvictsSeatsBeyondExitBandForWaitingEntrants(t *testin
 		{id: 40, position: Position{X: 103}, scene: true, sceneChangedAt: cooled},
 	}
 	selected := selectViewerBudget(Position{}, peers, limits, now, defaultViewerCooldown, defaultViewerSeatMargin)
-	if got, want := sortedIDs(selected.scene), []int32{1, 2, 10, 20}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("scene seats = %v, want the two farthest seats beyond the exit band handed to the claim-rank entrants %v", got, want)
+	if got, want := sortedIDs(selected.scene), []int32{1, 2, 3, 4}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scene seats = %v, want all cooled entrants within sceneEnter to replace seats beyond sceneExit %v", got, want)
 	}
 }
 
@@ -188,7 +188,7 @@ func TestSelectViewerBudgetDemotesFullRateSeatsBeyondExitBandOnlyForWaitingEntra
 	cooled := now.Add(-2 * time.Second)
 	peers := []viewerBudgetPeer{
 		{id: 1, position: Position{X: 0}, scene: true, sceneChangedAt: cooled, fullChangedAt: now.Add(-time.Second)},
-		{id: 2, position: Position{X: 1}, scene: true, sceneChangedAt: cooled, fullChangedAt: cooled},
+		{id: 2, position: Position{X: 1}, scene: true, sceneChangedAt: cooled, fullChangedAt: now.Add(-time.Second)},
 		{id: 3, position: Position{X: 2}, scene: true, sceneChangedAt: cooled, fullChangedAt: cooled},
 		{id: 4, position: Position{X: 3}, scene: true, sceneChangedAt: cooled, fullChangedAt: cooled},
 		{id: 10, position: Position{X: 100}, scene: true, full: true, sceneChangedAt: cooled, fullChangedAt: cooled},
@@ -196,7 +196,7 @@ func TestSelectViewerBudgetDemotesFullRateSeatsBeyondExitBandOnlyForWaitingEntra
 	}
 	noWait := selectViewerBudget(Position{}, peers, limits, now, defaultViewerCooldown, defaultViewerSeatMargin)
 	if got, want := sortedIDs(noWait.full), []int32{10, 20}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("full-rate seats = %v, want %v kept while the claim-rank entrant is still cooling down", got, want)
+		t.Fatalf("full-rate seats = %v, want %v kept while all eligible entrants are still cooling down", got, want)
 	}
 
 	peers[0].fullChangedAt = cooled
@@ -206,6 +206,69 @@ func TestSelectViewerBudgetDemotesFullRateSeatsBeyondExitBandOnlyForWaitingEntra
 	}
 	if got, want := sortedIDs(selected.scene), []int32{1, 2, 3, 4, 10, 20}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("scene seats = %v, want demotion to keep scene membership %v", got, want)
+	}
+}
+
+func TestSelectViewerBudgetDemotesPastFullExitForWaitingEntrantWithZeroClaim(t *testing.T) {
+	now := viewerTestTime()
+	cooled := now.Add(-2 * time.Second)
+	limits := viewerBudgetLimitsFor(1, 8, 0)
+	if limits.fullClaim != 0 {
+		t.Fatalf("full claim rank = %d, want 0", limits.fullClaim)
+	}
+	peers := make([]viewerBudgetPeer, 8)
+	for rank := 1; rank <= 8; rank++ {
+		peers[rank-1] = viewerBudgetPeer{
+			id: int32(rank), position: Position{X: int32(rank)}, scene: true,
+			sceneChangedAt: cooled, fullChangedAt: cooled,
+			full: rank == 8,
+		}
+	}
+
+	selected := selectViewerBudget(Position{}, peers, limits, now, defaultViewerCooldown, 0)
+	if got, want := sortedIDs(selected.full), []int32{1}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("full-rate seats = %v, want the rank-8 seat beyond fullExit demoted for the closer rank-1 entrant %v", got, want)
+	}
+}
+
+func TestSelectViewerBudgetAdmitsEntrantsPastSceneClaimWhenVictimsArePastExit(t *testing.T) {
+	now := viewerTestTime()
+	cooled := now.Add(-2 * time.Second)
+	limits := viewerBudgetLimitsFor(0, 8, 0)
+	if limits.sceneClaim != 6 || limits.sceneExit != 10 {
+		t.Fatalf("scene thresholds = %+v, want claim=6 and exit=10", limits)
+	}
+	idsByRank := []int32{1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 9, 10}
+	peers := make([]viewerBudgetPeer, len(idsByRank))
+	for rank, id := range idsByRank {
+		peerRank := rank + 1
+		peers[rank] = viewerBudgetPeer{
+			id: id, position: Position{X: int32(peerRank)},
+			scene: peerRank <= 6 || peerRank >= 11, sceneChangedAt: cooled,
+		}
+	}
+
+	selected := selectViewerBudget(Position{}, peers, limits, now, defaultViewerCooldown, 0)
+	if got, want := sortedIDs(selected.scene), []int32{1, 2, 3, 4, 5, 6, 7, 8}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scene seats = %v, want users 9/10 beyond sceneExit replaced by closer waiting users 7/8 %v", got, want)
+	}
+}
+
+func TestSelectViewerBudgetKeepsRanksNineAndTenInsideSceneExitBand(t *testing.T) {
+	now := viewerTestTime()
+	cooled := now.Add(-2 * time.Second)
+	limits := viewerBudgetLimitsFor(0, 8, 0)
+	peers := make([]viewerBudgetPeer, 10)
+	for rank := 1; rank <= 10; rank++ {
+		peers[rank-1] = viewerBudgetPeer{
+			id: int32(rank), position: Position{X: int32(rank)},
+			scene: rank <= 6 || rank >= 9, sceneChangedAt: cooled,
+		}
+	}
+
+	selected := selectViewerBudget(Position{}, peers, limits, now, defaultViewerCooldown, 0)
+	if got, want := sortedIDs(selected.scene), []int32{1, 2, 3, 4, 5, 6, 9, 10}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scene seats = %v, want ranks 9/10 inside sceneExit protected from waiting ranks 7/8 %v", got, want)
 	}
 }
 
