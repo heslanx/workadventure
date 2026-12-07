@@ -4,9 +4,14 @@
 //! (SERVER_MAP_STORAGE_PORT), the way the socle routes the map-storage host.
 
 mod files;
+mod mutate;
+mod read;
 mod upload;
+mod versions;
 
-use std::collections::HashMap;
+pub(crate) use versions::RevisionClaim;
+use versions::Versions;
+
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -57,56 +62,6 @@ pub struct MapRef {
 
 /// One map, owned by at most one room at a time: a room holds its lock for its whole life.
 pub type MapSlot = Arc<tokio::sync::Mutex<Option<CachedMap>>>;
-
-#[derive(Clone, Copy, Default)]
-struct RevisionState {
-    claimed: u64,
-    written: u64,
-}
-
-#[derive(Default)]
-struct Versions {
-    generations: HashMap<String, u64>,
-    revisions: HashMap<String, RevisionState>,
-}
-
-/// A revision reserved for one WAM edit. Dropping an uncommitted claim releases it.
-pub(crate) struct RevisionClaim {
-    storage: Arc<Storage>,
-    rel: String,
-    generation: u64,
-    base: u64,
-    revision: u64,
-    committed: bool,
-}
-
-impl RevisionClaim {
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub(crate) fn commit(mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for RevisionClaim {
-    fn drop(&mut self) {
-        if self.committed {
-            return;
-        }
-        let key = self.rel.trim_start_matches('/');
-        let mut versions = self.storage.versions.lock();
-        if versions.generations.get(key).copied().unwrap_or(0) == self.generation
-            && let Some(state) = versions.revisions.get_mut(key)
-            && state.claimed == self.revision
-            && state.written < self.revision
-        {
-            state.claimed = self.base;
-            drop(versions);
-        }
-    }
-}
 
 pub struct Storage {
     root: PathBuf,

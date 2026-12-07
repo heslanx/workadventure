@@ -147,6 +147,15 @@ pub fn can_record(config: &Config, is_logged: bool) -> bool {
 }
 
 pub fn map_details(config: &Config, play_uri: &str) -> Value {
+    let mut details = match build_base_details(config, play_uri) {
+        Ok(details) => details,
+        Err(early) => return early,
+    };
+    apply_metadata_override(config, play_uri, &mut details);
+    Value::Object(details)
+}
+
+fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map<String, Value>, Value> {
     let env = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
     let flag = |k: &str, default: bool| match env(k).as_deref() {
         Some("true" | "1") => true,
@@ -156,12 +165,12 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
     let path = path_of(play_uri);
     if path == "/" {
         let origin = world_of(play_uri).unwrap_or_default();
-        return json!({ "redirectUrl": format!("{origin}{}", config.start_room_url) });
+        return Err(json!({ "redirectUrl": format!("{origin}{}", config.start_room_url) }));
     }
     let (map_url, wam_url, group) = if let Some(i) = path.find("/~/") {
         let rest = &path[i + 3..];
         if rest.ends_with(".tmj") {
-            return json!({ "redirectUrl": play_uri.replacen(".tmj", ".wam", 1) });
+            return Err(json!({ "redirectUrl": play_uri.replacen(".tmj", ".wam", 1) }));
         }
         let base = env("PUBLIC_MAP_STORAGE_URL").unwrap_or_default();
         (None, Some(format!("{base}/{rest}")), json!("default"))
@@ -169,10 +178,10 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         let scheme = play_uri.split_once("://").map_or("http", |(s, _)| s);
         (Some(format!("{scheme}://{rest}")), None, Value::Null)
     } else {
-        return json!({
+        return Err(json!({
             "status": "error", "type": "error", "code": "UNSUPPORTED_URL_FORMAT",
             "title": "Unsupported URL format", "details": format!("Unsupported path: {path}"), "subtitle": "",
-        });
+        }));
     };
     let s3 = recording_configured(config);
     let matrix = ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_ADMIN_PASSWORD", "MATRIX_DOMAIN"]
@@ -189,13 +198,6 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
     let woka_policy = env("OPENID_WOKA_NAME_POLICY")
         .or_else(|| env("OPID_WOKA_NAME_POLICY"))
         .filter(|p| matches!(p.as_str(), "user_input" | "allow_override_opid" | "force_opid"));
-    let metadata_path = reqwest::Url::parse(play_uri).map(|url| url.path().to_owned()).unwrap_or_default();
-    let mut metadata = serde_json::Map::from_iter([("enableTutorial".into(), flag("ENABLE_TUTORIAL", true).into())]);
-    if let Some(overrides) = config.local_admin_room_metadata.get(&metadata_path).and_then(Value::as_object) {
-        for (key, value) in overrides {
-            metadata.insert(key.clone(), value.clone());
-        }
-    }
     let rest = json!({
         "canEdit": wam && flag("ENABLE_MAP_EDITOR", false),
         "authenticationMandatory": config.disable_anonymous,
@@ -223,7 +225,6 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         "provideDefaultWokaTexture": env("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "metatags": crate::front::default_meta(),
         "recording": { "buttonState": if s3 { "enabled" } else { "hidden" }, "disabledReason": null },
-        "metadata": Value::Object(metadata),
     });
     for (k, v) in rest.as_object().expect("object literal") {
         // JSON.stringify drops undefined values.
@@ -236,7 +237,23 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
             details.insert(k.clone(), v.clone());
         }
     }
-    Value::Object(details)
+    Ok(details)
+}
+
+fn apply_metadata_override(config: &Config, play_uri: &str, details: &mut serde_json::Map<String, Value>) {
+    let enable_tutorial = match config.raw.get("ENABLE_TUTORIAL").filter(|v| !v.is_empty()).map(String::as_str) {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        _ => true,
+    };
+    let metadata_path = reqwest::Url::parse(play_uri).map(|url| url.path().to_owned()).unwrap_or_default();
+    let mut metadata = serde_json::Map::from_iter([("enableTutorial".into(), enable_tutorial.into())]);
+    if let Some(overrides) = config.local_admin_room_metadata.get(&metadata_path).and_then(Value::as_object) {
+        for (key, value) in overrides {
+            metadata.insert(key.clone(), value.clone());
+        }
+    }
+    details.insert("metadata".into(), Value::Object(metadata));
 }
 
 /// The third-party applications the editor offers (LocalAdmin.fetchMemberDataByUuid), from the *_ENABLED
