@@ -128,6 +128,71 @@ impl RedisStore {
     }
 }
 
+/// Attempts to acquire a distributed lease (`SET <lock_key> <owner> NX EX <ttl_secs>`).
+/// Returns `Ok(true)` if acquired, `Ok(false)` if already held by another owner.
+pub async fn try_acquire_lease(
+    conn: &mut ConnectionManager,
+    lock_key: &str,
+    owner: &str,
+    ttl_secs: u64,
+) -> Result<bool, String> {
+    let taken: Option<String> = redis::cmd("SET")
+        .arg(lock_key)
+        .arg(owner)
+        .arg("NX")
+        .arg("EX")
+        .arg(ttl_secs)
+        .query_async(conn)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(taken.is_some())
+}
+
+/// Releases a distributed lease only if it is still owned by `owner`.
+pub async fn release_lease(conn: &mut ConnectionManager, lock_key: &str, owner: &str) {
+    if conn.get::<_, Option<String>>(lock_key).await.ok().flatten().as_deref() == Some(owner) {
+        let _: Result<(), _> = conn.del(lock_key).await;
+    }
+}
+
+async fn flush_fields(
+    store: &RedisStore,
+    conn: &mut ConnectionManager,
+    fields: Vec<((String, String), Write)>,
+) -> bool {
+    for ((key, field), write) in fields {
+        let sent: redis::RedisResult<()> = match &write {
+            Write::Set(v) => conn.hset(&key, &field, v).await,
+            Write::Delete => conn.hdel(&key, &field).await,
+        };
+        if let Err(e) = sent {
+            tracing::error!(%key, %field, error = %e, "could not write to Redis, retrying");
+            return false;
+        }
+        let mut p = store.pending.lock();
+        // Unless it changed meanwhile: then the newer one goes next round.
+        if p.fields.get(&(key.clone(), field.clone())) == Some(&write) {
+            p.fields.remove(&(key, field));
+        }
+    }
+    true
+}
+
+async fn flush_expires(store: &RedisStore, conn: &mut ConnectionManager, expires: Vec<(String, u64)>) -> bool {
+    for (key, at) in expires {
+        let secs = at.saturating_sub(now_ms()).div_ceil(1000).max(1) as i64;
+        if let Err(e) = conn.expire::<_, ()>(&key, secs).await {
+            tracing::error!(%key, error = %e, "could not set an expiry in Redis, retrying");
+            return false;
+        }
+        let mut p = store.pending.lock();
+        if p.expires.get(&key) == Some(&at) {
+            p.expires.remove(&key);
+        }
+    }
+    true
+}
+
 async fn writer(store: Arc<RedisStore>) {
     let Some(mut conn) = store.conn.clone() else { return };
     let mut delay = Duration::from_millis(250);
@@ -143,42 +208,32 @@ async fn writer(store: Arc<RedisStore>) {
             store.wake.notified().await;
             continue;
         }
-        let mut failed = false;
-        for ((key, field), write) in fields {
-            let sent: redis::RedisResult<()> = match &write {
-                Write::Set(v) => conn.hset(&key, &field, v).await,
-                Write::Delete => conn.hdel(&key, &field).await,
-            };
-            if let Err(e) = sent {
-                tracing::error!(%key, %field, error = %e, "could not write to Redis, retrying");
-                failed = true;
-                break;
-            }
-            let mut p = store.pending.lock();
-            // Unless it changed meanwhile: then the newer one goes next round.
-            if p.fields.get(&(key.clone(), field.clone())) == Some(&write) {
-                p.fields.remove(&(key, field));
-            }
-        }
-        if !failed {
-            for (key, at) in expires {
-                let secs = at.saturating_sub(now_ms()).div_ceil(1000).max(1) as i64;
-                if let Err(e) = conn.expire::<_, ()>(&key, secs).await {
-                    tracing::error!(%key, error = %e, "could not set an expiry in Redis, retrying");
-                    failed = true;
-                    break;
-                }
-                let mut p = store.pending.lock();
-                if p.expires.get(&key) == Some(&at) {
-                    p.expires.remove(&key);
-                }
-            }
-        }
-        if failed {
+        let ok = flush_fields(&store, &mut conn, fields).await && flush_expires(&store, &mut conn, expires).await;
+        if ok {
+            delay = Duration::from_millis(250);
+        } else {
             tokio::time::sleep(delay).await;
             delay = (delay * 2).min(Duration::from_secs(5));
-        } else {
-            delay = Duration::from_millis(250);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn void_store_without_redis_host_is_noop() {
+        let store = RedisStore {
+            conn: None,
+            pending: parking_lot::Mutex::new(Pending::default()),
+            wake: tokio::sync::Notify::new(),
+        };
+        store.set("room", "k", "v");
+        store.delete("room", "k");
+        store.expire_at("room", now_ms() + 1000);
+        assert!(store.hash("room").await.is_empty());
+        assert!(store.pending.lock().fields.is_empty());
+        assert!(store.pending.lock().expires.is_empty());
     }
 }

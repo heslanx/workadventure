@@ -86,16 +86,7 @@ impl Matrix {
                 *mine = Some(t.clone());
                 return Ok(t);
             }
-            let taken: Option<String> = redis::cmd("SET")
-                .arg(&lock)
-                .arg(&me)
-                .arg("NX")
-                .arg("EX")
-                .arg(30)
-                .query_async(&mut redis)
-                .await
-                .map_err(|e| e.to_string())?;
-            if taken.is_some() {
+            if crate::redis_store::try_acquire_lease(&mut redis, &lock, &me, 30).await? {
                 let found = redis.get::<_, Option<String>>(&key).await.ok().flatten();
                 let result = match found {
                     Some(t) => Ok(t),
@@ -104,9 +95,7 @@ impl Matrix {
                         Err(e) => Err(e),
                     },
                 };
-                if redis.get::<_, Option<String>>(&lock).await.ok().flatten().as_deref() == Some(me.as_str()) {
-                    let _: Result<(), _> = redis.del(&lock).await;
-                }
+                crate::redis_store::release_lease(&mut redis, &lock, &me).await;
                 let t = result?;
                 *mine = Some(t.clone());
                 return Ok(t);
