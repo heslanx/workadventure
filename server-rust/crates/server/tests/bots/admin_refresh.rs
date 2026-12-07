@@ -1,0 +1,899 @@
+use crate::harness::*;
+use std::time::Duration;
+use wa_bot::{Bot, Incoming, Options, Sub, Top};
+use wa_proto::messages as pb;
+use wa_server::config::{Config, Env};
+use wa_server::{AppState, router};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn outstanding_admin_queries_are_bounded_per_session() {
+    use pb::answer_message::Answer;
+    use pb::query_message::Query as Q;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Semaphore;
+
+    const QUERY_LIMIT: usize = 32;
+    let started = std::sync::Arc::new(Semaphore::new(0));
+    let started_by_admin = started.clone();
+    let started_count = std::sync::Arc::new(AtomicUsize::new(0));
+    let count_admin = started_count.clone();
+    let release_queries = std::sync::Arc::new(Semaphore::new(0));
+    let release_admin = release_queries.clone();
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok", "email": null, "userUuid": "admin-query-user", "tags": ["admin", "member"],
+                    "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false,
+                }))
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"group": "acme", "mapUrl": "http://maps.test/m.json"}))
+            }),
+        )
+        .route(
+            "/api/room/tags",
+            axum::routing::get(move || {
+                let started = started_by_admin.clone();
+                let count = count_admin.clone();
+                let release = release_admin.clone();
+                async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    started.add_permits(1);
+                    let permit = release.acquire().await.unwrap();
+                    permit.forget();
+                    axum::Json(vec!["admin"])
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into_iter().collect())).unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "admin-token",
+        serde_json::json!({}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, router(state))
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let (mut client, mut inbox) = bot(&server, "http://play.test/@/acme/world/lobby", "Alice", 100, 100).await;
+    for _ in 0..QUERY_LIMIT {
+        client.query(Q::RoomTagsQuery(pb::RoomTagsQuery {})).await.unwrap();
+    }
+    tokio::time::timeout(WAIT, started.acquire_many(QUERY_LIMIT as u32)).await.unwrap().unwrap().forget();
+
+    let rejected_id = client.query(Q::RoomTagsQuery(pb::RoomTagsQuery {})).await.unwrap();
+    let response = tokio::time::timeout(WAIT, inbox.expect(WAIT, answer_to(rejected_id))).await;
+    release_queries.add_permits(QUERY_LIMIT);
+    assert_eq!(started_count.load(Ordering::Relaxed), QUERY_LIMIT);
+    match response {
+        Ok(Ok(Answer::Error(error))) => {
+            assert!(error.message.contains("Too many concurrent queries"), "{}", error.message)
+        }
+        Ok(Ok(answer)) => panic!("expected the overload error, got {answer:?}"),
+        Ok(Err(error)) => panic!("no answer for the overloaded query: {error:?}"),
+        Err(error) => panic!("timed out waiting for the overload error: {error}"),
+    }
+
+    client.close().await;
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn room_refresh_reloads_admin_group_and_wam_metadata_before_notifying_users() {
+    use axum::response::IntoResponse;
+    use tokio::sync::{Notify, Semaphore};
+
+    async fn group(actor: &wa_server::room_actor::RoomHandle) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::Group(reply)).await.ok()?;
+        answer.await.ok().flatten()
+    }
+    async fn moderator_tag(actor: &wa_server::room_actor::RoomHandle, space: String) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::ModeratorTag { space, reply }).await.ok()?;
+        answer.await.ok().flatten()
+    }
+    async fn room_variable(actor: &wa_server::room_actor::RoomHandle, name: &str) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor
+            .send(wa_server::room_actor::RoomCmd::Api(wa_server::room_actor::RoomApiCmd::Read {
+                name: name.into(),
+                reply,
+            }))
+            .await
+            .ok()?;
+        answer.await.ok().flatten()
+    }
+    async fn save_room_variable(
+        actor: &wa_server::room_actor::RoomHandle,
+        name: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor
+            .send(wa_server::room_actor::RoomCmd::Api(wa_server::room_actor::RoomApiCmd::Save {
+                name: name.into(),
+                value: value.into(),
+                reply,
+            }))
+            .await
+            .expect("the room actor should accept the variable write");
+        answer.await.expect("the room actor should answer the variable write")
+    }
+
+    let dir = std::env::temp_dir().join(format!("wa-rust-room-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = |map: &str, tag: &str| {
+        format!(
+            r#"{{"version":"2.1.0","mapUrl":"./{map}.tmj","areas":[{{"id":"meeting","name":"","x":0,"y":0,"width":32,"height":32,"visible":true,"properties":[{{"id":"moderation","type":"livekitRoomProperty","roomName":"Board","livekitRoomAdminTag":"{tag}"}}]}}],"entities":{{}},"entityCollections":[]}}"#
+        )
+    };
+    std::fs::write(dir.join("maps/a.wam"), wam("a", "old-chair")).unwrap();
+    std::fs::write(dir.join("maps/b.wam"), wam("b", "new-chair")).unwrap();
+    let tmj = r#"{"layers":[{"type":"objectgroup","objects":[{"name":"doorOpen","class":"variable","properties":[{"name":"default","value":true},{"name":"persist","value":true}]}]}]}"#;
+    std::fs::write(dir.join("maps/a.tmj"), tmj).unwrap();
+    std::fs::write(dir.join("maps/b.tmj"), tmj).unwrap();
+
+    let details = std::sync::Arc::new(parking_lot::Mutex::new(serde_json::json!({
+        "group": "old-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    })));
+    let next_details = details.clone();
+    let block_next_map = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let block_map = block_next_map.clone();
+    let fail_next_map = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_map = fail_next_map.clone();
+    let map_fetch_started = std::sync::Arc::new(Notify::new());
+    let started = map_fetch_started.clone();
+    let release_map = std::sync::Arc::new(Semaphore::new(0));
+    let release = release_map.clone();
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok", "email": null, "userUuid": "refresh-user", "tags": ["member"],
+                    "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": true,
+                }))
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(move || {
+                let details = next_details.clone();
+                let block_map = block_map.clone();
+                let fail_map = fail_map.clone();
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    if block_map.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        started.notify_one();
+                        let permit = release.acquire().await.unwrap();
+                        permit.forget();
+                    }
+                    if fail_map.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    axum::Json(details.lock().clone()).into_response()
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new(
+        [
+            ("SECRET_KEY".to_owned(), "test".to_owned()),
+            ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
+            ("ADMIN_API_TOKEN".to_owned(), "refresh-token".to_owned()),
+            ("ENABLE_MAP_EDITOR".to_owned(), "true".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+    .unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "remote-admin-token",
+        serde_json::json!({}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let play_app = router(state.clone());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, play_app)
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let room_url = "http://play.test/@/acme/world/lobby";
+    let (mut alice, mut inbox) = bot(&server, room_url, "Alice", 100, 100).await;
+    let actor = state.rooms.get(room_url).expect("the connected room should be active");
+    assert_eq!(group(&actor).await.as_deref(), Some("old-world"));
+    let meeting = wa_core::wam::slugify_jitsi_room_name("Board", room_url);
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("old-chair"));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("true"));
+
+    std::fs::write(dir.join("maps/a.wam"), wam("a", "same-path-chair")).unwrap();
+    *details.lock() = serde_json::json!({
+        "group": "same-path-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    });
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+    let mailbox_response = tokio::time::timeout(Duration::from_secs(1), group(&actor)).await;
+    release_map.add_permits(1);
+    assert_eq!(
+        mailbox_response.expect("the room mailbox answered during the Admin fetch").as_deref(),
+        Some("old-world")
+    );
+    let same_path_version = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Top(Top::RefreshRoomMessage(refresh)) => Some(refresh.version_number),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
+
+    use pb::edit_map_message::Message as E;
+    assert_eq!(save_room_variable(&actor, "doorOpen", "false").await, Ok(()));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("false"));
+    inbox.clear();
+    fail_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+
+    release_map.add_permits(1);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+    inbox.clear();
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
+    assert_eq!(room_variable(&actor, "doorOpen").await.as_deref(), Some("false"));
+    assert!(save_room_variable(&actor, "notDefined", "1").await.is_err());
+
+    let area = pb::CreateAreaMessage { id: "after-failed-refresh".into(), width: 32, ..Default::default() };
+    alice.send(edit("edit-after-failed-refresh", E::CreateAreaMessage(area))).await.unwrap();
+    let edit_result = inbox
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "edit-after-failed-refresh").and_then(|command| {
+                command.edit_map_message.as_ref()?.message.as_ref().map(|message| match message {
+                    E::ErrorCommandMessage(error) => Err(error.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(edit_result, Ok(()), "the active map should remain editable after an Admin error");
+
+    release_map.add_permits(1);
+    let recovered_version = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Top(Top::RefreshRoomMessage(refresh)) => Some(refresh.version_number),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(recovered_version, same_path_version + 1);
+    assert_eq!(group(&actor).await.as_deref(), Some("same-path-world"));
+    assert_eq!(moderator_tag(&actor, meeting.clone()).await.as_deref(), Some("same-path-chair"));
+
+    inbox.clear();
+    *details.lock() = serde_json::json!({
+        "group": "new-world",
+        "wamUrl": "http://maps.test/maps/b.wam",
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(()))
+        .await
+        .unwrap();
+
+    assert_eq!(group(&actor).await.as_deref(), Some("new-world"));
+    assert_eq!(moderator_tag(&actor, meeting).await.as_deref(), Some("new-chair"));
+
+    drop(actor);
+    alice.close().await;
+    tokio::time::timeout(WAIT, async {
+        while state.rooms.get(room_url).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn room_refresh_keeps_join_move_and_leave_responsive_during_metadata_reload() {
+    use futures_util::SinkExt;
+    use tokio::sync::{Notify, Semaphore};
+    use tokio_tungstenite::tungstenite::Message;
+
+    async fn group(actor: &wa_server::room_actor::RoomHandle) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::Group(reply)).await.ok()?;
+        answer.await.ok().flatten()
+    }
+
+    let details = std::sync::Arc::new(parking_lot::Mutex::new(serde_json::json!({
+        "group": "old-world",
+        "mapUrl": "http://127.0.0.1/map-data",
+    })));
+    let next_details = details.clone();
+    let block_next_map = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let block_map = block_next_map.clone();
+    let map_fetch_started = std::sync::Arc::new(Notify::new());
+    let started = map_fetch_started.clone();
+    let release_map = std::sync::Arc::new(Semaphore::new(0));
+    let release = release_map.clone();
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    *details.lock() = serde_json::json!({
+        "group": "old-world",
+        "mapUrl": format!("{admin_url}/map-data"),
+    });
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok", "email": null, "userUuid": "refresh-user", "tags": ["member"],
+                    "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": true,
+                }))
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(move || {
+                let details = next_details.clone();
+                async move { axum::Json(details.lock().clone()) }
+            }),
+        )
+        .route(
+            "/map-data",
+            axum::routing::get(move || {
+                let block_map = block_map.clone();
+                let started = started.clone();
+                let release = release.clone();
+                async move {
+                    if block_map.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        started.notify_one();
+                        let permit = release.acquire().await.unwrap();
+                        permit.forget();
+                    }
+                    axum::Json(serde_json::json!({"layers": []}))
+                }
+            }),
+        );
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new(
+        [
+            ("SECRET_KEY".to_owned(), "test".to_owned()),
+            ("ADMIN_API_TOKEN".to_owned(), "refresh-token".to_owned()),
+            ("ADMIN_SOCKETS_TOKEN".to_owned(), "sockets-secret".to_owned()),
+            ("STORE_VARIABLES_FOR_LOCAL_MAPS".to_owned(), "true".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+    .unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "remote-admin-token",
+        serde_json::json!({}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let play_app = router(state.clone());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, play_app)
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let room_url = "http://play.test/@/acme/world/lobby";
+    let (mut alice, mut alice_inbox) = bot(&server, room_url, "Alice", 100, 100).await;
+    let actor = state.rooms.get(room_url).expect("the connected room should be active");
+    assert_eq!(group(&actor).await.as_deref(), Some("old-world"));
+
+    let admin_ws = format!("{}/ws/admin/rooms", server.replacen("http", "ws", 1));
+    let (mut room_admin, _) = tokio_tungstenite::connect_async(&admin_ws).await.unwrap();
+    let jwt = wa_server::jwt::sign("sockets-secret", &serde_json::json!({"authorizedRoomIds": [room_url]}));
+    let listen = serde_json::json!({"event": "listen", "roomIds": [room_url], "jwt": jwt}).to_string();
+    room_admin.send(Message::Text(listen.into())).await.unwrap();
+    assert_eq!(next(&mut room_admin).await["data"]["name"], "Alice");
+
+    *details.lock() = serde_json::json!({
+        "group": "new-world",
+        "mapUrl": format!("{admin_url}/map-data"),
+    });
+    block_next_map.store(true, std::sync::atomic::Ordering::SeqCst);
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_fetch_started.notified()).await.unwrap();
+
+    let mailbox_response = tokio::time::timeout(Duration::from_secs(1), group(&actor)).await;
+    if mailbox_response.is_err() {
+        release_map.add_permits(1);
+    }
+    assert_eq!(
+        mailbox_response.expect("the room mailbox answered during metadata reload").as_deref(),
+        Some("old-world")
+    );
+
+    let bob_result = tokio::time::timeout(Duration::from_secs(1), bot(&server, room_url, "Bob", 400, 100)).await;
+    if bob_result.is_err() {
+        release_map.add_permits(1);
+    }
+    let (bob, mut bob_inbox) = bob_result.expect("a new player joined during metadata reload");
+    let joined = tokio::time::timeout(Duration::from_secs(1), next(&mut room_admin)).await.unwrap();
+    assert_eq!((joined["type"].as_str(), joined["data"]["name"].as_str()), (Some("MemberJoin"), Some("Bob")));
+
+    let alice_id = alice.user_id;
+    alice.move_to(130, 100, true, SCREEN).await.unwrap();
+    bob_inbox
+        .expect(Duration::from_secs(1), |message| match message {
+            Incoming::Sub(Sub::UserMovedMessage(user))
+                if user.user_id == alice_id && user.position.as_ref()?.x == 130 =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+
+    bob.close().await;
+    let left = tokio::time::timeout(Duration::from_secs(1), next(&mut room_admin)).await.unwrap();
+    assert_eq!(left["type"], "MemberLeave");
+
+    release_map.add_permits(1);
+    alice_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(()))
+        .await
+        .unwrap();
+    assert_eq!(group(&actor).await.as_deref(), Some("new-world"));
+
+    drop(room_admin);
+    drop(actor);
+    alice.close().await;
+    tokio::time::timeout(WAIT, async {
+        while state.rooms.get(room_url).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+}
+
+#[tokio::test]
+async fn with_an_admin_the_room_access_decides_who_enters_and_as_whom() {
+    let config =
+        Config::load(Env::new([("SECRET_KEY", "test")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+            .unwrap();
+    let mut state = AppState::new(config);
+    let (admin_url, seen) = fake_admin().await;
+    state.admin =
+        Some(wa_server::admin_api::AdminApi::with(&admin_url, "tok", serde_json::json!({}), reqwest::Client::new()));
+    let play = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(play, router(state)).await });
+
+    // The admin's identity, textures, token and rights are those the room gets.
+    let room = "http://play.test/@/acme/world/lobby";
+    let (alice, _ia) = bot(&server, room, "Alice", 100, 100).await;
+    assert_eq!(alice.joined.user_room_token, "urt-1");
+    assert!(alice.joined.can_edit);
+    assert_eq!(alice.joined.character_textures[0].url, "https://wokas/w1.png");
+    let asked = seen.lock().last().cloned().unwrap();
+    assert!(asked.contains("playUri=http%3A%2F%2Fplay.test%2F%40%2Facme%2Fworld%2Flobby"), "{asked}");
+    assert!(asked.contains("characterTextureIds%5B%5D=male1"), "{asked}");
+
+    // An error of the admin (a ban, a full world) is the error screen the user sees.
+    let refused = Bot::connect(Options {
+        server: server.clone(),
+        room_url: "http://play.test/@/acme/world/banned".into(),
+        name: "Eve".into(),
+        x: 0,
+        y: 0,
+        viewport: SCREEN,
+        availability: 1,
+        token: None,
+        tab_id: None,
+        connection_id: None,
+    })
+    .await;
+    let Err(e) = refused else { panic!("a refused user must not enter") };
+    assert!(format!("{e:?}").contains("You were banned") || format!("{e:?}").contains("closed"), "{e:?}");
+}
+
+#[tokio::test]
+async fn each_tenant_has_its_own_maps_under_the_same_paths() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-tenants-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("USE_DOMAIN_NAME_IN_PATH", "true"),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "admin-token"),
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let wam = |name: &str| {
+        format!(
+            r#"{{"version":"2.1.0","mapUrl":"./m.tmj","areas":[],"entities":{{}},"entityCollections":[],"metadata":{{"name":"{name}"}}}}"#
+        )
+    };
+    // The admin writes for a tenant with X-Forwarded-Host (or X-Map-Storage-Host).
+    for (host, header, name) in
+        [("acme.maps.test", "x-forwarded-host", "Acme"), ("globex.maps.test", "x-map-storage-host", "Globex")]
+    {
+        let r = http
+            .put(format!("{maps}/maps/m.wam"))
+            .bearer_auth("admin-token")
+            .header(header, host)
+            .header("content-type", "application/octet-stream")
+            .body(wam(name))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{host}: {}", r.status());
+    }
+    assert!(dir.join("acme.maps.test/maps/m.wam").exists() && dir.join("globex.maps.test/maps/m.wam").exists());
+    // Each one reads its own, by its host.
+    for (host, name) in [("acme.maps.test", "Acme"), ("globex.maps.test:443", "Globex")] {
+        let got: serde_json::Value =
+            http.get(format!("{maps}/maps/m.wam")).header("host", host).send().await.unwrap().json().await.unwrap();
+        assert_eq!(got["metadata"]["name"], name, "{host}");
+        let list: serde_json::Value =
+            http.get(format!("{maps}/maps")).header("host", host).send().await.unwrap().json().await.unwrap();
+        assert_eq!(list["maps"].as_object().unwrap().keys().collect::<Vec<_>>(), ["maps/m.wam"], "{host}");
+        assert_eq!(list["maps"]["maps/m.wam"]["metadata"]["name"], name);
+    }
+    // Nothing of a tenant for a host without maps, and no way out of a tenant's folder.
+    let other = http.get(format!("{maps}/maps/m.wam")).header("host", "initech.maps.test").send().await.unwrap();
+    assert_eq!(other.status(), 404);
+    let escape =
+        http.get(format!("{maps}/maps/m.wam")).header("x-forwarded-host", "acme.maps.test/..").send().await.unwrap();
+    assert_eq!(escape.status(), 400);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_admin_socket_watches_rooms_and_bans_from_a_whole_world() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let server = start_with(&[("SECRET_KEY", "test"), ("ADMIN_SOCKETS_TOKEN", "sockets-secret")]).await.0;
+    let room = "http://play.test/@/acme/world/lobby";
+    let (_alice, _ia) = bot(&server, room, "Alice", 100, 100).await;
+
+    let ws = format!("{}/ws/admin/rooms", server.replacen("http", "ws", 1));
+    let (mut admin, _) = tokio_tungstenite::connect_async(&ws).await.unwrap();
+    let jwt = wa_server::jwt::sign("sockets-secret", &serde_json::json!({"authorizedRoomIds": [room]}));
+    let listen = serde_json::json!({"event": "listen", "roomIds": [room], "jwt": jwt}).to_string();
+    admin.send(Message::Text(listen.into())).await.unwrap();
+    // Who is there already, then who comes.
+    let first = next(&mut admin).await;
+    assert_eq!(
+        (first["type"].as_str(), first["data"]["name"].as_str(), first["data"]["roomId"].as_str()),
+        (Some("MemberJoin"), Some("Alice"), Some(room))
+    );
+    let (_bob, mut ib) = bot(&server, room, "Bob", 3000, 3000).await;
+    let second = next(&mut admin).await;
+    assert_eq!(second["data"]["name"], "Bob");
+    let bob_uuid = second["data"]["uuid"].as_str().unwrap().to_owned();
+
+    // A ban for the world reaches the rooms of that world the token covers.
+    let ban = serde_json::json!({"event": "banned", "world": "world", "message": {"userUuid": bob_uuid, "message": "Spam"}, "jwt": jwt});
+    admin.send(Message::Text(ban.to_string().into())).await.unwrap();
+    let banned = ib
+        .expect(WAIT, |m| match m {
+            Incoming::Top(Top::BanUserMessage(b)) => Some((b.r#type.clone(), b.message.clone())),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(banned, ("banned".to_owned(), "Spam".to_owned()));
+    assert_eq!(next(&mut admin).await["type"], "MemberLeave");
+
+    // A room the token does not cover: refused, the socket closed (1008).
+    let other = serde_json::json!({"event": "listen", "roomIds": ["http://play.test/@/other/w/r"], "jwt": jwt});
+    admin.send(Message::Text(other.to_string().into())).await.unwrap();
+    assert_eq!(next(&mut admin).await["type"], "Error");
+    let closed = tokio::time::timeout(WAIT, admin.next()).await.unwrap();
+    assert!(matches!(closed, Some(Ok(Message::Close(Some(ref f)))) if u16::from(f.code) == 1008), "{closed:?}");
+}
+
+/// An admin that takes analytics: each batch's events are kept, and a batch with an event marked "bad" is
+/// refused (422), as the admin's validation would.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn analytics_reach_the_admin_signed_checked_and_with_the_connection_session() {
+    use pb::client_to_server_message::Message as M;
+    let vars =
+        [("SECRET_KEY", "test"), ("ANALYTICS_FLUSH_INTERVAL_MS", "100"), ("CLIENT_DISCONNECTION_RETENTION_MS", "0")];
+    let config = Config::load(Env::new(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).unwrap();
+    let mut state = AppState::new(config);
+    let (admin_url, got) = analytics_admin().await;
+    let caps = serde_json::json!({"api/analytics/events-batch": "v1"});
+    let admin = wa_server::admin_api::AdminApi::with(&admin_url, "tok", caps, reqwest::Client::new());
+    state.analytics = wa_server::analytics::Analytics::new(&state.config, &admin, reqwest::Client::new());
+    state.analytics.as_ref().unwrap().spawn(&state.config);
+    state.admin = Some(admin);
+    let play = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(play, router(state)).await });
+
+    let (mut alice, _ia) = bot(&server, "http://play.test/@/acme/world/lobby", "Alice", 100, 100).await;
+    let event = |name: &str, source: &str, id: &str, props: serde_json::Value| pb::AnalyticsEventMessage {
+        event_name: name.into(),
+        source: source.into(),
+        client_event_time_ms: 1_760_000_000_000,
+        event_id: id.into(),
+        properties: Some(wa_server::wire::json_to(&props)),
+    };
+    let events = vec![
+        event("onboarding.woka_validated", "front", "e1", serde_json::json!({"scene": "woka"})),
+        // Signed by the server only, unknown, refused by the admin: none of them is stored.
+        event("user.connected", "front", "e2", serde_json::json!({})),
+        event("no.such.event", "front", "e3", serde_json::json!({})),
+        event("onboarding.woka_validated", "front", "e4", serde_json::json!({"scene": "x", "bad": true})),
+        event(
+            "timed_event.open",
+            "front",
+            "o",
+            serde_json::json!({"handle": "h1", "eventName": "cowebsite.closed", "properties": {"kind": "website"}}),
+        ),
+        event("timed_event.close", "front", "c", serde_json::json!({"handle": "h1", "endReason": "left_area"})),
+    ];
+    alice.send(M::AnalyticsEventReportMessage(pb::AnalyticsEventReportMessage { events })).await.unwrap();
+    alice.close().await;
+
+    let names =
+        || got.lock().iter().map(|e| e["eventName"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !names().contains(&"user.disconnected".to_owned()) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut seen = names();
+    seen.sort();
+    assert_eq!(
+        seen,
+        ["cowebsite.closed", "cowebsite.opened", "onboarding.woka_validated", "user.connected", "user.disconnected"]
+    );
+    let all = got.lock().clone();
+    let by = |n: &str| all.iter().find(|e| e["eventName"] == n).unwrap().clone();
+    let front = by("onboarding.woka_validated");
+    assert_eq!(
+        (front["source"].as_str(), front["userUuid"].as_str(), front["world"].as_str()),
+        (Some("front"), Some("uuid-a"), Some("acme"))
+    );
+    assert_eq!(front["clientEventTime"], "2025-10-09T08:53:20.000Z");
+    assert_eq!(front["spaceUserId"], format!("{}_{}", front["roomId"].as_str().unwrap(), front["userId"]));
+    let closed = by("cowebsite.closed");
+    assert_eq!(
+        (closed["source"].as_str(), closed["properties"]["endReason"].as_str()),
+        (Some("pusher"), Some("closed_by_client"))
+    );
+    assert_eq!(closed["properties"]["kind"], "website");
+    let session = by("user.disconnected");
+    assert_eq!(session["properties"]["disconnectReason"], "socket_closed");
+    assert!(
+        session["properties"]["durationSeconds"].is_u64() && session["properties"]["connectedAt"].is_string(),
+        "{session}"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_speaks_to_the_room_and_previews_a_ban_by_ip() {
+    let config =
+        Config::load(Env::new([("SECRET_KEY", "test")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+            .unwrap();
+    let mut state = AppState::new(config);
+    let (admin_url, _) = fake_admin().await;
+    state.admin =
+        Some(wa_server::admin_api::AdminApi::with(&admin_url, "tok", serde_json::json!({}), reqwest::Client::new()));
+    let play = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(play, router(state)).await });
+    let room = "http://play.test/@/acme/world/lobby";
+    // The fake admin tags everyone "admin".
+    let (mut alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (_bob, mut ib) = bot(&server, room, "Bob", 3000, 3000).await;
+
+    // The announcement names its sender and leads to a place of the same site, or to none.
+    for (content, join_url, received) in [
+        ("{\"ops\":[]}", "#moveTo=stage", "http://play.test/@/acme/world/lobby#moveTo=stage"),
+        ("elsewhere", "https://evil.test/#moveTo=stage", ""),
+    ] {
+        let global = pb::PlayGlobalMessage {
+            r#type: "message".into(),
+            content: content.into(),
+            broadcast_to_world: false,
+            join_url: join_url.into(),
+        };
+        alice.send(pb::client_to_server_message::Message::PlayGlobalMessage(global)).await.unwrap();
+        let got = ib
+            .expect(WAIT, |m| match m {
+                Incoming::Top(Top::SendUserMessage(s)) if s.message == content => Some(s.clone()),
+                _ => None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            (got.r#type.as_str(), got.sender_name.as_str(), got.join_url.as_str()),
+            ("message", "Alice", received)
+        );
+        assert!(!got.broadcast_to_world);
+    }
+
+    // Without a forwarded address the server does not know Bob's IP: nothing to ban by IP.
+    let q = alice
+        .query(pb::query_message::Query::BanIpPreviewQuery(pb::BanIpPreviewQuery {
+            ban_user_uuid: "admin-uuid-1".into(),
+        }))
+        .await
+        .unwrap();
+    let answer = ia.expect(WAIT, answer_to(q)).await.unwrap();
+    assert!(
+        matches!(
+            answer,
+            pb::answer_message::Answer::BanIpPreviewAnswer(pb::BanIpPreviewAnswer { ip_known: false, .. })
+        ),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_debug_routes_of_the_back_answer_with_its_token() {
+    let server = start_with(&[("SECRET_KEY", "test"), ("ADMIN_API_TOKEN", "t")]).await.0;
+    let (_alice, _ia) = bot(&server, "http://play.test/_/global/maps.test/e2e.json", "Alice", 100, 100).await;
+    let http = reqwest::Client::new();
+    let dump = http.get(format!("{server}/dump?token=t")).send().await.unwrap().text().await.unwrap();
+    assert!(dump.contains("\"name\":\"Alice\"") && dump.contains("\"roomUrl\""), "{dump}");
+    assert_eq!(http.get(format!("{server}/dump?token=no")).send().await.unwrap().status(), 401);
+    let close = |q: &str| http.post(format!("{server}/debug/close-space-connection?token=t{q}")).send();
+    assert_eq!(close("").await.unwrap().status(), 400);
+    assert_eq!(close("&spaceName=nowhere.none").await.unwrap().status(), 500);
+}
+
+#[tokio::test]
+async fn a_message_of_the_admin_api_is_one_the_front_displays() {
+    let server = start_with(&[("SECRET_KEY", "test"), ("ADMIN_API_TOKEN", "t")]).await.0;
+    let room = "http://play.test/_/global/maps.test/e2e.json";
+    let (_alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let body = serde_json::json!({"text": "Closing in 5 minutes", "type": "message", "targets": [room]});
+    let sent = reqwest::Client::new()
+        .post(format!("{server}/message"))
+        .header("Authorization", "t")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent.status(), 200);
+    let got = ia
+        .expect(WAIT, |m| match m {
+            Incoming::Top(Top::SendUserMessage(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    // The type the front shows; no sender and no place, since no player sent it.
+    assert_eq!((got.r#type.as_str(), got.message.as_str()), ("message", "Closing in 5 minutes"));
+    assert!(got.sender_name.is_empty() && got.sender_textures.is_empty() && got.join_url.is_empty());
+}

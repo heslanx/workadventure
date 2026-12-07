@@ -1,0 +1,521 @@
+use crate::harness::*;
+use std::time::Duration;
+use wa_bot::{Bot, Inbox, Incoming, Options, Sub, Top};
+use wa_proto::messages as pb;
+use wa_server::config::{Config, Env};
+use wa_server::{AppState, router};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_video_spaces_do_not_forward_voice_indicator_changes() {
+    use pb::client_to_server_message::Message as M;
+
+    let server = start().await;
+    let room = "http://play.test/non-video-voice";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut bob_inbox) = bot(&server, room, "Bob", 200, 100).await;
+    let alice_join = alice.join_space("plain-space", &[]).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == alice_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    alice.watch_space("plain-space").await.unwrap();
+    let bob_join = bob.join_space("plain-space", &[]).await.unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == bob_join
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))))
+            .then_some(())
+        })
+        .await
+        .unwrap();
+    bob.watch_space("plain-space").await.unwrap();
+
+    alice
+        .send(M::SetPlayerDetailsMessage(pb::SetPlayerDetailsMessage {
+            show_voice_indicator: Some(true),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+
+    let update = bob_inbox
+        .expect(Duration::from_millis(150), |message| match message {
+            Incoming::Sub(Sub::UpdateSpaceUserMessage(update))
+                if update.update_mask.as_ref().is_some_and(|mask| mask.paths == ["showVoiceIndicator"]) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    assert!(update.is_err(), "a space without video properties must not receive this update");
+    alice.close().await;
+    bob.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_state_change_reaches_every_member_before_the_answer() {
+    use pb::answer_message::Answer;
+    use pb::space_state_query::Query as Q;
+    let server = start().await;
+    let room = "http://play.test/_/global/maps.test/state.json";
+    let (mut alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut ib) = bot(&server, room, "Bob", 3000, 3000).await;
+    for (b, inbox) in [(&mut alice, &mut ia), (&mut bob, &mut ib)] {
+        let q = b.join_space("hall", &[]).await.unwrap();
+        inbox.expect(WAIT, answer_to(q)).await.unwrap();
+        // Then the whole state, as one root replace.
+        let init = inbox.expect(WAIT, state_patch).await.unwrap();
+        assert_eq!(init[0]["path"], "");
+        assert_eq!(init[0]["value"]["recording"]["status"], "idle");
+    }
+    ia.clear();
+
+    let q = alice.query(state_query("hall", Q::RaiseHand(pb::RaiseHandQuery { raised: true }))).await.unwrap();
+    assert!(matches!(ia.expect(WAIT, answer_to(q)).await.unwrap(), Answer::SpaceStateAnswer(_)));
+    let patch = ia.seen().iter().find_map(state_patch).expect("the patch came before the answer");
+    assert_eq!(patch[0]["op"], "add");
+    assert_eq!(patch[0]["path"], "/raisedHands/0");
+    assert_eq!(patch[0]["value"]["spaceUserId"], alice.space_user_id());
+    let seen_by_bob = ib.expect(WAIT, |m| state_patch(m).filter(|p| p[0]["path"] == "/raisedHands/0")).await.unwrap();
+    assert_eq!(seen_by_bob, patch);
+
+    // A refused query: an error, and nothing changes.
+    ib.clear();
+    let vote = Q::VotePoll(pb::VotePollQuery { poll_id: "nope".into(), answer_ids: vec![] });
+    let q = bob.query(state_query("hall", vote)).await.unwrap();
+    match ib.expect(WAIT, answer_to(q)).await.unwrap() {
+        Answer::Error(e) => assert!(e.message.contains("Poll nope does not exist in this space"), "{}", e.message),
+        other => panic!("{other:?}"),
+    }
+    assert!(ib.seen().iter().all(|m| state_patch(m).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacing_a_same_tab_connection_does_not_leak_area_occupancy() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-same-tab-area-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[{"id":"area","x":0,"y":0,"width":100,"height":100,"name":"","properties":[{"id":"capacity","type":"maxUsersInAreaPropertyData","maxUsers":1}]}],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let server = start_with(&[("SECRET_KEY", "test"), ("STORAGE_DIRECTORY", dir.to_str().unwrap())]).await.0;
+    let room = "http://play.test/~/maps/t.wam";
+    let (observer, mut inbox) = bot(&server, room, "Observer", 500, 500).await;
+    let token =
+        wa_server::jwt::create("test", wa_server::jwt::Claims { identifier: "same-user".into(), ..Default::default() });
+    let (old, _) = bot_with_ids(&server, room, "Old", 50, 50, token.clone(), "same-tab", "old-connection").await;
+    let (new, _) = bot_with_ids(&server, room, "New", 50, 50, token, "same-tab", "new-connection").await;
+    new.close().await;
+
+    inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::AreaPropertyVariableMessage(variable))
+                if variable.area_id == "area"
+                    && variable.property_id == "capacity"
+                    && variable.key == "maxUsersReached"
+                    && variable.value == "false" =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+
+    old.close().await;
+    observer.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_first_join_livekit_fetch_keeps_details_and_does_not_block_a_space_leave() {
+    use tokio::sync::{Notify, Semaphore};
+
+    let credentials_requested = std::sync::Arc::new(Notify::new());
+    let requested = credentials_requested.clone();
+    let release_credentials = std::sync::Arc::new(Semaphore::new(0));
+    let release = release_credentials.clone();
+    let credentials_finished = std::sync::Arc::new(Notify::new());
+    let finished = credentials_finished.clone();
+    let user_ids = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let next_user_id = user_ids.clone();
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(move || {
+                let user_id = next_user_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move {
+                    axum::Json(serde_json::json!({
+                        "status": "ok", "email": null, "userUuid": format!("admin-uuid-{user_id}"), "tags": ["member"],
+                        "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                        "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false,
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"group": "acme", "mapUrl": "http://maps.test/m.json"}))
+            }),
+        )
+        .route(
+            "/api/livekit/credentials",
+            axum::routing::get(move || {
+                let requested = requested.clone();
+                let release = release.clone();
+                let finished = finished.clone();
+                async move {
+                    requested.notify_one();
+                    let permit = release.acquire().await.unwrap();
+                    permit.forget();
+                    finished.notify_one();
+                    axum::Json(serde_json::json!({
+                        "livekitHost": "http://livekit.test", "livekitApiKey": "key",
+                        "livekitApiSecret": "secret", "maxUsersForWebrtc": 4,
+                    }))
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into_iter().collect())).unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "admin-token",
+        serde_json::json!({"api/livekit/credentials": "v1"}),
+        reqwest::Client::new(),
+    ));
+    let spaces = state.spaces.clone();
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, router(state))
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let (mut alice, mut inbox) = bot(&server, "http://play.test/@/acme/world/lobby", "Alice", 100, 100).await;
+    let space_name = "slow-credentials-space";
+    let alice_join_id = alice.join_space(space_name, &MEDIA).await.unwrap();
+    tokio::time::timeout(WAIT, credentials_requested.notified()).await.unwrap();
+    let space_key = format!("acme.{space_name}");
+    let space_actor = spaces.get(&space_key).expect("space actor started the credential fetch");
+    space_actor
+        .send(wa_server::space_actor::SpaceCmd::Details {
+            id: alice.space_user_id(),
+            update: wa_core::space::DetailsUpdate { show_voice_indicator: Some(true), ..Default::default() },
+        })
+        .await
+        .unwrap();
+    let (mut bob, mut bob_inbox) = bot(&server, "http://play.test/@/acme/world/lobby", "Bob", 200, 100).await;
+    bob.join_space(space_name, &MEDIA).await.unwrap();
+
+    let leave_id = bob
+        .query(pb::query_message::Query::LeaveSpaceQuery(pb::LeaveSpaceQuery { space_name: space_name.into() }))
+        .await
+        .unwrap();
+    bob_inbox
+        .expect(Duration::from_secs(1), |message| match message {
+            Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == leave_id
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::LeaveSpaceAnswer(_))) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+
+    release_credentials.add_permits(1);
+    tokio::time::timeout(WAIT, credentials_finished.notified()).await.unwrap();
+    inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Top(Top::AnswerMessage(answer))
+                if answer.id == alice_join_id
+                    && matches!(answer.answer.as_ref(), Some(pb::answer_message::Answer::JoinSpaceAnswer(_))) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    alice.watch_space(space_name).await.unwrap();
+    let users = inbox
+        .expect(WAIT, |message| match message {
+            Incoming::Sub(Sub::InitSpaceUsersMessage(update)) if update.space_name == space_name => {
+                Some(update.users.clone())
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert!(users.iter().any(|user| user.space_user_id == alice.space_user_id() && user.show_voice_indicator));
+    alice.close().await;
+    bob.close().await;
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_an_admin_kicks_and_forces_a_mute_in_a_space() {
+    use pb::private_space_event::Event as P;
+    let server = start().await;
+    let room = "http://play.test/_/global/maps.test/e2e.json";
+    let admin_token = wa_server::jwt::create(
+        "test",
+        wa_server::jwt::Claims {
+            identifier: "admin@test".into(),
+            tags: Some(vec!["admin".into()]),
+            ..Default::default()
+        },
+    );
+    let connect = |name: &str, token: Option<String>, x: i32| {
+        Bot::connect(Options {
+            server: server.clone(),
+            room_url: room.into(),
+            name: name.into(),
+            x,
+            y: 100,
+            viewport: SCREEN,
+            availability: 1,
+            token,
+            tab_id: None,
+            connection_id: None,
+        })
+    };
+    let (mut alice, sa) = connect("Alice", Some(admin_token), 100).await.unwrap();
+    let (mut bob, sb) = connect("Bob", None, 3000).await.unwrap();
+    let (mut ia, mut ib) = (Inbox::spawn(sa), Inbox::spawn(sb));
+    for (bot, inbox) in [(&mut alice, &mut ia), (&mut bob, &mut ib)] {
+        let q = bot.join_space("s", &[]).await.unwrap();
+        inbox.expect(WAIT, answer_to(q)).await.unwrap();
+    }
+    let private = |to: String, e: P| {
+        pb::client_to_server_message::Message::PrivateEvent(pb::PrivateEventFrontToPusher {
+            space_name: "s".into(),
+            receiver_user_id: to,
+            space_event: Some(pb::PrivateSpaceEvent { event: Some(e) }),
+        })
+    };
+    // Bob is no admin: his kick goes nowhere, his mute is a request.
+    bob.send(private(alice.space_user_id(), P::KickOffUser(pb::KickOffUserPrivateMessage {}))).await.unwrap();
+    bob.send(private(alice.space_user_id(), P::MuteAudio(pb::MuteAudioPrivateMessage { force: true }))).await.unwrap();
+    let first = ia
+        .expect(WAIT, |m| match private_event(m) {
+            Some((_, P::KickOffUser(_))) => Some("kick"),
+            Some((_, P::MuteAudio(a))) => Some(if a.force { "forced" } else { "asked" }),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(first, "asked");
+    // Alice is: both reach Bob, the mute forced.
+    alice.send(private(bob.space_user_id(), P::MuteAudio(pb::MuteAudioPrivateMessage { force: false }))).await.unwrap();
+    alice.send(private(bob.space_user_id(), P::KickOffUser(pb::KickOffUserPrivateMessage {}))).await.unwrap();
+    let mute =
+        ib.expect(WAIT, |m| matches!(private_event(m), Some((_, P::MuteAudio(a))) if a.force).then_some(())).await;
+    assert!(mute.is_ok());
+    let kick = ib.expect(WAIT, |m| matches!(private_event(m), Some((_, P::KickOffUser(_)))).then_some(())).await;
+    assert!(kick.is_ok());
+}
+
+/// The moderator tag of a meeting room (livekitRoomAdminTag of the WAM) gives its holders the admin's rights in that
+/// room's space: a mute forced, a removal relayed (#6858).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_meeting_room_tag_moderates_the_meeting() {
+    use pb::private_space_event::Event as P;
+    let dir = std::env::temp_dir().join(format!("wa-rust-moderator-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = r#"{"version":"1.0.0","mapUrl":"./t.tmj","entities":{},"entityCollections":[],
+        "areas":[{"id":"a1","name":"","x":0,"y":0,"width":32,"height":32,"visible":true,"properties":[
+        {"id":"p1","type":"livekitRoomProperty","roomName":"Board","livekitRoomAdminTag":"chair"}]}]}"#;
+    std::fs::write(dir.join("maps/m.wam"), wam).unwrap();
+    let (server, _) = start_with(&[("SECRET_KEY", "test"), ("STORAGE_DIRECTORY", dir.to_str().unwrap())]).await;
+    let room = "http://play.test/~/maps/m.wam";
+    let space = wa_core::wam::slugify_jitsi_room_name("Board", room);
+    let token = |tag: &str| {
+        Some(wa_server::jwt::create(
+            "test",
+            wa_server::jwt::Claims {
+                identifier: format!("{tag}@test"),
+                tags: Some(vec![tag.into()]),
+                ..Default::default()
+            },
+        ))
+    };
+    let connect = |name: &str, token: Option<String>, x: i32| {
+        Bot::connect(Options {
+            server: server.clone(),
+            room_url: room.into(),
+            name: name.into(),
+            x,
+            y: 100,
+            viewport: SCREEN,
+            availability: 1,
+            token,
+            tab_id: None,
+            connection_id: None,
+        })
+    };
+    let (mut chair, sc) = connect("Chair", token("chair"), 100).await.unwrap();
+    let (mut bob, sb) = connect("Bob", token("other"), 3000).await.unwrap();
+    let (mut ic, mut ib) = (Inbox::spawn(sc), Inbox::spawn(sb));
+    for (bot, inbox) in [(&mut chair, &mut ic), (&mut bob, &mut ib)] {
+        for name in [space.as_str(), "elsewhere"] {
+            let q = bot.join_space(name, &[]).await.unwrap();
+            inbox.expect(WAIT, answer_to(q)).await.unwrap();
+        }
+    }
+    let private = |space: &str, to: String, e: P| {
+        pb::client_to_server_message::Message::PrivateEvent(pb::PrivateEventFrontToPusher {
+            space_name: space.into(),
+            receiver_user_id: to,
+            space_event: Some(pb::PrivateSpaceEvent { event: Some(e) }),
+        })
+    };
+    let mute = |force| P::MuteAudio(pb::MuteAudioPrivateMessage { force });
+    // Outside its meeting room, the tag is nobody's moderator: a request.
+    chair.send(private("elsewhere", bob.space_user_id(), mute(true))).await.unwrap();
+    let outside = ib.expect(WAIT, |m| match private_event(m) {
+        Some((_, P::MuteAudio(a))) => Some(a.force),
+        _ => None,
+    });
+    assert!(!outside.await.unwrap());
+    // In it: the mute is forced and the removal reaches Bob.
+    chair.send(private(&space, bob.space_user_id(), mute(false))).await.unwrap();
+    chair.send(private(&space, bob.space_user_id(), P::KickOffUser(pb::KickOffUserPrivateMessage {}))).await.unwrap();
+    let forced =
+        ib.expect(WAIT, |m| matches!(private_event(m), Some((_, P::MuteAudio(a))) if a.force).then_some(())).await;
+    assert!(forced.is_ok());
+    let kick = ib.expect(WAIT, |m| matches!(private_event(m), Some((_, P::KickOffUser(_)))).then_some(())).await;
+    assert!(kick.is_ok());
+}
+
+/// A copied area gets its own copy of the file its original uploaded (files are named after the property id), and the
+/// creation comes back with the stored properties and modifyServerData (a8fad3e5a).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn area_chat_rooms_are_made_in_synapse_and_players_go_in_and_out() {
+    use pb::client_to_server_message::Message as M;
+    let (synapse, calls) = fake_synapse().await;
+    let vars = [
+        ("SECRET_KEY", "test"),
+        ("MATRIX_API_URI", synapse.as_str()),
+        ("MATRIX_ADMIN_USER", "admin"),
+        ("MATRIX_ADMIN_PASSWORD", "p"),
+        ("MATRIX_DOMAIN", "d"),
+        ("MAP_STORAGE_API_TOKEN", "ms"),
+    ];
+    let server = start_with(&vars).await.0;
+    let http = reqwest::Client::new();
+    let property = serde_json::json!({"id": "p1", "type": "matrixRoomPropertyData", "shouldOpenAutomatically": true,
+        "displayName": "Lobby", "resourceUrl": format!("{server}/roomArea"), "serverData": {}});
+
+    // map-storage creates the room, with its token only.
+    assert_eq!(http.post(format!("{server}/roomArea")).json(&property).send().await.unwrap().status(), 401);
+    let r = http.post(format!("{server}/roomArea")).header("authorization", "ms").json(&property).send().await.unwrap();
+    assert_eq!(r.status(), 201);
+    let created: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(created["serverData"]["matrixRoomId"], "!area:d");
+    let mut renamed = created.clone();
+    renamed["displayName"] = "Hall".into();
+    let r = http.patch(format!("{server}/roomArea")).header("authorization", "ms").json(&renamed).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let seen = calls.lock().join("\n");
+    assert!(seen.contains("POST /_synapse/admin/v1/users/@admin:d/override_ratelimit"), "{seen}");
+    assert!(seen.contains("PUT /_matrix/client/r0/rooms/!folder:d/state/m.space.child/!area:d"), "{seen}");
+    assert!(seen.contains("PUT /_matrix/client/r0/rooms/!area:d/state/m.room.name {\"name\":\"Hall\"}"), "{seen}");
+    assert_eq!(seen.matches("/login").count(), 1, "one login for every call: {seen}");
+
+    // An admin of the world walks in: invited and moderator; leaving and closing kick them.
+    let admin_token = wa_server::jwt::create(
+        "test",
+        wa_server::jwt::Claims { identifier: "a@test".into(), tags: Some(vec!["admin".into()]), ..Default::default() },
+    );
+    let (mut alice, stream) = Bot::connect(Options {
+        server: server.clone(),
+        room_url: "http://play.test/_/global/maps.test/e2e.json".into(),
+        name: "Alice".into(),
+        x: 100,
+        y: 100,
+        viewport: SCREEN,
+        availability: 1,
+        token: Some(admin_token),
+        tab_id: None,
+        connection_id: None,
+    })
+    .await
+    .unwrap();
+    let mut ia = Inbox::spawn(stream);
+    let q = alice
+        .query(pb::query_message::Query::EnterChatRoomAreaQuery(pb::EnterChatRoomAreaQuery {
+            room_id: "!area:d".into(),
+        }))
+        .await
+        .unwrap();
+    // Without a chat id yet: refused.
+    let refused = ia.expect(WAIT, answer_to(q)).await.unwrap();
+    assert!(
+        matches!(refused, pb::answer_message::Answer::Error(ref e) if e.message.contains("try again later")),
+        "{refused:?}"
+    );
+    alice
+        .send(M::UpdateChatIdMessage(pb::UpdateChatIdMessage { email: "a@test".into(), chat_id: "@a:d".into() }))
+        .await
+        .unwrap();
+    let q = alice
+        .query(pb::query_message::Query::EnterChatRoomAreaQuery(pb::EnterChatRoomAreaQuery {
+            room_id: "!area:d".into(),
+        }))
+        .await
+        .unwrap();
+    let answer = ia.expect(WAIT, answer_to(q)).await.unwrap();
+    assert!(matches!(answer, pb::answer_message::Answer::EnterChatRoomAreaAnswer(_)));
+    let seen = calls.lock().join("\n");
+    assert!(seen.contains("POST /_matrix/client/r0/rooms/!area:d/invite {\"user_id\":\"@a:d\"}"), "{seen}");
+    assert!(seen.contains("\"@a:d\":50"), "{seen}");
+    alice.send(M::LeaveChatRoomAreaMessage(pb::LeaveChatRoomAreaMessage { room_id: "!area:d".into() })).await.unwrap();
+    let kicked = || calls.lock().iter().filter(|c| c.contains("/kick") && c.contains("@a:d")).count();
+    let deadline = std::time::Instant::now() + WAIT;
+    while kicked() == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(kicked(), 1);
+
+    // Deleting the property: the room emptied of those not joined, then of the admin.
+    let r =
+        http.delete(format!("{server}/roomArea")).header("authorization", "ms").json(&renamed).send().await.unwrap();
+    assert_eq!(r.status(), 204);
+    let seen = calls.lock().join("\n");
+    assert!(seen.contains("\"user_id\":\"@gone:d\""), "{seen}");
+    assert!(seen.contains("kick {\"reason\":\"kick\",\"user_id\":\"@admin:d\"}"), "{seen}");
+}

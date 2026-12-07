@@ -1,0 +1,266 @@
+use crate::harness::*;
+use wa_server::config::{Config, Env};
+use wa_server::{AppState, router};
+
+#[tokio::test]
+async fn the_profile_pages_ask_the_provider_who_the_token_is() {
+    // A provider that knows one access token.
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", provider.local_addr().unwrap());
+    let doc = serde_json::json!({
+        "issuer": issuer, "authorization_endpoint": format!("{issuer}/auth"), "token_endpoint": format!("{issuer}/token"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"),
+    });
+    let app = axum::Router::new()
+        .route("/.well-known/openid-configuration", axum::routing::get(move || async move { axum::Json(doc) }))
+        .route(
+            "/userinfo",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                if headers["authorization"] != "Bearer good" {
+                    return Err(axum::http::StatusCode::UNAUTHORIZED);
+                }
+                Ok(axum::Json(
+                    serde_json::json!({"sub": "s", "email": "a@b.c", "name": "<b>Al</b>", "tags": ["admin", "x"]}),
+                ))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(provider, app).await });
+    let vars = [("SECRET_KEY", "test"), ("OPENID_CLIENT_ID", "c"), ("OPENID_CLIENT_ISSUER", issuer.as_str())];
+    let server = start_with(&vars).await.0;
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+    let page = http.get(format!("{server}/profile?accessToken=good")).send().await.unwrap().text().await.unwrap();
+    assert!(
+        page.contains("a@b.c")
+            && page.contains("admin, x")
+            && page.contains("&lt;b&gt;Al&lt;")
+            && page.contains(&issuer),
+        "{page}"
+    );
+    assert_eq!(http.get(format!("{server}/profile?accessToken=bad")).send().await.unwrap().status(), 500);
+
+    // Without an admin, the callback leads to that page.
+    let claims =
+        wa_server::jwt::Claims { identifier: "a@b.c".into(), access_token: Some("good".into()), ..Default::default() };
+    let token = wa_server::jwt::create("test", claims);
+    let r =
+        http.get(format!("{server}/profile-callback?token={token}&playUri=http://play.test/r")).send().await.unwrap();
+    assert_eq!(
+        (r.status().as_u16(), r.headers()["location"].to_str().unwrap()),
+        (302, "/profile?accessToken=good&playUri=http://play.test/r")
+    );
+    let r = http.get(format!("{server}/profile-callback?token=nope&playUri=x")).send().await.unwrap();
+    assert_eq!(r.status(), 500);
+}
+
+#[tokio::test]
+async fn only_the_page_service_worker_comes_from_the_front_container() {
+    let front = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let front_url = format!("http://{}", front.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|| async { "from the front" });
+    tokio::spawn(async move { axum::serve(front, app).await });
+    let server = start_with(&[("SECRET_KEY", "test"), ("ASSETS_INTERNAL_URL", front_url.as_str())]).await.0;
+    let get = |path: &'static str| {
+        let url = format!("{server}{path}");
+        async move { reqwest::get(url).await.unwrap() }
+    };
+    assert_eq!(get("/service-worker-prod.js").await.text().await.unwrap(), "from the front");
+    for gone in ["/service-worker-dev.js", "/notification-service-worker.js"] {
+        let r = get(gone).await;
+        assert_ne!(r.text().await.unwrap(), "from the front", "{gone}");
+    }
+}
+
+#[tokio::test]
+async fn the_manifest_uses_konclui_brand_and_server_json_contains_only_version() {
+    let server =
+        start_with(&[("SECRET_KEY", "test"), ("PUSHER_URL", "http://play.test"), ("SERVER_NAME", "Ours")]).await.0;
+    let http = reqwest::Client::new();
+    let r = http
+        .get(format!("{server}/manifest.json?url=http://play.test/_/global/maps.test/m.json"))
+        .header("Host", "play.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.headers()["content-type"], "application/manifest+json; charset=utf-8");
+    let m: serde_json::Value = r.json().await.unwrap();
+    assert_eq!((m["name"].as_str(), m["start_url"].as_str()), (Some("Koncluí"), Some("/_/global/maps.test/m.json")));
+    assert_eq!(m["icons"][0]["src"], "/static/images/konclui/icon-512x512.png");
+    assert_eq!(http.get(format!("{server}/manifest.json")).send().await.unwrap().status(), 400);
+    let card: serde_json::Value = http.get(format!("{server}/server.json")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(card, serde_json::json!({"version": "1.0.0-dev"}));
+}
+
+#[tokio::test]
+async fn an_openid_login_needs_a_signed_id_token_with_this_logins_nonce() {
+    // The provider signs its id_tokens with the client secret (HS256); `wrong` makes it send another nonce.
+    let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", provider.local_addr().unwrap());
+    let nonce = std::sync::Arc::new(parking_lot::Mutex::new((String::new(), false)));
+    let doc = serde_json::json!({
+        "issuer": issuer, "authorization_endpoint": format!("{issuer}/auth"), "token_endpoint": format!("{issuer}/token"),
+        "userinfo_endpoint": format!("{issuer}/userinfo"), "jwks_uri": format!("{issuer}/jwks"),
+    });
+    let (iss, n) = (issuer.clone(), nonce.clone());
+    let app = axum::Router::new()
+        .route("/.well-known/openid-configuration", axum::routing::get(move || async move { axum::Json(doc) }))
+        .route(
+            "/token",
+            axum::routing::post(move || {
+                let (iss, n) = (iss.clone(), n.clone());
+                async move {
+                    let (nonce, wrong) = n.lock().clone();
+                    let claims = serde_json::json!({"iss": iss, "aud": "c", "sub": "s", "exp": wa_server::jwt::now_secs() + 300,
+                        "nonce": if wrong { "other".to_owned() } else { nonce }});
+                    let id_token = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &jsonwebtoken::EncodingKey::from_secret(b"sec")).unwrap();
+                    axum::Json(serde_json::json!({"access_token": "good", "id_token": id_token, "token_type": "Bearer"}))
+                }
+            }),
+        )
+        .route("/userinfo", axum::routing::get(|| async { axum::Json(serde_json::json!({"sub": "s", "email": "a@b.c"})) }));
+    tokio::spawn(async move { axum::serve(provider, app).await });
+
+    let play = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play.local_addr().unwrap());
+    let vars = [
+        ("SECRET_KEY", "test"),
+        ("OPENID_CLIENT_ID", "c"),
+        ("OPENID_CLIENT_SECRET", "sec"),
+        ("OPENID_CLIENT_ISSUER", issuer.as_str()),
+        ("PUSHER_URL", server.as_str()),
+    ];
+    let config = Config::load(Env::new(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).unwrap();
+    let state = AppState::new(config);
+    tokio::spawn(async move { axum::serve(play, router(state)).await });
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let play_uri = format!("{server}/_/global/maps.test/m.json");
+
+    let login = || async {
+        let r = http.get(format!("{server}/login-screen")).query(&[("playUri", &play_uri)]).send().await.unwrap();
+        let location = reqwest::Url::parse(r.headers()["location"].to_str().unwrap()).unwrap();
+        let param = |k: &str| location.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap();
+        let cookies: Vec<String> = r
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .collect();
+        (param("state"), param("nonce"), cookies.join("; "))
+    };
+    let callback = |state: String, cookies: String| {
+        let http = http.clone();
+        let url = format!("{server}/openid-callback?code=x&state={state}");
+        async move { http.get(url).header("Cookie", cookies).send().await.unwrap() }
+    };
+
+    let (st, n, cookies) = login().await;
+    *nonce.lock() = (n.clone(), false);
+    let ok = callback(st, cookies.clone()).await;
+    assert_eq!(ok.status(), 302, "{:?}", ok.text().await);
+    assert!(ok.headers()["location"].to_str().unwrap().starts_with(&format!("{play_uri}?token=")));
+    // The verifier is sealed: not in clear in the cookie.
+    assert!(!cookies.contains(&n), "{cookies}");
+
+    // Another nonce, or a cookie the browser changed: refused.
+    let (st, n, cookies) = login().await;
+    *nonce.lock() = (n, true);
+    assert_eq!(callback(st.clone(), cookies.clone()).await.status(), 500);
+    let tampered = cookies.replacen("code_verifier=", "code_verifier=A", 1);
+    nonce.lock().1 = false;
+    assert_eq!(callback(st.clone(), tampered).await.status(), 500);
+    // Without the state cookie: refused too.
+    let no_state: Vec<&str> = cookies.split("; ").filter(|c| !c.starts_with("oidc_state=")).collect();
+    assert_eq!(callback(st, no_state.join("; ")).await.status(), 500);
+}
+
+/// A provider whose access tokens expire: only `fresh` is accepted, and the refresh token `r1` gets it, rotated to
+/// `r2`. It records what is revoked.
+#[tokio::test]
+async fn an_expired_openid_access_token_is_renewed_before_the_admin_call_with_fresh_claims_and_revoked_on_logout() {
+    let (issuer, revoked) = expiring_provider().await;
+    let (admin_url, seen) = fake_admin().await;
+    let vars = [
+        ("SECRET_KEY", "test"),
+        ("OPENID_CLIENT_ID", "c"),
+        ("OPENID_CLIENT_ISSUER", issuer.as_str()),
+        ("OPENID_ACCESS_TYPE", "offline"),
+        ("PUSHER_URL", "http://play.test"),
+    ];
+    let serve = |with_admin: bool| {
+        let config =
+            Config::load(Env::new(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).unwrap();
+        let mut state = AppState::new(config);
+        if with_admin {
+            state.admin = Some(wa_server::admin_api::AdminApi::with(
+                &admin_url,
+                "tok",
+                serde_json::json!({}),
+                reqwest::Client::new(),
+            ));
+        }
+        async move {
+            let play = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = format!("http://{}", play.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(play, router(state)).await });
+            server
+        }
+    };
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let play_uri = "http://play.test/_/global/maps.test/m.json";
+    let token = |refresh: Option<&str>| {
+        wa_server::jwt::create(
+            "test",
+            wa_server::jwt::Claims {
+                identifier: "a@b.c".into(),
+                access_token: Some("stale".into()),
+                username: Some("Old".into()),
+                tags: Some(vec!["admin".into()]),
+                encrypted_refresh_token: refresh.map(|r| wa_server::oidc::seal("test", r)),
+                ..Default::default()
+            },
+        )
+    };
+    let me = |server: String, token: String| {
+        let http = http.clone();
+        async move {
+            http.get(format!("{server}/me"))
+                .query(&[("token", token.as_str()), ("playUri", play_uri)])
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+
+    // The login asks Google-style providers for a refresh token.
+    let local = serve(false).await;
+    let login = http.get(format!("{local}/login-screen")).query(&[("playUri", play_uri)]).send().await.unwrap();
+    assert!(login.headers()["location"].to_str().unwrap().contains("access_type=offline"));
+
+    // Refused access token, no refresh token: the auth token is no good.
+    assert_eq!(me(local.clone(), token(None)).await.status(), 401);
+    // With one: renewed, and the new auth token carries the provider's current claims, not the old tags.
+    let r: serde_json::Value = me(local.clone(), token(Some("r1"))).await.json().await.unwrap();
+    let renewed = wa_server::jwt::verify("test", r["authToken"].as_str().unwrap()).unwrap();
+    assert_eq!(renewed.access_token.as_deref(), Some("fresh"));
+    assert_eq!((renewed.username.as_deref(), renewed.tags.clone()), (Some("New"), Some(vec!["member".to_owned()])));
+    assert_eq!(r["tags"], serde_json::json!(["member"]));
+    assert!(!renewed.encrypted_refresh_token.as_deref().unwrap().contains("r2"), "sealed, not in clear");
+
+    // With an admin, it gets the renewed access token, not the expired one.
+    let with_admin = serve(true).await;
+    let r = me(with_admin, token(Some("r1"))).await;
+    assert_eq!(r.status(), 200);
+    let asked = seen.lock().last().cloned().unwrap();
+    assert!(asked.contains("accessToken=fresh"), "{asked}");
+
+    // Logout revokes the access token and the (rotated) refresh token.
+    let renewed_token = wa_server::jwt::create("test", renewed);
+    let out = http
+        .get(format!("{local}/logout"))
+        .query(&[("playUri", play_uri), ("token", renewed_token.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 302);
+    assert_eq!(*revoked.lock(), ["token=fresh", "token=r2&token_type_hint=refresh_token"]);
+}

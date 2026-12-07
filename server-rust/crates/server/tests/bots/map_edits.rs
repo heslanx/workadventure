@@ -1,0 +1,1092 @@
+use crate::harness::*;
+use std::time::Duration;
+use wa_bot::{Incoming, Sub, Top};
+use wa_proto::messages as pb;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn map_edits_reach_the_room_and_the_file_and_an_upload_resets_them() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-maps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = r#"{"version":"1.0.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(dir.join("maps/t.wam"), wam).unwrap();
+    std::fs::write(dir.join("maps/old.png"), "x").unwrap();
+    let (server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("ENABLE_BASIC_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_USER", "john"),
+        ("AUTHENTICATION_PASSWORD", "pw"),
+    ])
+    .await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (_bob, mut ib) = bot(&server, room, "Bob", 3000, 3000).await;
+
+    // A created area comes back to everyone, the sender included, under its id.
+    let area = pb::CreateAreaMessage {
+        id: "area-1".into(),
+        x: 32,
+        y: 64,
+        width: 96,
+        height: 64,
+        name: String::new(),
+        properties: vec![],
+        modify_server_data: None,
+    };
+    alice.send(edit("cmd-1", E::CreateAreaMessage(area.clone()))).await.unwrap();
+    for inbox in [&mut ia, &mut ib] {
+        inbox.expect(WAIT, |m| edit_echo(m).filter(|c| c.id == "cmd-1").map(|_| ())).await.unwrap();
+    }
+    // A refused command (the area exists): an error, to the sender only.
+    alice.send(edit("cmd-2", E::CreateAreaMessage(area))).await.unwrap();
+    let error = ia
+        .expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == "cmd-2").and_then(|c| {
+                match c.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::ErrorCommandMessage(e) => Some(e.reason.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert!(error.contains("Could not execute CreateArea"), "{error}");
+    assert!(ib.seen().iter().all(|m| edit_echo(m).is_none_or(|c| c.id != "cmd-2")));
+
+    // The file is saved, migrated, with the area; served with CORS, a missing one is a 404.
+    let http = reqwest::Client::new();
+    let mut saved = serde_json::Value::Null;
+    for _ in 0..50 {
+        let r = http.get(format!("{maps}/maps/t.wam")).send().await.unwrap();
+        assert_eq!(r.headers()["access-control-allow-origin"], "*");
+        saved = r.json().await.unwrap();
+        if saved["lastCommandId"] == "cmd-1" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(saved["version"], "2.1.0");
+    assert_eq!(saved["areas"][0]["id"], "area-1");
+    assert_eq!(saved["areas"][0]["visible"], true);
+    let missing = http.get(format!("{maps}/maps/nope.wam")).send().await.unwrap();
+    assert_eq!(missing.status(), 404);
+
+    // Upload: refused without credentials; with them, the directory is replaced and the room told to reload.
+    let zip = zip_of(&[
+        ("maps/t.tmj", r#"{"properties":[{"name":"mapName","type":"string","value":"T"}]}"#),
+        ("maps/u.wam", wam),
+    ]);
+    let mut body = b"--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.zip\"\r\n\r\n".to_vec();
+    body.extend_from_slice(&zip);
+    body.extend_from_slice(b"\r\n--XyZ--\r\n");
+    let post = |auth: bool| {
+        let request = http
+            .post(format!("{maps}/upload"))
+            .header("content-type", "multipart/form-data; boundary=XyZ")
+            .body(body.clone());
+        if auth { request.basic_auth("john", Some("pw")) } else { request }
+    };
+    assert_eq!(post(false).send().await.unwrap().status(), 401);
+    let uploaded = post(true).send().await.unwrap();
+    assert_eq!(uploaded.status(), 200, "{:?}", uploaded.text().await);
+    ia.expect(WAIT, |m| matches!(m, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(())).await.unwrap();
+    assert!(!dir.join("maps/old.png").exists());
+    assert!(dir.join("maps/u.wam").exists());
+    // t.wam came without its map's new WAM: its edits survive the reset.
+    let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("maps/t.wam")).unwrap()).unwrap();
+    assert_eq!(kept["areas"][0]["id"], "area-1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_room_goes_on_during_a_slow_upload_and_the_edits_keep_their_order() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = r#"{"version":"1.0.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(dir.join("maps/t.wam"), wam).unwrap();
+    let (server, _maps, state) = start_state(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut alice, _ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (_bob, mut ib) = bot(&server, room, "Bob", 200, 200).await;
+    let a = alice.user_id;
+
+    // The disk hangs: the custom entity cannot be written.
+    let disk = state.storage.hold_writes().await;
+    let upload = pb::UploadEntityMessage {
+        file: vec![1, 2, 3].into(),
+        id: "entity-1".into(),
+        name: "Lamp".into(),
+        image_path: "lamp.png".into(),
+        ..Default::default()
+    };
+    alice.send(edit("cmd-upload", E::UploadEntityMessage(upload))).await.unwrap();
+    let area = pb::CreateAreaMessage { id: "area-1".into(), x: 0, y: 0, width: 32, height: 32, ..Default::default() };
+    alice.send(edit("cmd-area", E::CreateAreaMessage(area))).await.unwrap();
+    // Meanwhile the room still delivers moves.
+    alice.move_to(130, 100, true, SCREEN).await.unwrap();
+    ib.expect(WAIT, |m| match m {
+        Incoming::Sub(Sub::UserMovedMessage(u)) if u.user_id == a && u.position.as_ref()?.x == 130 => Some(()),
+        _ => None,
+    })
+    .await
+    .unwrap();
+    assert!(ib.seen().iter().all(|m| edit_echo(m).is_none()), "no edit may pass the one waiting for the disk");
+
+    // The disk comes back: the upload, then the area, in that order, owner set by the server.
+    drop(disk);
+    let ids = ib
+        .expect(WAIT, {
+            let mut ids = Vec::new();
+            move |m| {
+                ids.extend(edit_echo(m).map(|c| c.id.clone()));
+                (ids.len() == 2).then(|| ids.clone())
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids, ["cmd-upload", "cmd-area"]);
+    let owner = ib.seen().iter().find_map(|m| match edit_echo(m)?.edit_map_message.as_ref()?.message.as_ref()? {
+        E::UploadEntityMessage(u) => u.owner_id.clone(),
+        _ => None,
+    });
+    assert!(owner.is_some_and(|o| !o.is_empty()));
+    assert!(dir.join("assets/entities/lamp.png").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn post_to_a_private_file_requires_authentication() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-private-post-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("private/files")).unwrap();
+    std::fs::write(dir.join("private/files/secret.pdf"), b"private document").unwrap();
+    let (_server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "expected-token"),
+    ])
+    .await;
+
+    let response = reqwest::Client::new().post(format!("{maps}/private/files/secret.pdf")).send().await.unwrap();
+    assert_eq!(response.status(), 401);
+
+    let encoded = reqwest::Client::new().post(format!("{maps}/%70rivate/files/secret.pdf")).send().await.unwrap();
+    assert_eq!(encoded.status(), 401);
+
+    let allowed = reqwest::Client::new()
+        .post(format!("{maps}/private/files/secret.pdf"))
+        .bearer_auth("expected-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(allowed.status(), 405);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_upload_without_editor_access_is_refused_to_its_sender_only_and_writes_nothing() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-upload-rights-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = r#"{"version":"1.0.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(dir.join("maps/t.wam"), wam).unwrap();
+    let (server, _maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("MAP_EDITOR_ALLOW_ALL_USERS", "false"),
+    ])
+    .await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut vera, mut iv) = bot(&server, room, "Vera", 100, 100).await;
+    let (_bob, mut ib) = bot(&server, room, "Bob", 200, 200).await;
+    let refusal = |id: &'static str| {
+        move |m: &Incoming| {
+            edit_echo(m).filter(|c| c.id == id).and_then(|c| match c.edit_map_message.as_ref()?.message.as_ref()? {
+                E::ErrorCommandMessage(e) => Some(e.reason.clone()),
+                _ => None,
+            })
+        }
+    };
+
+    let entity = pb::UploadEntityMessage {
+        file: vec![1, 2, 3].into(),
+        id: "entity-1".into(),
+        name: "Lamp".into(),
+        image_path: "lamp.png".into(),
+        ..Default::default()
+    };
+    vera.send(edit("cmd-entity", E::UploadEntityMessage(entity))).await.unwrap();
+    let file = pb::UploadFileMessage {
+        id: "file-1".into(),
+        name: "doc.pdf".into(),
+        property_id: "p".into(),
+        file: vec![1].into(),
+        ..Default::default()
+    };
+    vera.send(edit("cmd-file", E::UploadFileMessage(file))).await.unwrap();
+    for id in ["cmd-entity", "cmd-file"] {
+        let reason = iv.expect(WAIT, refusal(id)).await.unwrap();
+        assert!(reason.contains("not allowed to upload"), "{reason}");
+    }
+    // The delete of an entity already gone still goes to everyone; the uploads before it reached nobody but her.
+    vera.send(edit("cmd-delete", E::DeleteEntityMessage(pb::DeleteEntityMessage { id: "none".into() }))).await.unwrap();
+    ib.expect(WAIT, |m| edit_echo(m).filter(|c| c.id == "cmd-delete").map(|_| ())).await.unwrap();
+    assert!(ib.seen().iter().all(|m| edit_echo(m).is_none_or(|c| c.id == "cmd-delete")));
+    assert!(!dir.join("assets/entities/lamp.png").exists());
+    assert!(!dir.join("private/files/doc-p.pdf").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unauthorized_area_edit_does_not_call_its_resource_url() {
+    use pb::edit_map_message::Message as E;
+
+    let calls = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let app = axum::Router::new().fallback(
+        move |axum::extract::OriginalUri(uri): axum::extract::OriginalUri, request: axum::extract::Request| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().push(format!("{} {}", request.method(), uri.path()));
+                axum::Json(serde_json::json!({}))
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resource_base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let dir = std::env::temp_dir().join(format!("wa-rust-area-rights-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::create_dir_all(dir.join("private/files")).unwrap();
+    std::fs::write(dir.join("private/files/doc-original.pdf"), b"original").unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let (server, _) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("MAP_EDITOR_ALLOW_ALL_USERS", "false"),
+        ("WHITELISTED_RESOURCE_URLS", &resource_base),
+    ])
+    .await;
+    let (mut alice, mut inbox) = bot(&server, "http://play.test/~/maps/t.wam", "Alice", 100, 100).await;
+    let property = serde_json::json!({
+        "id": "room",
+        "type": "matrixRoomPropertyData",
+        "shouldOpenAutomatically": true,
+        "displayName": "Private room",
+        "resourceUrl": format!("{resource_base}/roomArea"),
+        "serverData": {}
+    });
+    let copied_file = serde_json::json!({
+        "id": "copy",
+        "type": "openFile",
+        "name": "doc.pdf",
+        "link": "http://maps.test/private/files/doc-original.pdf",
+        "newTab": true
+    });
+    let area = pb::CreateAreaMessage {
+        id: "unauthorized-area".into(),
+        properties: vec![wa_server::wire::json_to(&property), wa_server::wire::json_to(&copied_file)],
+        ..Default::default()
+    };
+
+    alice.send(edit("cmd-denied-area", E::CreateAreaMessage(area))).await.unwrap();
+    let reason = inbox
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-denied-area").and_then(|command| {
+                match command.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::ErrorCommandMessage(error) => Some(error.reason.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert!(reason.contains("not allowed to edit the map"), "{reason}");
+    assert!(calls.lock().is_empty(), "external resource calls: {:?}", *calls.lock());
+    assert!(!dir.join("private/files/doc-copy.pdf").exists());
+
+    alice.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_update_to_a_missing_area_is_not_replayed_or_call_its_resource_url() {
+    use futures_util::StreamExt;
+    use pb::edit_map_message::Message as E;
+    use prost::Message as _;
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let (resource_server, calls) = fake_synapse().await;
+    let dir = std::env::temp_dir().join(format!("wa-rust-missing-area-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let (server, _) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("MAP_EDITOR_ALLOW_ALL_USERS", "false"),
+        ("WHITELISTED_RESOURCE_URLS", &resource_server),
+    ])
+    .await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut alice, mut inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let property = serde_json::json!({
+        "id": "room",
+        "type": "matrixRoomPropertyData",
+        "shouldOpenAutomatically": true,
+        "displayName": "Orphan room",
+        "resourceUrl": format!("{resource_server}/roomArea"),
+        "serverData": {}
+    });
+    let update = pb::ModifyAreaMessage {
+        id: "missing-area".into(),
+        properties: vec![wa_server::wire::json_to(&property)],
+        modify_properties: Some(true),
+        ..Default::default()
+    };
+
+    alice.send(edit("cmd-missing-area", E::ModifyAreaMessage(update))).await.unwrap();
+    let refusal = inbox
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-missing-area").and_then(|command| {
+                match command.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::ErrorCommandMessage(error) => Some(error.reason.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(refusal, "WAM edit completed without a revision claim");
+    assert!(calls.lock().is_empty(), "external resource calls: {:?}", *calls.lock());
+
+    let token: serde_json::Value =
+        reqwest::Client::new().post(format!("{server}/anonymLogin")).send().await.unwrap().json().await.unwrap();
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    query
+        .append_pair("roomId", room)
+        .append_pair("characterTextureIds", "male1")
+        .append_pair("version", "dev")
+        .append_pair("chatID", "")
+        .append_pair("roomName", "")
+        .append_pair("cameraState", "false")
+        .append_pair("microphoneState", "false")
+        .append_pair("tabId", "missing-area-replay-tab")
+        .append_pair("connectionId", "missing-area-replay-connection");
+    let url = format!("{}/ws/room?{}", server.replacen("http", "ws", 1), query.finish());
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", HeaderValue::from_str(token["authToken"].as_str().unwrap()).unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let WsMessage::Binary(bytes) = tokio::time::timeout(WAIT, socket.next()).await.unwrap().unwrap().unwrap() else {
+        panic!("the server must send RoomConnected before any join request");
+    };
+    let connected = pb::PusherToFrontWebSocketMessage::decode(bytes).unwrap();
+    let replayed = match connected.message.and_then(|message| message.message) {
+        Some(Top::RoomConnectedMessage(connected)) => {
+            connected.edit_map_commands_array_message.map_or_else(Vec::new, |commands| commands.edit_map_commands)
+        }
+        other => panic!("expected RoomConnected, got {other:?}"),
+    };
+    assert!(
+        replayed.iter().all(|command| command.id != "cmd-missing-area"),
+        "a refused missing-area edit must not appear in replay history"
+    );
+
+    alice.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn moving_a_wam_ends_source_rooms_and_refreshes_destination_rooms() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-move-wam-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/source.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./source.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("maps/source.tmj"), r#"{"properties":[]}"#).unwrap();
+    let (server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+    ])
+    .await;
+    let (_source, mut source_inbox) = bot(&server, "http://play.test/~/maps/source.wam", "Source", 100, 100).await;
+    let (_destination, mut destination_inbox) =
+        bot(&server, "http://play.test/~/maps/destination.wam", "Destination", 100, 100).await;
+    destination_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Sub(Sub::ErrorMessage(_))).then_some(()))
+        .await
+        .unwrap();
+
+    let moved = reqwest::Client::new()
+        .post(format!("{maps}/move"))
+        .bearer_auth("t")
+        .json(&serde_json::json!({"source": "maps/source.wam", "destination": "maps/destination.wam"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(moved.status(), 200);
+    source_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::DeleteMapMessage(_))).then_some(()))
+        .await
+        .unwrap();
+    destination_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(()))
+        .await
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn copying_a_wam_refreshes_an_active_destination_room() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-copy-wam-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/source.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./source.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("maps/source.tmj"), r#"{"properties":[]}"#).unwrap();
+    let (server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+    ])
+    .await;
+    let (mut source, mut source_inbox) = bot(&server, "http://play.test/~/maps/source.wam", "Source", 100, 100).await;
+    let (destination, mut destination_inbox) =
+        bot(&server, "http://play.test/~/maps/destination.wam", "Destination", 100, 100).await;
+    destination_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Sub(Sub::ErrorMessage(_))).then_some(()))
+        .await
+        .unwrap();
+
+    let copied = reqwest::Client::new()
+        .post(format!("{maps}/copy"))
+        .bearer_auth("t")
+        .json(&serde_json::json!({"source": "maps/source.wam", "destination": "maps/destination.wam"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(copied.status(), 201);
+    destination_inbox
+        .expect(WAIT, |message| matches!(message, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(()))
+        .await
+        .unwrap();
+
+    let area = pb::CreateAreaMessage { id: "source-area".into(), width: 32, height: 32, ..Default::default() };
+    source.send(edit("cmd-source-after-copy", E::CreateAreaMessage(area))).await.unwrap();
+    source_inbox
+        .expect(WAIT, |message| edit_echo(message).filter(|command| command.id == "cmd-source-after-copy").map(|_| ()))
+        .await
+        .unwrap();
+    let source_path = dir.join("maps/source.wam");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let wam: serde_json::Value = serde_json::from_slice(&std::fs::read(&source_path).unwrap()).unwrap();
+            if wam["areas"].as_array().is_some_and(|areas| areas.iter().any(|area| area["id"] == "source-area")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    source.close().await;
+    destination.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_url_reopen_uses_cached_wam_while_its_save_is_pending() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-wam-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let room = "http://play.test/~/maps/t.wam";
+    let (server, _, state) = start_state(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await;
+    let (mut alice, mut inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let held = state.storage.hold_writes().await;
+
+    let area = pb::CreateAreaMessage { id: "area-cache".into(), width: 32, height: 32, ..Default::default() };
+    alice.send(edit("cmd-cache", E::CreateAreaMessage(area))).await.unwrap();
+    inbox
+        .expect(WAIT, |message| edit_echo(message).filter(|command| command.id == "cmd-cache").map(|_| ()))
+        .await
+        .unwrap();
+    alice.close().await;
+    tokio::time::timeout(WAIT, async {
+        while state.rooms.get(room).is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (reopened, _) = tokio::time::timeout(Duration::from_millis(500), bot(&server, room, "Alice again", 100, 100))
+        .await
+        .expect("same-URL reopen should use the in-memory map while disk save is held");
+    drop(held);
+    reopened.close().await;
+    let wam_path = dir.join("maps/t.wam");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let wam: serde_json::Value = serde_json::from_slice(&std::fs::read(&wam_path).unwrap()).unwrap();
+            if wam["areas"].as_array().is_some_and(|areas| areas.iter().any(|area| area["id"] == "area-cache")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_local_url_edits_are_refused_and_reloaded_from_the_shared_file() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-stale-wam-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await
+    .0;
+    let (mut alice, mut ia) = bot(&server, "http://play.test/~/maps/t.wam", "Alice", 100, 100).await;
+    let (mut bob, mut ib) = bot(&server, "http://play.test/~/maps/t.wam?tenant=one", "Bob", 100, 100).await;
+    let area =
+        |id: &str| pb::CreateAreaMessage { id: id.into(), x: 32, y: 64, width: 96, height: 64, ..Default::default() };
+
+    alice.send(edit("cmd-base-area", E::CreateAreaMessage(area("area-base")))).await.unwrap();
+    ia.expect(WAIT, |message| edit_echo(message).filter(|command| command.id == "cmd-base-area").map(|_| ()))
+        .await
+        .unwrap();
+    bob.send(edit("cmd-stale-area", E::CreateAreaMessage(area("area-stale")))).await.unwrap();
+    let refusal = ib
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-stale-area").and_then(|command| {
+                match command.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::ErrorCommandMessage(error) => Some(error.reason.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(refusal, "The map changed while you were editing it. Try again.");
+
+    let wam_path = dir.join("maps/t.wam");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let wam: serde_json::Value = serde_json::from_slice(&std::fs::read(&wam_path).unwrap()).unwrap();
+            if wam["areas"].as_array().is_some_and(|areas| areas.iter().any(|area| area["id"] == "area-base")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    bob.send(edit("cmd-same-room-retry", E::CreateAreaMessage(area("area-same-room-retry")))).await.unwrap();
+    let retry_result = ib
+        .expect(WAIT, |message| {
+            edit_echo(message).filter(|command| command.id == "cmd-same-room-retry").and_then(|command| {
+                command.edit_map_message.as_ref()?.message.as_ref().map(|message| match message {
+                    E::ErrorCommandMessage(error) => Err(error.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(retry_result, Ok(()), "a stale room should accept an edit after reloading the shared WAM");
+
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let wam: serde_json::Value = serde_json::from_slice(&std::fs::read(&wam_path).unwrap()).unwrap();
+            let areas = wam["areas"].as_array().unwrap();
+            if areas.iter().any(|area| area["id"] == "area-base")
+                && areas.iter().any(|area| area["id"] == "area-same-room-retry")
+            {
+                assert_eq!(areas.len(), 2);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_dir(dir.join("maps")).unwrap().count(), 1);
+
+    alice.close().await;
+    bob.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn distinct_local_url_hosts_and_queries_get_distinct_wam_locks() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-local-wam-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let server = start_with(&[("SECRET_KEY", "test"), ("STORAGE_DIRECTORY", dir.to_str().unwrap())]).await.0;
+
+    let (base, _) = bot(&server, "http://play.test/~/maps/t.wam", "Base", 100, 100).await;
+    let (queried, _) = tokio::time::timeout(
+        Duration::from_secs(2),
+        bot(&server, "http://play.test/~/maps/t.wam?tenant=one", "Query", 100, 100),
+    )
+    .await
+    .expect("a distinct query must not wait for the base URL's WAM lock");
+    let (hosted, _) =
+        tokio::time::timeout(Duration::from_secs(2), bot(&server, "http://other.test/~/maps/t.wam", "Host", 100, 100))
+            .await
+            .expect("a distinct host must not wait for the base URL's WAM lock");
+
+    base.close().await;
+    queried.close().await;
+    hosted.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_editor_files_of_a_world_stay_in_its_folder() {
+    // 8bc544ce0f, and USE_DOMAIN_NAME_IN_PATH: map-storage serves a world's files from the folder of its host, so
+    // the editor writes and deletes them there, never at the root shared by every world.
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-world-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let world = dir.join("acme.maps.test");
+    std::fs::create_dir_all(world.join("maps")).unwrap();
+    let wam = r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(world.join("maps/t.wam"), wam).unwrap();
+    let (server, _maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("USE_DOMAIN_NAME_IN_PATH", "true"),
+        ("PUBLIC_MAP_STORAGE_URL", "http://acme.maps.test"),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await;
+    let (mut alice, mut ia) = bot(&server, "http://play.test/~/maps/t.wam", "Alice", 100, 100).await;
+    let mut send = async |id: &'static str, message: E| {
+        alice.send(edit(id, message)).await.unwrap();
+        ia.expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == id).map(|c| match c.edit_map_message.as_ref()?.message.as_ref()? {
+                E::ErrorCommandMessage(e) => Some(e.reason.clone()),
+                _ => None,
+            })
+        })
+        .await
+        .unwrap()
+    };
+    let file = |property_id: &str| pb::UploadFileMessage {
+        id: "file".into(),
+        name: "doc.pdf".into(),
+        property_id: property_id.into(),
+        file: vec![1].into(),
+        ..Default::default()
+    };
+    assert_eq!(send("cmd-file", E::UploadFileMessage(file("p"))).await, None);
+    let entity = pb::UploadEntityMessage {
+        file: vec![1].into(),
+        id: "entity-1".into(),
+        name: "Lamp".into(),
+        image_path: "lamp.png".into(),
+        ..Default::default()
+    };
+    assert_eq!(send("cmd-entity", E::UploadEntityMessage(entity)).await, None);
+    assert!(world.join("private/files/doc-p.pdf").exists());
+    assert!(world.join("assets/entities/lamp.png").exists() && world.join("assets/entities/entities.json").exists());
+    assert!(!dir.join("private").exists() && !dir.join("assets").exists());
+
+    // A property id that climbs into another world's folder is refused.
+    let reason = send("cmd-escape", E::UploadFileMessage(file("/../../globex.maps.test/x"))).await;
+    assert!(reason.is_some_and(|r| r.contains("Invalid property id")));
+    assert!(!dir.join("globex.maps.test").exists());
+
+    // Deleting the area that holds the file removes it from the world's folder.
+    let property = serde_json::json!({"id": "p", "type": "openFile", "name": "doc.pdf", "newTab": false,
+        "link": "http://acme.maps.test/private/files/doc-p.pdf"});
+    let area = pb::CreateAreaMessage {
+        id: "library".into(),
+        width: 32,
+        height: 32,
+        properties: vec![wa_server::wire::json_to(&property)],
+        ..Default::default()
+    };
+    assert_eq!(send("cmd-area", E::CreateAreaMessage(area)).await, None);
+    let delete = pb::DeleteAreaMessage { id: "library".into() };
+    assert_eq!(send("cmd-delete", E::DeleteAreaMessage(delete)).await, None);
+    let gone = async {
+        while world.join("private/files/doc-p.pdf").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, gone).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_uploaded_sound_is_a_public_map_asset_that_firefox_can_play() {
+    // 95f0b95567: "play audio" sounds go to assets/sounds, served without a token, with an audio type and ranges.
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-sounds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(dir.join("maps/t.wam"), wam).unwrap();
+    let (server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await;
+    let (mut alice, mut ia) = bot(&server, "http://play.test/~/maps/t.wam", "Alice", 100, 100).await;
+    let mut send = async |id: &'static str, message: E| {
+        alice.send(edit(id, message)).await.unwrap();
+        ia.expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == id).map(|c| match c.edit_map_message.as_ref()?.message.as_ref()? {
+                E::ErrorCommandMessage(e) => Some(e.reason.clone()),
+                _ => None,
+            })
+        })
+        .await
+        .unwrap()
+    };
+    let id = "0b8e3b9e-4f0a-4c1e-9d5b-2a6f1c7e8d90";
+    let upload = |name: &str, kind: i32| pb::UploadFileMessage {
+        id: "file".into(),
+        name: name.into(),
+        property_id: id.into(),
+        kind,
+        file: (0..10u8).collect::<Vec<_>>().into(),
+        ..Default::default()
+    };
+    let (document, sound_kind) = (pb::UploadedFileKind::Document as i32, pb::UploadedFileKind::Sound as i32);
+    assert_eq!(send("cmd-sound", E::UploadFileMessage(upload("test-sound.mp3", sound_kind))).await, None);
+    let sound = format!("assets/sounds/test-sound-{id}.mp3");
+    assert!(dir.join(&sound).exists());
+    // e2c5f174df: a format the kind does not accept, and a kind this version does not know, are refused.
+    for (cmd, name, kind) in [
+        ("cmd-mp3-as-document", "a.mp3", document),
+        ("cmd-pdf-as-sound", "a.pdf", sound_kind),
+        ("cmd-unknown-kind", "a.mp3", 42),
+    ] {
+        let refused = send(cmd, E::UploadFileMessage(upload(name, kind))).await;
+        assert!(refused.is_some_and(|r| r.contains("Unsupported file") || r.contains("Unknown kind")), "{cmd}");
+    }
+    assert!(!dir.join("private").exists());
+    assert_eq!(std::fs::read_dir(dir.join("assets/sounds")).unwrap().count(), 1);
+
+    // No token: a sound is played by everyone the map broadcasts it to.
+    let http = reqwest::Client::new();
+    let whole = http.get(format!("{maps}/{sound}")).send().await.unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.headers()["content-type"], "audio/mpeg");
+    assert_eq!(whole.headers()["accept-ranges"], "bytes");
+    assert_eq!(whole.bytes().await.unwrap().len(), 10);
+    let part = http.get(format!("{maps}/{sound}")).header("range", "bytes=2-4").send().await.unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], "bytes 2-4/10");
+    assert_eq!(part.bytes().await.unwrap().as_ref(), [2, 3, 4]);
+    let past = http.get(format!("{maps}/{sound}")).header("range", "bytes=10-").send().await.unwrap();
+    assert_eq!(past.status(), 416);
+    assert_eq!(past.headers()["content-range"], "bytes */10");
+
+    // Swapped for a URL, the uploaded sound goes.
+    let property = |name: Option<&str>| {
+        let mut p = serde_json::json!({"id": id, "type": "playAudio", "audioLink": format!("{maps}/{sound}")});
+        if let Some(name) = name {
+            p["audioName"] = name.into();
+        }
+        wa_server::wire::json_to(&p)
+    };
+    let area = |properties| pb::CreateAreaMessage {
+        id: "hall".into(),
+        width: 32,
+        height: 32,
+        properties,
+        ..Default::default()
+    };
+    assert_eq!(send("cmd-area", E::CreateAreaMessage(area(vec![property(Some("test-sound.mp3"))]))).await, None);
+    let modify = pb::ModifyAreaMessage {
+        id: "hall".into(),
+        properties: vec![property(None)],
+        modify_properties: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(send("cmd-url", E::ModifyAreaMessage(modify)).await, None);
+    let gone = async {
+        while dir.join(&sound).exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(WAIT, gone).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn map_storage_serves_with_and_without_path_prefix_and_the_protocol_hash_is_exposed() {
+    let (server, maps) =
+        start_with(&[("SECRET_KEY", "test"), ("PATH_PREFIX", "/map-storage/"), ("API_VERSION_HASH", "d2d82672")]).await;
+    let http = reqwest::Client::new();
+    assert_eq!(http.get(format!("{maps}/map-storage/ping")).send().await.unwrap().status(), 200);
+    // The proxy usually strips the prefix (contrib/docker/tests/docker-compose.server.yaml).
+    assert_eq!(http.get(format!("{maps}/ping")).send().await.unwrap().status(), 200);
+    let version = http.get(format!("{server}/api-version")).send().await.unwrap();
+    assert_eq!(version.text().await.unwrap(), "d2d82672");
+}
+
+/// A fake admin: who may enter (A3), the maps (A2), and the queries it was sent.
+#[tokio::test]
+async fn a_wam_patch_is_read_like_body_parser_reads_json() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-patch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+        ("BODY_PARSER_JSON_SIZE_LIMIT", "1kb"),
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let wam = r#"{"version":"2.1.0","mapUrl":"./m.tmj","areas":[],"entities":{},"entityCollections":[],"metadata":{"name":"a"}}"#;
+    let put =
+        http.put(format!("{maps}/m.wam")).bearer_auth("t").header("content-type", "application/octet-stream").body(wam);
+    assert!(put.send().await.unwrap().status().is_success());
+    let patch = |ty: &'static str, body: String| {
+        http.patch(format!("{maps}/m.wam")).bearer_auth("t").header("content-type", ty).body(body).send()
+    };
+    let ops = r#"[{"op":"replace","path":"/metadata/name","value":"b"}]"#.to_owned();
+    assert_eq!(patch("application/json-patch+json", ops.clone()).await.unwrap().status(), 200);
+    assert_eq!(patch("application/json; charset=utf-8", ops.clone()).await.unwrap().status(), 200);
+    // Another type is not read: no patch.
+    assert_eq!(patch("text/plain", ops).await.unwrap().status(), 400);
+    let big = format!(r#"[{{"op":"replace","path":"/metadata/name","value":"{}"}}]"#, "x".repeat(2048));
+    assert_eq!(patch("application/json", big).await.unwrap().status(), 413);
+    let invalid = patch("application/json", "\"a string\"".into()).await.unwrap();
+    assert_eq!(invalid.status(), 400);
+    assert_eq!(invalid.text().await.unwrap(), "Invalid JSON body");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn zip_validation_finishes_while_storage_writes_are_held() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-zip-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_server, maps, state) = start_state(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+    ])
+    .await;
+    let held = state.storage.hold_writes().await;
+    let zip = zip_of(&[("maps/bad.wam", "[]")]);
+    let mut body = b"--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.zip\"\r\n\r\n".to_vec();
+    body.extend_from_slice(&zip);
+    body.extend_from_slice(b"\r\n--XyZ--\r\n");
+    let response = tokio::time::timeout(
+        Duration::from_millis(500),
+        reqwest::Client::new()
+            .post(format!("{maps}/upload"))
+            .bearer_auth("t")
+            .header("content-type", "multipart/form-data; boundary=XyZ")
+            .body(body)
+            .send(),
+    )
+    .await
+    .expect("ZIP parsing and validation must not wait for the global storage write lock")
+    .unwrap();
+    assert_eq!(response.status(), 400);
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wam_patches_apply_to_the_latest_file() {
+    let dir = std::env::temp_dir().join(format!("wa-rust-patch-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (_server, maps, state) = start_state(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let initial = r#"{"version":"2.1.0","mapUrl":"./m.tmj","areas":[],"entities":{},"entityCollections":[],"metadata":{"left":"old-left","right":"old-right"}}"#;
+    assert!(
+        http.put(format!("{maps}/m.wam"))
+            .bearer_auth("t")
+            .header("content-type", "application/octet-stream")
+            .body(initial)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+
+    let held = state.storage.hold_writes().await;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(3));
+    let send_patch = |field: &'static str, value: &'static str| {
+        let barrier = barrier.clone();
+        let client = http.clone();
+        let url = format!("{maps}/m.wam");
+        async move {
+            let body = serde_json::to_vec(&serde_json::json!([
+                {"op": "replace", "path": format!("/metadata/{field}"), "value": value}
+            ]))
+            .unwrap();
+            let stream = futures_util::stream::once(async move {
+                barrier.wait().await;
+                Ok::<_, std::io::Error>(body)
+            });
+            client
+                .patch(url)
+                .bearer_auth("t")
+                .header("content-type", "application/json")
+                .body(reqwest::Body::wrap_stream(stream))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let left = tokio::spawn(send_patch("left", "updated-left"));
+    let right = tokio::spawn(send_patch("right", "updated-right"));
+    barrier.wait().await;
+    drop(held);
+    let (left, right) = tokio::join!(left, right);
+    assert_eq!(left.unwrap().status(), 200);
+    assert_eq!(right.unwrap().status(), 200);
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("m.wam")).unwrap()).unwrap();
+    assert_eq!(saved["metadata"]["left"], "updated-left");
+    assert_eq!(saved["metadata"]["right"], "updated-right");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copied_area_gets_its_own_uploaded_file() {
+    use pb::edit_map_message::Message as E;
+    let dir = std::env::temp_dir().join(format!("wa-rust-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::create_dir_all(dir.join("private/files")).unwrap();
+    let wam = r#"{"version":"1.0.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#;
+    std::fs::write(dir.join("maps/c.wam"), wam).unwrap();
+    std::fs::write(dir.join("private/files/report-orig.pdf"), "pdf").unwrap();
+    let (server, _) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+    ])
+    .await;
+    let (mut alice, mut ia) = bot(&server, "http://play.test/~/maps/c.wam", "Alice", 100, 100).await;
+    let file = |id: &str| {
+        wa_server::wire::json_to(&serde_json::json!({"id": id, "type": "openFile", "name": "report.pdf",
+            "link": "http://maps.test/private/files/report-orig.pdf", "newTab": true, "hideButtonLabel": true}))
+    };
+    let area = pb::CreateAreaMessage {
+        id: "copy".into(),
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 32,
+        name: String::new(),
+        properties: vec![file("copied"), file("orig")],
+        modify_server_data: None,
+    };
+    alice.send(edit("cmd-copy", E::CreateAreaMessage(area))).await.unwrap();
+    let echo = ia
+        .expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == "cmd-copy").and_then(|c| {
+                match c.edit_map_message.as_ref()?.message.as_ref()? {
+                    E::CreateAreaMessage(a) => Some(a.clone()),
+                    _ => None,
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(echo.modify_server_data, Some(true));
+    let links: Vec<String> = echo
+        .properties
+        .iter()
+        .map(|p| wa_server::wire::json_from(p)["link"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        links,
+        ["http://maps.test/private/files/report-copied.pdf", "http://maps.test/private/files/report-orig.pdf"]
+    );
+    assert_eq!(std::fs::read(dir.join("private/files/report-copied.pdf")).unwrap(), b"pdf");
+}

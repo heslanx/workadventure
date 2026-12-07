@@ -1,0 +1,572 @@
+use crate::harness::*;
+use std::collections::HashSet;
+use std::time::Duration;
+use wa_bot::{Incoming, Sub, Top};
+use wa_proto::messages as pb;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn denied_move_keeps_the_last_forwarded_position_and_applies_its_viewport() {
+    let server = start_with(&[("SECRET_KEY", "test")]).await.0;
+    let room = "http://play.test/_/global/maps.test/move-limiter.json";
+    let (mut alice, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut bob_inbox) = bot(&server, room, "Bob", 400, 100).await;
+    let (far, _) = bot(&server, room, "Far", 2500, 2500).await;
+    let bob_id = bob.user_id;
+    let alice_id = alice.user_id;
+    let far_id = far.user_id;
+
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == bob_id).then_some(())
+        })
+        .await
+        .unwrap();
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == alice_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    for x in 500..600 {
+        let viewport = if x == 599 { (2000, 2000, 3000, 3000) } else { SCREEN };
+        bob.move_to(x, 100, true, viewport).await.unwrap();
+    }
+    bob_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == far_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    alice
+        .send(pb::client_to_server_message::Message::ViewportMessage(pb::ViewportMessage {
+            left: 4000,
+            top: 4000,
+            right: 5000,
+            bottom: 5000,
+        }))
+        .await
+        .unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserLeftMessage(user)) if user.user_id == bob_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let forwarded: Vec<i32> = alice_inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == bob_id => {
+                user.position.as_ref().map(|position| position.x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!forwarded.is_empty(), "the room forwarded admitted moves");
+    assert!(forwarded.iter().all(|x| *x < 599), "the denied final move was not forwarded: {forwarded:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn configured_batch_interval_delays_submessages_per_socket() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_BATCH_INTERVAL_MS", "250"),
+        ("PUSHER_BATCH_EARLY_FLUSH_MS", "0"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/batch-interval.json";
+    let (_, mut alice_inbox) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, _) = bot(&server, room, "Bob", 400, 100).await;
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == bob.user_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let sent_at = tokio::time::Instant::now();
+    bob.move_to(300, 100, true, SCREEN).await.unwrap();
+    alice_inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == bob.user_id).then_some(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        sent_at.elapsed() >= Duration::from_millis(180),
+        "the configured 250 ms batch interval was bypassed: {:?}",
+        sent_at.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn viewer_budget_admits_nearest_peers_and_flushes_reduced_moves() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_VIEWER_BUDGET_ENABLED", "true"),
+        ("PUSHER_VIEWER_FULL_RATE_PEERS", "1"),
+        ("PUSHER_VIEWER_MAX_PEERS", "2"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/viewer-budget.json";
+    let (mut nearest, _nearest_inbox) = bot(&server, room, "Nearest", 500, 500).await;
+    let (mut reduced, _reduced_inbox) = bot(&server, room, "Reduced", 700, 500).await;
+    let (far, _far_inbox) = bot(&server, room, "Far", 900, 500).await;
+    let (_viewer, mut inbox) = bot(&server, room, "Viewer", 1000, 500).await;
+    let nearest_id = nearest.user_id;
+    let reduced_id = reduced.user_id;
+    let far_id = far.user_id;
+
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == nearest_id).then_some(())
+        })
+        .await
+        .unwrap();
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == reduced_id).then_some(())
+        })
+        .await
+        .unwrap();
+    let joined_ids: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(joined_ids, HashSet::from([nearest_id, reduced_id]));
+    assert!(!joined_ids.contains(&far_id), "the third-ranked peer must remain outside the scene budget");
+
+    let sent_at = tokio::time::Instant::now();
+    nearest.move_to(510, 500, true, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_millis(400), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == nearest_id && user.position.as_ref().is_some_and(|position| position.x == 510)).then_some(())
+        })
+        .await
+        .unwrap();
+    assert!(sent_at.elapsed() < Duration::from_millis(400), "full-rate moves should not wait for a budget tick");
+
+    reduced.move_to(720, 500, true, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_secs(3), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 720)).then_some(())
+        })
+        .await
+        .unwrap();
+
+    reduced.move_to(730, 500, false, SCREEN).await.unwrap();
+    inbox
+        .expect(Duration::from_millis(400), |message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 730)).then_some(())
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let stop_updates = inbox
+        .seen()
+        .iter()
+        .filter(|message| {
+            matches!(message, Incoming::Sub(Sub::UserMovedMessage(user)) if user.user_id == reduced_id && user.position.as_ref().is_some_and(|position| position.x == 730))
+        })
+        .count();
+    assert_eq!(stop_updates, 1, "the stop must not be replayed by a later reduced-rate flush");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn denied_move_origin_ranks_peers_added_by_its_viewport() {
+    let server = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("PUSHER_VIEWER_BUDGET_ENABLED", "true"),
+        ("PUSHER_VIEWER_FULL_RATE_PEERS", "1"),
+        ("PUSHER_VIEWER_MAX_PEERS", "1"),
+    ])
+    .await
+    .0;
+    let room = "http://play.test/_/global/maps.test/denied-viewer-origin.json";
+    let (left, _left_inbox) = bot(&server, room, "Left", 530, 500).await;
+    let (right, _right_inbox) = bot(&server, room, "Right", 580, 500).await;
+    let (mut viewer, mut inbox) = bot(&server, room, "Viewer", 1000, 800).await;
+    let left_id = left.user_id;
+    let right_id = right.user_id;
+
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == left_id).then_some(())
+        })
+        .await
+        .unwrap();
+    let initially_joined: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(initially_joined, HashSet::from([left_id]));
+
+    let narrow = (2000, 0, 3000, 1000);
+    viewer
+        .send(pb::client_to_server_message::Message::ViewportMessage(pb::ViewportMessage {
+            left: narrow.0,
+            top: narrow.1,
+            right: narrow.2,
+            bottom: narrow.3,
+        }))
+        .await
+        .unwrap();
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserLeftMessage(user)) if user.user_id == left_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    for x in 500..600 {
+        let viewport = if x == 599 { SCREEN } else { narrow };
+        viewer.move_to(x, 800, true, viewport).await.unwrap();
+    }
+    inbox
+        .expect(WAIT, |message| {
+            matches!(message, Incoming::Sub(Sub::UserJoinedMessage(user)) if user.user_id == right_id).then_some(())
+        })
+        .await
+        .unwrap();
+
+    let joined_ids: HashSet<i32> = inbox
+        .seen()
+        .iter()
+        .filter_map(|message| match message {
+            Incoming::Sub(Sub::UserJoinedMessage(user)) => Some(user.user_id),
+            _ => None,
+        })
+        .collect();
+    assert!(joined_ids.contains(&right_id), "the denied move's origin must rank the right peer first");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_players_see_each_other_move_and_form_a_bubble() {
+    let server = start().await;
+    let room = "http://play.test/_/global/maps.test/e2e.json";
+    let (mut alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (mut bob, mut ib) = bot(&server, room, "Bob", 400, 100).await;
+    assert!(alice.user_id > 0 && bob.user_id > 0 && alice.user_id != bob.user_id);
+
+    // They see each other.
+    let b = bob.user_id;
+    let a = alice.user_id;
+    ia.expect(WAIT, |m| {
+        matches!(m, Incoming::Sub(Sub::UserJoinedMessage(u)) if u.user_id == b && u.name == "Bob").then_some(())
+    })
+    .await
+    .unwrap();
+    ib.expect(WAIT, |m| matches!(m, Incoming::Sub(Sub::UserJoinedMessage(u)) if u.user_id == a).then_some(()))
+        .await
+        .unwrap();
+
+    // Bob walks to Alice: she sees him move, both are put in the same bubble.
+    bob.move_to(250, 100, true, SCREEN).await.unwrap();
+    bob.move_to(130, 100, false, SCREEN).await.unwrap();
+    ia.expect(WAIT, |m| match m {
+        Incoming::Sub(Sub::UserMovedMessage(u)) if u.user_id == b && u.position.as_ref()?.x == 130 => Some(()),
+        _ => None,
+    })
+    .await
+    .unwrap();
+    let space_a = ia
+        .expect(WAIT, |m| match m {
+            Incoming::Top(Top::JoinSpaceRequestMessage(r)) => Some(r.space_name.clone()),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let space_b = ib
+        .expect(WAIT, |m| match m {
+            Incoming::Top(Top::JoinSpaceRequestMessage(r)) => Some(r.space_name.clone()),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(space_a, space_b);
+    assert!(space_a.starts_with(&format!("{room}#")));
+    ia.expect(WAIT, |m| match m {
+        Incoming::Sub(Sub::GroupUpdateMessage(g)) if g.user_ids.contains(&a) && g.user_ids.contains(&b) => Some(()),
+        _ => None,
+    })
+    .await
+    .unwrap();
+
+    // The bubble's space: joining gets the answer, then the peer-to-peer switch; watching starts the call.
+    let qa = alice.join_space(&space_a, &MEDIA).await.unwrap();
+    ia.expect(WAIT, |m| match m {
+        Incoming::Top(Top::AnswerMessage(pb::AnswerMessage {
+            id,
+            answer: Some(pb::answer_message::Answer::JoinSpaceAnswer(j)),
+        })) if *id == qa => Some(j.space_user_id.clone()),
+        _ => None,
+    })
+    .await
+    .map(|id| assert_eq!(id, alice.space_user_id()))
+    .unwrap();
+    ia.expect(WAIT, |m| {
+        matches!(private_event(m), Some((_, pb::private_space_event::Event::SwitchMessage(s))) if s.strategy == "WEBRTC")
+            .then_some(())
+    })
+    .await
+    .unwrap();
+    alice.watch_space(&space_a).await.unwrap();
+    bob.join_space(&space_b, &MEDIA).await.unwrap();
+    bob.watch_space(&space_b).await.unwrap();
+    let init = ib
+        .expect(WAIT, |m| match m {
+            Incoming::Sub(Sub::InitSpaceUsersMessage(i)) => Some(i.users.len()),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(init, 2);
+    let (bob_id, alice_id) = (bob.space_user_id(), alice.space_user_id());
+    let alice_offers = ia
+        .expect(WAIT, |m| match private_event(m) {
+            Some((sender, pb::private_space_event::Event::WebRtcStartMessage(s))) if sender.space_user_id == bob_id => {
+                Some(s.initiator)
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let bob_offers = ib
+        .expect(WAIT, |m| match private_event(m) {
+            Some((sender, pb::private_space_event::Event::WebRtcStartMessage(s)))
+                if sender.space_user_id == alice_id =>
+            {
+                Some(s.initiator)
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    // One end offers, the other answers (which one depends on whose watch came first).
+    assert_ne!(alice_offers, bob_offers);
+
+    // Bob leaves: Alice sees him go and the bubble disappear.
+    bob.close().await;
+    ia.expect(WAIT, |m| matches!(m, Incoming::Sub(Sub::UserLeftMessage(u)) if u.user_id == b).then_some(()))
+        .await
+        .unwrap();
+    ia.expect(WAIT, |m| matches!(m, Incoming::Sub(Sub::GroupDeleteMessage(_))).then_some(())).await.unwrap();
+}
+
+/// Many rooms active at the same time: every player of every room sees the final position of the others,
+/// and nothing leaks between rooms (each room uses its own x offset, so a stray message would show).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_rooms_in_parallel() {
+    let server = start().await;
+    const ROOMS: i32 = 40;
+    const PER_ROOM: i32 = 4;
+    let mut tasks = Vec::new();
+    for r in 0..ROOMS {
+        let server = server.clone();
+        tasks.push(tokio::spawn(async move {
+            let room = format!("http://play.test/_/global/maps.test/room{r}.json");
+            let x = |i: i32| 100 + 200 * i + r;
+            let mut bots = Vec::new();
+            for i in 0..PER_ROOM {
+                bots.push(bot(&server, &room, &format!("r{r}u{i}"), x(i), 500).await);
+            }
+            let ids: Vec<i32> = bots.iter().map(|(b, _)| b.user_id).collect();
+            for step in 0..20 {
+                for (i, (b, _)) in bots.iter_mut().enumerate() {
+                    b.move_to(x(i as i32), 500 + step, step < 19, SCREEN).await.unwrap();
+                }
+            }
+            for (b, inbox) in bots.iter_mut() {
+                for &id in ids.iter().filter(|id| **id != b.user_id) {
+                    inbox
+                        .expect(WAIT, |m| match m {
+                            Incoming::Sub(Sub::UserMovedMessage(u))
+                                if u.user_id == id && u.position.as_ref()?.y == 519 =>
+                            {
+                                Some(())
+                            }
+                            _ => None,
+                        })
+                        .await
+                        .unwrap_or_else(|e| panic!("room {r}: {}", e.0));
+                }
+                for m in inbox.seen() {
+                    let pos = match m {
+                        Incoming::Sub(Sub::UserMovedMessage(u)) => u.position.as_ref(),
+                        Incoming::Sub(Sub::UserJoinedMessage(u)) => u.position.as_ref(),
+                        _ => None,
+                    };
+                    if let Some(p) = pos {
+                        assert_eq!((p.x - 100) % 200, r, "room {r} saw a player of another room");
+                    }
+                }
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+}
+
+/// Hundreds of players in one room: each sees everybody arrive, and the last move of a player reaches all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hundreds_of_players_in_one_room() {
+    let server = start().await;
+    const N: i32 = 300;
+    let room = "http://play.test/_/global/maps.test/big.json";
+    let mut bots = Vec::new();
+    for i in 0..N {
+        // Far enough apart that nobody forms a bubble: this is about the fan-out.
+        bots.push(bot(&server, room, &format!("u{i}"), (i % 20) * 50, (i / 20) * 60).await);
+    }
+    let (mover, _) = &mut bots[0];
+    let mover_id = mover.user_id;
+    mover.move_to(999, 999, false, SCREEN).await.unwrap();
+    let mut handles = Vec::new();
+    for (b, mut inbox) in bots.into_iter().skip(1) {
+        handles.push(tokio::spawn(async move {
+            let mut seen = HashSet::new();
+            inbox
+                .expect(Duration::from_secs(20), |m| {
+                    if let Incoming::Sub(Sub::UserJoinedMessage(u)) = m {
+                        seen.insert(u.user_id);
+                    }
+                    (seen.len() as i32 >= N - 1).then_some(())
+                })
+                .await
+                .unwrap();
+            inbox
+                .expect(Duration::from_secs(20), |m| match m {
+                    Incoming::Sub(Sub::UserMovedMessage(u))
+                        if u.user_id == mover_id && u.position.as_ref()?.x == 999 =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+                .await
+                .unwrap();
+            b
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn what_a_player_sent_before_leaving_is_handled_before_it_leaves() {
+    // 70d0a91b36: the back closed a joinRoom stream with messages still queued behind a slow handler, and lost
+    // them (the last variable write of a player navigating away). Here a session reads its inbox to the end
+    // before it leaves, and the room handles its commands in that order.
+    use pb::client_to_server_message::Message as M;
+    let dir = std::env::temp_dir().join(format!("wa-rust-last-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let tmj = serde_json::json!({"layers": [{"type": "objectgroup", "objects": [
+        {"name": "door", "class": "variable", "properties": [{"name": "default", "value": 0}, {"name": "persist", "value": true}]},
+    ]}]});
+    std::fs::write(dir.join("maps/v.tmj"), tmj.to_string()).unwrap();
+    std::fs::write(
+        dir.join("maps/v.wam"),
+        r#"{"version":"1.0.0","mapUrl":"./v.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let (server, _maps) = start_with(&[("SECRET_KEY", "test"), ("STORAGE_DIRECTORY", dir.to_str().unwrap())]).await;
+    let room = "http://play.test/~/maps/v.wam";
+    let (_bob, mut ib) = bot(&server, room, "Bob", 3000, 3000).await;
+    let (mut alice, _ia) = bot(&server, room, "Alice", 100, 100).await;
+
+    for i in 1..=30 {
+        alice
+            .send(M::VariableMessage(pb::VariableMessage { name: "door".into(), value: i.to_string() }))
+            .await
+            .unwrap();
+    }
+    alice.close().await;
+    ib.expect(WAIT, |m| match m {
+        Incoming::Sub(Sub::VariableMessage(v)) if v.name == "door" && v.value == "30" => Some(()),
+        _ => None,
+    })
+    .await
+    .unwrap();
+    let (carol, _ic) = bot(&server, room, "Carol", 200, 200).await;
+    let door = carol.joined.variable.iter().find(|v| v.name == "door").map(|v| v.value.clone());
+    assert_eq!(door.as_deref(), Some("30"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejected_resume_does_not_strand_the_original_transport_retention() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+    let (server, _, state) = start_state(&[("SECRET_KEY", "test"), ("CLIENT_DISCONNECTION_RETENTION_MS", "50")]).await;
+    let room = "http://play.test/_/global/maps.test/resume.json";
+    let connection_id = "resume-connection";
+    let token = wa_server::jwt::create(
+        "test",
+        wa_server::jwt::Claims { identifier: "resume-user".into(), ..Default::default() },
+    );
+    let request = |last_received: Option<u32>| {
+        let mut url = reqwest::Url::parse(&format!("{}/ws/room", server.replacen("http", "ws", 1))).unwrap();
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .append_pair("roomId", room)
+                .append_pair("version", "dev")
+                .append_pair("chatID", "")
+                .append_pair("roomName", "")
+                .append_pair("cameraState", "false")
+                .append_pair("microphoneState", "false")
+                .append_pair("tabId", "resume-tab")
+                .append_pair("connectionId", connection_id);
+            if let Some(last_received) = last_received {
+                query.append_pair("lastReceivedNonce", &last_received.to_string());
+            }
+        }
+        let mut request = url.as_str().into_client_request().unwrap();
+        request.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(&token).unwrap());
+        request
+    };
+
+    let (old_transport, _) = tokio_tungstenite::connect_async(request(None)).await.unwrap();
+    let session = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(session) = state.sessions.get(connection_id) {
+                break session.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let (mut rejected_transport, _) = tokio_tungstenite::connect_async(request(Some(u32::MAX))).await.unwrap();
+    let rejected = tokio::time::timeout(WAIT, rejected_transport.next()).await.unwrap().unwrap().unwrap();
+    assert!(matches!(rejected, tokio_tungstenite::tungstenite::Message::Close(_)));
+    drop(rejected_transport);
+    drop(old_transport);
+
+    tokio::time::timeout(WAIT, async {
+        while !session.is_ended() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the original transport's retention timer must still end the session");
+}
