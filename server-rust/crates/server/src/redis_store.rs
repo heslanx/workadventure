@@ -128,6 +128,15 @@ impl RedisStore {
     }
 }
 
+const RELEASE_LEASE_SCRIPT: &str =
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+fn release_lease_cmd(lock_key: &str, owner: &str) -> redis::Cmd {
+    let mut cmd = redis::cmd("EVAL");
+    cmd.arg(RELEASE_LEASE_SCRIPT).arg(1).arg(lock_key).arg(owner);
+    cmd
+}
+
 /// Attempts to acquire a distributed lease (`SET <lock_key> <owner> NX EX <ttl_secs>`).
 /// Returns `Ok(true)` if acquired, `Ok(false)` if already held by another owner.
 pub async fn try_acquire_lease(
@@ -136,6 +145,9 @@ pub async fn try_acquire_lease(
     owner: &str,
     ttl_secs: u64,
 ) -> Result<bool, String> {
+    if ttl_secs == 0 {
+        return Err("lease TTL must be greater than 0 seconds".to_owned());
+    }
     let taken: Option<String> = redis::cmd("SET")
         .arg(lock_key)
         .arg(owner)
@@ -150,9 +162,7 @@ pub async fn try_acquire_lease(
 
 /// Releases a distributed lease only if it is still owned by `owner`.
 pub async fn release_lease(conn: &mut ConnectionManager, lock_key: &str, owner: &str) {
-    if conn.get::<_, Option<String>>(lock_key).await.ok().flatten().as_deref() == Some(owner) {
-        let _: Result<(), _> = conn.del(lock_key).await;
-    }
+    let _: Result<i64, _> = release_lease_cmd(lock_key, owner).query_async(conn).await;
 }
 
 async fn flush_fields(
@@ -235,5 +245,128 @@ mod tests {
         assert!(store.hash("room").await.is_empty());
         assert!(store.pending.lock().fields.is_empty());
         assert!(store.pending.lock().expires.is_empty());
+    }
+
+    #[tokio::test]
+    async fn try_acquire_lease_rejects_zero_ttl_before_redis_io() {
+        let client = redis::Client::open("redis://127.0.0.1:1").unwrap();
+        let settings = ConnectionManagerConfig::new()
+            .set_connection_timeout(Some(Duration::from_millis(50)))
+            .set_response_timeout(Some(Duration::from_millis(50)))
+            .set_number_of_retries(0);
+        let mut conn = ConnectionManager::new_lazy_with_config(client, settings).unwrap();
+        let err = try_acquire_lease(&mut conn, "lock:test", "owner-1", 0).await.unwrap_err();
+        assert!(err.to_ascii_lowercase().contains("ttl"), "expected explicit TTL validation error, got: {err}");
+    }
+
+    #[test]
+    fn release_lease_cmd_builds_atomic_lua_eval() {
+        let cmd = release_lease_cmd("lock:test", "owner-1");
+        let args: Vec<&[u8]> = cmd
+            .args_iter()
+            .map(|arg| match arg {
+                redis::Arg::Simple(bytes) => bytes,
+                redis::Arg::Cursor => panic!("unexpected cursor arg"),
+                _ => panic!("unexpected redis arg"),
+            })
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                b"EVAL".as_slice(),
+                RELEASE_LEASE_SCRIPT.as_bytes(),
+                b"1".as_slice(),
+                b"lock:test".as_slice(),
+                b"owner-1".as_slice(),
+            ]
+        );
+    }
+
+    fn take_resp_command(buf: &mut Vec<u8>) -> Option<Vec<String>> {
+        let pos = buf.windows(2).position(|w| w == b"\r\n")?;
+        if buf[0] != b'*' {
+            return None;
+        }
+        let count: usize = std::str::from_utf8(&buf[1..pos]).ok()?.parse().ok()?;
+        let mut idx = pos + 2;
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            if idx >= buf.len() || buf[idx] != b'$' {
+                return None;
+            }
+            let len_end = buf[idx..].windows(2).position(|w| w == b"\r\n")? + idx;
+            let len: usize = std::str::from_utf8(&buf[idx + 1..len_end]).ok()?.parse().ok()?;
+            let start = len_end + 2;
+            let end = start + len;
+            if end + 2 > buf.len() {
+                return None;
+            }
+            args.push(String::from_utf8_lossy(&buf[start..end]).into_owned());
+            idx = end + 2;
+        }
+        buf.drain(..idx);
+        Some(args)
+    }
+
+    #[tokio::test]
+    async fn release_lease_uses_atomic_lua_eval_instead_of_get_then_del() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut commands = Vec::new();
+            loop {
+                while let Some(args) = take_resp_command(&mut buf) {
+                    let name = args.first().map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+                    if name == "CLIENT" {
+                        let _ = socket.write_all(b"+OK\r\n").await;
+                        continue;
+                    }
+                    commands.push(args);
+                    if name == "EVAL" {
+                        let _ = socket.write_all(b":1\r\n").await;
+                        return commands;
+                    } else if name == "GET" {
+                        let _ = socket.write_all(b"$7\r\nowner-1\r\n").await;
+                    } else {
+                        let _ = socket.write_all(b":1\r\n").await;
+                    }
+                }
+                let n = tokio::time::timeout(Duration::from_millis(500), socket.read(&mut chunk))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            commands
+        });
+
+        let client = redis::Client::open(format!("redis://{addr}")).unwrap();
+        let settings = ConnectionManagerConfig::new()
+            .set_connection_timeout(Some(Duration::from_secs(1)))
+            .set_response_timeout(Some(Duration::from_secs(1)))
+            .set_number_of_retries(0);
+        let mut conn = ConnectionManager::new_lazy_with_config(client, settings).unwrap();
+        release_lease(&mut conn, "lock:test", "owner-1").await;
+
+        let commands = server.await.unwrap();
+        assert_eq!(
+            commands,
+            vec![vec![
+                "EVAL".to_owned(),
+                RELEASE_LEASE_SCRIPT.to_owned(),
+                "1".to_owned(),
+                "lock:test".to_owned(),
+                "owner-1".to_owned(),
+            ]]
+        );
     }
 }

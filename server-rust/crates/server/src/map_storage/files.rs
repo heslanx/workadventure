@@ -33,12 +33,25 @@ pub(super) async fn authorized_rel_path(
     Ok(())
 }
 
+/// Collapses empty (`//`) and current-directory (`.`) segments while keeping `..` intact
+/// so callers' existing traversal rejection still triggers.
+fn normalize_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    if parts.is_empty() { "/".to_owned() } else { format!("/{}", parts.join("/")) }
+}
+
 /// Everything that is not a named route: serving for reads (and for a POST, as Express falls through to the
 /// static files), writes by method.
 pub(super) async fn any(State(state): State<AppState>, request: Request) -> Response {
     let raw = request.uri().path().to_owned();
     let method = request.method().clone();
-    let decoded = decode(&raw, false);
+    let decoded = normalize_path(&decode(&raw, false));
     if decoded == "/private/files" || decoded.starts_with("/private/files/") {
         return private_file_method(State(state), request).await;
     }
@@ -48,13 +61,120 @@ pub(super) async fn any(State(state): State<AppState>, request: Request) -> Resp
         None => return super::invalid_domain(),
     };
     match method {
-        Method::PUT => mutate::put(state, format!("{dir}{}", decode(&raw, false)), request).await,
-        Method::PATCH => mutate::patch(state, format!("{dir}{}", decode(&raw, false)), request).await,
-        Method::DELETE => mutate::delete(state, format!("{dir}{}", decode(&raw, false)), request.headers()).await,
+        Method::PUT => mutate::put(state, format!("{dir}{decoded}"), request).await,
+        Method::PATCH => mutate::patch(state, format!("{dir}{decoded}"), request).await,
+        Method::DELETE => mutate::delete(state, format!("{dir}{decoded}"), request.headers()).await,
         // `GET *.wam` has its own route, which keeps `+` (proxyFiles turns it into a space).
         _ => {
-            read::serve(&state, &format!("{dir}{}", decode(&raw, !raw.ends_with(".wam"))), &raw, request.headers())
-                .await
+            let serve_path = normalize_path(&decode(&raw, !raw.ends_with(".wam")));
+            read::serve(&state, &format!("{dir}{serve_path}"), &raw, request.headers()).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, Env};
+    use axum::body::Body;
+    use axum::http::header;
+
+    fn test_state(extra: &[(&str, &str)]) -> AppState {
+        let mut vars: std::collections::HashMap<String, String> = [
+            ("SECRET_KEY", "test"),
+            ("ENABLE_BEARER_AUTHENTICATION", "true"),
+            ("AUTHENTICATION_TOKEN", "expected-token"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        for (k, v) in extra {
+            vars.insert((*k).to_owned(), (*v).to_owned());
+        }
+        AppState::new(Config::load(Env::new(vars)).unwrap())
+    }
+
+    #[tokio::test]
+    async fn non_canonical_private_files_paths_do_not_bypass_auth() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-private-noncanon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("private/files")).unwrap();
+        std::fs::write(dir.join("private/files/secret.pdf"), b"private document").unwrap();
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        std::fs::write(dir.join("maps/public.txt"), b"public").unwrap();
+
+        let state = test_state(&[("STORAGE_DIRECTORY", dir.to_str().unwrap())]);
+
+        for path in [
+            "//private/files/secret.pdf",
+            "/private//files/secret.pdf",
+            "/private/./files/secret.pdf",
+            "/./private/files/secret.pdf",
+            "/private/%2e/files/secret.pdf",
+            "/%70rivate//files/secret.pdf",
+        ] {
+            let request = Request::builder().method(Method::GET).uri(path).body(Body::empty()).unwrap();
+            let response = any(State(state.clone()), request).await;
+            assert!(
+                matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                "expected 401/403 for {path}, got {}",
+                response.status()
+            );
+        }
+
+        // Existing `..` rejection and public file serving continue to work.
+        let traversal = Request::builder()
+            .method(Method::GET)
+            .uri("/maps/../private/files/secret.pdf")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(any(State(state.clone()), traversal).await.status(), StatusCode::BAD_REQUEST);
+
+        let public_req = Request::builder().method(Method::GET).uri("/maps/public.txt").body(Body::empty()).unwrap();
+        assert_eq!(any(State(state), public_req).await.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn non_canonical_private_files_with_domain_name_in_path_do_not_bypass_auth() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-private-domain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("acme.maps.test/private/files")).unwrap();
+        std::fs::write(dir.join("acme.maps.test/private/files/secret.pdf"), b"tenant secret").unwrap();
+        std::fs::create_dir_all(dir.join("acme.maps.test/maps")).unwrap();
+        std::fs::write(dir.join("acme.maps.test/maps/public.txt"), b"tenant public").unwrap();
+
+        let state = test_state(&[("STORAGE_DIRECTORY", dir.to_str().unwrap()), ("USE_DOMAIN_NAME_IN_PATH", "true")]);
+
+        for path in [
+            "/./private/files/secret.pdf",
+            "//private/files/secret.pdf",
+            "/private//files/secret.pdf",
+            "/private/./files/secret.pdf",
+        ] {
+            let request = Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(header::HOST, "acme.maps.test")
+                .body(Body::empty())
+                .unwrap();
+            let response = any(State(state.clone()), request).await;
+            assert!(
+                matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                "expected 401/403 for {path} with USE_DOMAIN_NAME_IN_PATH=true, got {}",
+                response.status()
+            );
+        }
+
+        let public_req = Request::builder()
+            .method(Method::GET)
+            .uri("/maps/public.txt")
+            .header(header::HOST, "acme.maps.test")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(any(State(state), public_req).await.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
