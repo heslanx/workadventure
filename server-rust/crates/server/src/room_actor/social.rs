@@ -89,23 +89,7 @@ impl RoomActor {
             }
             Social::Kick { uuid, reason, banned } => {
                 // SocketManager.banUser: out of the room, told why, then the connection ends (4000).
-                for id in self.room.ids_of(&uuid) {
-                    let changes = self.variables.moved(self.room.position_of(id), None);
-                    send_follow(self.follows.left(id), &self.sessions);
-                    self.room.leave(id, &mut Fanout::new(&mut self.sessions));
-                    Fanout::new(&mut self.sessions).variables(changes);
-                    if let Some(s) = self.remove_session(id) {
-                        tell_admins(
-                            &mut self.admins,
-                            &serde_json::json!({"type": "MemberLeave", "data": {"uuid": s.info.user_uuid}}).to_string(),
-                        );
-                        s.push(wire::direct(Top::BanUserMessage(pb::BanUserMessage {
-                            r#type: if banned { "banned" } else { "kicked" }.into(),
-                            message: reason.clone(),
-                        })));
-                        s.end_after_queued();
-                    }
-                }
+                self.kick_sessions(&uuid, if banned { "banned" } else { "kicked" }, &reason);
             }
         }
     }

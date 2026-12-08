@@ -54,23 +54,7 @@ impl RoomActor {
                 }
             }
             RoomCmd::AdminBan { uuid, reason } => {
-                for id in self.room.ids_of(&uuid) {
-                    let changes = self.variables.moved(self.room.position_of(id), None);
-                    send_follow(self.follows.left(id), &self.sessions);
-                    self.room.leave(id, &mut Fanout::new(&mut self.sessions));
-                    Fanout::new(&mut self.sessions).variables(changes);
-                    if let Some(s) = self.remove_session(id) {
-                        tell_admins(
-                            &mut self.admins,
-                            &serde_json::json!({"type": "MemberLeave", "data": {"uuid": s.info.user_uuid}}).to_string(),
-                        );
-                        s.push(wire::direct(Top::BanUserMessage(pb::BanUserMessage {
-                            r#type: "banned".into(),
-                            message: reason.clone(),
-                        })));
-                        s.end_after_queued();
-                    }
-                }
+                self.kick_sessions(&uuid, "banned", &reason);
             }
             RoomCmd::Refresh => self.request_refresh(),
             RoomCmd::AdminMessage(message) => {
@@ -152,6 +136,8 @@ impl RoomActor {
                     self.version += 1;
                     self.map_warning = defs.as_ref().err().copied();
                     self.room_vars.reload(defs.ok());
+                    self.vars_loaded = std::time::Instant::now();
+                    self.flush_retries();
                     self.fanout_refresh();
                 }
             }
@@ -174,7 +160,7 @@ impl RoomActor {
         };
         if same_map {
             if let Some(map) = self.map.as_mut() {
-                let outcomes = map.submit(Pending::Load);
+                let outcomes = map.submit(Pending::Load { refresh: Some(epoch) });
                 deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
                 self.pending_refresh_load = Some((epoch, details));
             } else {

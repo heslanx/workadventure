@@ -26,6 +26,11 @@ pub(super) struct MapFile {
     pub(super) hooks: resource_url::ResourceUrl,
     /// The map's lock, held for the room's life; the map goes back into it when the room ends.
     pub(super) slot: Option<tokio::sync::OwnedMutexGuard<Option<CachedMap>>>,
+    /// The admin refresh epoch of the load currently running in `io`, if any.
+    pub(super) in_flight_refresh: Option<MapEpoch>,
+    /// Monotonic sequence assigned to each spawned `Load` so `MapChange::Deleted` invalidates older in-flight loads.
+    pub(super) load_seq: u64,
+    pub(super) min_load_seq: u64,
 }
 
 // A few at a time per map: not worth boxing the command.
@@ -37,8 +42,10 @@ pub(super) enum Pending {
     },
     /// Files that properties no longer use, under the world folder.
     Remove(Vec<String>),
-    /// The files changed over HTTP: read the WAM again.
-    Load,
+    /// The files changed over HTTP (or admin refresh): read the WAM again.
+    Load {
+        refresh: Option<MapEpoch>,
+    },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -51,6 +58,8 @@ pub(super) enum Done {
     },
     Removed,
     Loaded {
+        seq: u64,
+        refresh: Option<MapEpoch>,
         generation: u64,
         revision: u64,
         wam: Option<Wam>,
@@ -118,6 +127,9 @@ impl MapFile {
             io: JoinSet::new(),
             hooks,
             slot: Some(slot),
+            in_flight_refresh: None,
+            load_seq: 0,
+            min_load_seq: 0,
         };
         match cached {
             // Reuse only a copy that still matches the current physical-file revision.
@@ -152,17 +164,30 @@ impl MapFile {
 
     /// The I/O in flight finished: what it means, then the next ones in the queue.
     pub(super) fn finish(&mut self, done: Done) -> Vec<Outcome> {
+        self.in_flight_refresh = None;
         let mut out = Vec::new();
         match done {
             Done::Edit { session, command, result, claim } => out.push(self.complete(session, command, result, claim)),
             Done::Removed => {}
-            Done::Loaded { generation, revision, wam } => {
-                self.loaded(generation, revision, wam);
-                out.push(Outcome::Reloaded);
+            Done::Loaded { seq, refresh: _, generation, revision, wam } => {
+                if seq >= self.min_load_seq {
+                    self.loaded(generation, revision, wam);
+                    out.push(Outcome::Reloaded);
+                }
             }
         }
         out.extend(self.pump());
         out
+    }
+
+    pub(super) fn finish_failed(&mut self) -> Vec<Outcome> {
+        self.in_flight_refresh = None;
+        self.pump()
+    }
+
+    pub(super) fn has_refresh_load(&self, epoch: MapEpoch) -> bool {
+        self.in_flight_refresh == Some(epoch)
+            || self.queue.iter().any(|p| matches!(p, Pending::Load { refresh: Some(e) } if *e == epoch))
     }
 
     /// Applies what waits, up to the next I/O, which starts.
@@ -173,12 +198,15 @@ impl MapFile {
         {
             let storage = self.storage.clone();
             match pending {
-                Pending::Load => {
+                Pending::Load { refresh } => {
                     let rel = self.rel.clone();
+                    let seq = self.load_seq;
+                    self.load_seq += 1;
+                    self.in_flight_refresh = refresh;
                     self.io.spawn(async move {
                         let (generation, revision, bytes) = storage.read_versioned(&rel).await;
                         let wam = bytes.and_then(|bytes| Wam::parse(&bytes));
-                        Done::Loaded { generation, revision, wam }
+                        Done::Loaded { seq, refresh, generation, revision, wam }
                     });
                 }
                 Pending::Remove(paths) => {
@@ -243,7 +271,7 @@ impl MapFile {
             match self.storage.claim(&self.rel, self.generation, self.revision) {
                 Some(claim) => Some(claim),
                 None => {
-                    self.queue.push_front(Pending::Load);
+                    self.queue.push_front(Pending::Load { refresh: None });
                     return Some(self.complete(
                         session,
                         command,
@@ -425,6 +453,11 @@ impl MapFile {
         use pb::edit_map_message::Message as M;
         let editor = Editor { uuid: &info.user_uuid, tags: &info.tags, can_edit: info.can_edit };
         let wam = self.wam.as_mut().ok_or("This map cannot be edited")?;
+        if claim.is_some() && self.storage.generation(&self.rel) != self.generation {
+            drop(claim);
+            self.queue.push_front(Pending::Load { refresh: None });
+            return Err("The map changed while you were editing it. Try again.".into());
+        }
         let wam_changed = match command.edit_map_message.as_ref().and_then(|m| m.message.as_ref()) {
             // Done by the I/O: the custom entity collection and the private files are not in the WAM.
             Some(M::UploadEntityMessage(_) | M::ModifyCustomEntityMessage(_) | M::UploadFileMessage(_)) => false,
@@ -454,14 +487,14 @@ impl MapFile {
     }
 
     /// The I/O in flight, or never.
-    pub(super) async fn next_done(map: &mut Option<MapFile>) -> Done {
+    pub(super) async fn next_done(map: &mut Option<MapFile>) -> Result<Done, tokio::task::JoinError> {
         loop {
             match map.as_mut().filter(|m| !m.io.is_empty()) {
-                Some(m) => match m.io.join_next().await {
-                    Some(Ok(done)) => return done,
-                    Some(Err(e)) => tracing::error!(error = %e, "map file task failed"),
-                    None => {}
-                },
+                Some(m) => {
+                    if let Some(result) = m.io.join_next().await {
+                        return result;
+                    }
+                }
                 None => std::future::pending().await,
             }
         }
@@ -471,8 +504,14 @@ impl MapFile {
     pub(super) async fn drain(&mut self) {
         let _ = self.pump();
         while let Some(done) = self.io.join_next().await {
-            if let Ok(done) = done {
-                let _ = self.finish(done);
+            match done {
+                Ok(done) => {
+                    let _ = self.finish(done);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "map file task failed during drain");
+                    let _ = self.finish_failed();
+                }
             }
         }
     }

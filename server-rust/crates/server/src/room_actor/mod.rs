@@ -492,25 +492,31 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
                 continue;
             }
             done = MapFile::next_done(&mut a.map) => {
-                let loaded = matches!(done, map_file::Done::Loaded { .. });
-                let mut outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
-                let refresh_load = if loaded { a.pending_refresh_load.take() } else { None };
-                if refresh_load.is_some() {
-                    outcomes.retain(|o| !matches!(o, map_file::Outcome::Reloaded));
-                }
-                deliver(outcomes, &a.map, &mut a.variables, &a.room, &mut a.sessions, &a.url);
-                if let Some((epoch, details)) = refresh_load
-                    && epoch == a.map_epoch
-                {
-                    a.spawn_reload_metadata(epoch, details);
-                }
+                a.handle_map_done(done);
                 continue;
             }
-            Some(Ok(reload)) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
-                apply_variable_reload(a.map_epoch, &mut a.room_vars, &mut a.map_warning, reload);
-                for (session, name, value) in std::mem::take(&mut a.retries) {
-                    if let Err(e) = set_variable(&mut a.room_vars, &a.app, &a.url, &a.sessions, &mut a.var_listeners, player(&a.room, &session), &name, &value) {
-                        refuse(&session, &e);
+            Some(result) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
+                match result {
+                    Ok(reload) => {
+                        if apply_variable_reload(a.map_epoch, &mut a.room_vars, &mut a.map_warning, reload) {
+                            a.vars_loaded = std::time::Instant::now();
+                            a.flush_retries();
+                        } else if a.map_reload.is_empty()
+                            && a.refresh_task.is_none()
+                            && a.pending_refresh_load.is_none()
+                            && !a.retries.is_empty()
+                        {
+                            a.spawn_variable_reload();
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, room = %a.url, "variable reload task failed");
+                        if a.map_reload.is_empty()
+                            && a.refresh_task.is_none()
+                            && a.pending_refresh_load.is_none()
+                        {
+                            a.flush_retries();
+                        }
                     }
                 }
                 continue;
@@ -541,6 +547,102 @@ impl RoomActor {
         let session = self.sessions.remove(&user)?;
         METRICS.room_client_left(&self.url);
         Some(session)
+    }
+
+    fn leave_session(&mut self, user: UserId) -> Option<Arc<Session>> {
+        let changes = self.variables.moved(self.room.position_of(user), None);
+        send_follow(self.follows.left(user), &self.sessions);
+        self.room.leave(user, &mut Fanout::new(&mut self.sessions));
+        Fanout::new(&mut self.sessions).variables(changes);
+        let session = self.remove_session(user)?;
+        tell_admins(
+            &mut self.admins,
+            &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}}).to_string(),
+        );
+        Some(session)
+    }
+
+    fn kick_sessions(&mut self, uuid: &str, kind: &str, reason: &str) {
+        use pb::server_to_client_message::Message as Top;
+        for id in self.room.ids_of(uuid) {
+            if let Some(session) = self.leave_session(id) {
+                session.push(wire::direct(Top::BanUserMessage(pb::BanUserMessage {
+                    r#type: kind.into(),
+                    message: reason.to_owned(),
+                })));
+                session.end_after_queued();
+            }
+        }
+    }
+
+    fn handle_map_done(&mut self, done: Result<map_file::Done, tokio::task::JoinError>) {
+        match done {
+            Ok(done) => {
+                let loaded_refresh = match &done {
+                    map_file::Done::Loaded { refresh, .. } => *refresh,
+                    _ => None,
+                };
+                let mut outcomes = self.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
+                let refresh_load = match (loaded_refresh, &self.pending_refresh_load) {
+                    (Some(epoch), Some((pending_epoch, _))) if epoch == *pending_epoch => {
+                        self.pending_refresh_load.take()
+                    }
+                    _ => None,
+                };
+                if refresh_load.is_some() {
+                    outcomes.retain(|o| !matches!(o, map_file::Outcome::Reloaded));
+                }
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                if let Some((epoch, details)) = refresh_load
+                    && epoch == self.map_epoch
+                {
+                    self.spawn_reload_metadata(epoch, details);
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, room = %self.url, "map file task failed");
+                let outcomes = self.map.as_mut().map_or_else(Vec::new, |m| m.finish_failed());
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                if let Some((epoch, _)) = self.pending_refresh_load
+                    && self.map.as_ref().is_none_or(|m| !m.has_refresh_load(epoch))
+                {
+                    self.pending_refresh_load = None;
+                    if std::mem::take(&mut self.refresh_again) {
+                        self.request_refresh();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn spawn_variable_reload(&mut self) {
+        self.vars_loaded = std::time::Instant::now();
+        let (app2, url2) = (self.app.clone(), self.url.clone());
+        let wam = self.map.as_ref().and_then(|m| Some((m.rel.clone(), m.wam.clone()?)));
+        let epoch = self.map_epoch;
+        self.map_reload.spawn(async move {
+            VariableReload {
+                epoch,
+                defs: room_map::variable_defs(&app2, &url2, wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam))).await,
+            }
+        });
+    }
+
+    pub(super) fn flush_retries(&mut self) {
+        for (session, name, value) in std::mem::take(&mut self.retries) {
+            if let Err(e) = set_variable(
+                &mut self.room_vars,
+                &self.app,
+                &self.url,
+                &self.sessions,
+                &mut self.var_listeners,
+                player(&self.room, &session),
+                &name,
+                &value,
+            ) {
+                refuse(&session, &e);
+            }
+        }
     }
 
     async fn handle(&mut self, cmd: RoomCmd) {
@@ -618,11 +720,9 @@ impl RoomActor {
     fn handle_edit(&mut self, session: Arc<Session>, command: pb::EditMapCommandMessage) {
         let outcomes = match &mut self.map {
             Some(m) => m.submit(Pending::Edit { session, command }),
-            None => vec![Outcome::Edited {
-                session,
-                id: command.id,
-                result: Err("This self.map cannot be edited".to_owned()),
-            }],
+            None => {
+                vec![Outcome::Edited { session, id: command.id, result: Err("This map cannot be edited".to_owned()) }]
+            }
         };
         deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
     }
@@ -632,13 +732,18 @@ impl RoomActor {
         match change {
             // The users are asked to reload: the file they have is not the one the room now uses.
             MapChange::Replaced(_) => {
-                let outcomes = m.submit(Pending::Load);
+                let outcomes = m.submit(Pending::Load { refresh: None });
                 deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
             }
             // Like the back: deleteMapMessage, then the connection closes ("Map was deleted.").
             MapChange::Deleted(_) => {
                 m.wam = None;
                 m.queue.clear();
+                m.min_load_seq = m.load_seq;
+                self.pending_refresh_load = None;
+                if std::mem::take(&mut self.refresh_again) {
+                    self.request_refresh();
+                }
                 let frame =
                     wire::direct(pb::server_to_client_message::Message::DeleteMapMessage(pb::DeleteMapMessage {}));
                 for s in self.sessions.values() {
@@ -716,16 +821,8 @@ impl RoomActor {
     }
 
     fn handle_leave(&mut self, session: Arc<Session>) {
-        let Some(user) = session.user_id() else { return };
-        let changes = self.variables.moved(self.room.position_of(user), None);
-        send_follow(self.follows.left(user), &self.sessions);
-        self.room.leave(user, &mut Fanout::new(&mut self.sessions));
-        Fanout::new(&mut self.sessions).variables(changes);
-        if self.remove_session(user).is_some() {
-            tell_admins(
-                &mut self.admins,
-                &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}}).to_string(),
-            );
+        if let Some(user) = session.user_id() {
+            self.leave_session(user);
         }
     }
 
@@ -832,5 +929,131 @@ mod variable_reload_tests {
         assert!(!applied, "a reload from an older map must be discarded");
         assert!(room_vars.set("currentMapOnly", "1", Writer::RoomApi).is_ok());
         assert!(room_vars.set("staleMapOnly", "1", Writer::RoomApi).is_err());
+    }
+}
+
+#[cfg(test)]
+mod refresh_load_tests {
+    use super::*;
+    use crate::config::{Config, Env};
+    use crate::map_storage::{MapLock, MapRef};
+
+    async fn test_actor(dir: &std::path::Path) -> RoomActor {
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        std::fs::write(
+            dir.join("maps/a.wam"),
+            r#"{"version":"2.1.0","mapUrl":"./a.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+        )
+        .unwrap();
+        let config = Config::load(Env::new(
+            [
+                ("SECRET_KEY".to_owned(), "test".to_owned()),
+                ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .unwrap();
+        let app = AppState::new(config);
+        let url = "http://play.test/~/maps/a.wam".to_owned();
+        let room = Room::new(&url, app.room_config, Box::new(SystemClock));
+        let map = MapFile::open(
+            app.storage.clone(),
+            MapRef { path: "maps/a.wam".into(), lock: MapLock::Room(url.clone()) },
+            String::new(),
+            resource_url::ResourceUrl::new(app.clone()),
+        )
+        .await;
+        RoomActor {
+            room,
+            registry: app.rooms.clone(),
+            app,
+            url,
+            map: Some(map),
+            map_epoch: MapEpoch(1),
+            room_vars: RoomVariables::new(None),
+            map_warning: None,
+            vars_loaded: std::time::Instant::now(),
+            map_reload: JoinSet::new(),
+            retries: Vec::new(),
+            var_listeners: Listeners::default(),
+            event_listeners: Listeners::default(),
+            variables: AreaVariables::default(),
+            follows: Follows::default(),
+            admins: Vec::new(),
+            version: 0,
+            invitations: Invitations::default(),
+            items: std::collections::BTreeMap::new(),
+            sessions: HashMap::new(),
+            groups_seen: 0,
+            group_gauge: 0,
+            details: serde_json::json!({}),
+            refresh_task: None,
+            pending_refresh_load: None,
+            refresh_again: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn map_file_join_error_on_refresh_load_clears_pending_and_triggers_refresh_again() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-join-err-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut actor = test_actor(&dir).await;
+        actor.pending_refresh_load = Some((MapEpoch(1), serde_json::json!({})));
+        actor.refresh_again = true;
+        {
+            let map = actor.map.as_mut().unwrap();
+            map.in_flight_refresh = Some(MapEpoch(1));
+            map.io.spawn(async { panic!("simulated map load panic") });
+        }
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), MapFile::next_done(&mut actor.map))
+            .await
+            .expect("next_done must surface JoinError instead of hanging");
+        assert!(result.is_err());
+        actor.handle_map_done(result);
+
+        assert!(actor.pending_refresh_load.is_none(), "failed refresh load must clear pending_refresh_load");
+        assert!(!actor.refresh_again, "refresh_again must be consumed");
+        assert!(actor.refresh_task.is_some(), "refresh_again must schedule a new refresh");
+
+        if let Some(task) = actor.refresh_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn map_file_join_error_before_queued_refresh_load_preserves_pending_and_pumps_queue() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-join-err-queued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut actor = test_actor(&dir).await;
+        actor.pending_refresh_load = Some((MapEpoch(1), serde_json::json!({})));
+        {
+            let map = actor.map.as_mut().unwrap();
+            map.queue.push_back(Pending::Load { refresh: Some(MapEpoch(1)) });
+            map.io.spawn(async { panic!("simulated earlier task panic") });
+        }
+
+        let result = MapFile::next_done(&mut actor.map).await;
+        assert!(result.is_err());
+        actor.handle_map_done(result);
+
+        assert!(
+            actor.pending_refresh_load.is_some(),
+            "pending_refresh_load must stay active when its Load was still queued"
+        );
+        assert!(actor.map.as_ref().unwrap().has_refresh_load(MapEpoch(1)));
+
+        let loaded = MapFile::next_done(&mut actor.map).await;
+        assert!(matches!(loaded, Ok(map_file::Done::Loaded { refresh: Some(MapEpoch(1)), .. })));
+        actor.handle_map_done(loaded);
+        assert!(actor.pending_refresh_load.is_none());
+        if let Some(task) = actor.refresh_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

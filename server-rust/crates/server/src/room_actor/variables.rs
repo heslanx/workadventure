@@ -47,23 +47,13 @@ impl RoomActor {
                     return;
                 };
                 if self.vars_loaded.elapsed() < std::time::Duration::from_secs(10) {
-                    tracing::error!(%self.url, %name, "a variable was refused, and the self.map was read less than 10 seconds ago");
+                    tracing::error!(%self.url, %name, "a variable was refused, and the map was read less than 10 seconds ago");
                     refuse(&session, &e);
                     return;
                 }
-                tracing::warn!(%self.url, %name, "a variable was refused: reading the self.map again");
-                self.vars_loaded = std::time::Instant::now();
+                tracing::warn!(%self.url, %name, "a variable was refused: reading the map again");
                 self.retries.push((session, name, value));
-                let (app2, url2) = (self.app.clone(), self.url.clone());
-                let wam = self.map.as_ref().and_then(|m| Some((m.rel.clone(), m.wam.clone()?)));
-                let epoch = self.map_epoch;
-                self.map_reload.spawn(async move {
-                    VariableReload {
-                        epoch,
-                        defs: room_map::variable_defs(&app2, &url2, wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam)))
-                            .await,
-                    }
-                });
+                self.spawn_variable_reload();
             }
             _ => {}
         }

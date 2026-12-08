@@ -897,3 +897,357 @@ async fn a_message_of_the_admin_api_is_one_the_front_displays() {
     assert_eq!((got.r#type.as_str(), got.message.as_str()), ("message", "Closing in 5 minutes"));
     assert!(got.sender_name.is_empty() && got.sender_textures.is_empty() && got.join_url.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn map_replaced_load_does_not_steal_pending_refresh_load() {
+    use tokio::sync::Notify;
+
+    async fn group(actor: &wa_server::room_actor::RoomHandle) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::Group(reply)).await.ok()?;
+        answer.await.ok().flatten()
+    }
+    async fn moderator_tag(actor: &wa_server::room_actor::RoomHandle, space: String) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::ModeratorTag { space, reply }).await.ok()?;
+        answer.await.ok().flatten()
+    }
+
+    let dir = std::env::temp_dir().join(format!("wa-rust-replaced-vs-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = |tag: &str| {
+        format!(
+            r#"{{"version":"2.1.0","mapUrl":"./a.tmj","areas":[{{"id":"meeting","name":"","x":0,"y":0,"width":32,"height":32,"visible":true,"properties":[{{"id":"moderation","type":"livekitRoomProperty","roomName":"Board","livekitRoomAdminTag":"{tag}"}}]}}],"entities":{{}},"entityCollections":[]}}"#
+        )
+    };
+    std::fs::write(dir.join("maps/a.wam"), wam("old-chair")).unwrap();
+    std::fs::write(dir.join("maps/a.tmj"), r#"{"layers":[]}"#).unwrap();
+
+    let details = std::sync::Arc::new(parking_lot::Mutex::new(serde_json::json!({
+        "group": "old-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    })));
+    let next_details = details.clone();
+    let map_requested = std::sync::Arc::new(Notify::new());
+    let map_requested_admin = map_requested.clone();
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok", "email": null, "userUuid": "refresh-user", "tags": ["member"],
+                    "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": true,
+                }))
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(move || {
+                map_requested_admin.notify_one();
+                let details = next_details.clone();
+                async move { axum::Json(details.lock().clone()) }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new(
+        [
+            ("SECRET_KEY".to_owned(), "test".to_owned()),
+            ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
+            ("ADMIN_API_TOKEN".to_owned(), "refresh-token".to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+    .unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "remote-admin-token",
+        serde_json::json!({}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_app = router(state.clone());
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, play_app)
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let room_url = "http://play.test/@/acme/world/lobby";
+    let (alice, mut inbox) = bot(&server, room_url, "Alice", 100, 100).await;
+    let actor = state.rooms.get(room_url).expect("the connected room should be active");
+    assert_eq!(group(&actor).await.as_deref(), Some("old-world"));
+    inbox.clear();
+
+    // Hold storage writes so MapChange::Replaced's Pending::Load stays in flight while Refresh queues its load.
+    let held = state.storage.hold_writes().await;
+    actor
+        .send(wa_server::room_actor::RoomCmd::MapFiles(wa_server::map_storage::MapChange::Replaced(
+            "maps/a.wam".into(),
+        )))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    std::fs::write(dir.join("maps/a.wam"), wam("new-chair")).unwrap();
+    *details.lock() = serde_json::json!({
+        "group": "refreshed-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    });
+    let response = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_requested.notified()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(held);
+
+    inbox
+        .expect(WAIT, {
+            let mut count = 0;
+            move |m| {
+                if matches!(m, Incoming::Top(Top::RefreshRoomMessage(_))) {
+                    count += 1;
+                }
+                (count == 2).then_some(())
+            }
+        })
+        .await
+        .unwrap();
+    let refreshes: Vec<_> = inbox
+        .seen()
+        .iter()
+        .filter_map(|m| match m {
+            Incoming::Top(Top::RefreshRoomMessage(r)) => Some((r.version_number, r.time_to_refresh)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refreshes,
+        [(0, Some(30)), (1, None)],
+        "MapChange::Replaced load must emit Outcome::Reloaded before admin refresh emits version 1"
+    );
+    assert_eq!(group(&actor).await.as_deref(), Some("refreshed-world"));
+    let meeting = wa_core::wam::slugify_jitsi_room_name("Board", room_url);
+    assert_eq!(moderator_tag(&actor, meeting).await.as_deref(), Some("new-chair"));
+
+    drop(actor);
+    alice.close().await;
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn map_deleted_clears_pending_refresh_load_and_triggers_queued_refresh() {
+    use pb::edit_map_message::Message as E;
+    use tokio::sync::{Notify, Semaphore};
+
+    async fn group(actor: &wa_server::room_actor::RoomHandle) -> Option<String> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        actor.send(wa_server::room_actor::RoomCmd::Group(reply)).await.ok()?;
+        answer.await.ok().flatten()
+    }
+
+    let dir = std::env::temp_dir().join(format!("wa-rust-deleted-refresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    let wam = |map: &str| {
+        format!(r#"{{"version":"2.1.0","mapUrl":"./{map}.tmj","areas":[],"entities":{{}},"entityCollections":[]}}"#)
+    };
+    std::fs::write(dir.join("maps/a.wam"), wam("a")).unwrap();
+    std::fs::write(dir.join("maps/b.wam"), wam("b")).unwrap();
+    std::fs::write(dir.join("maps/a.tmj"), r#"{"layers":[]}"#).unwrap();
+    std::fs::write(dir.join("maps/b.tmj"), r#"{"layers":[]}"#).unwrap();
+
+    let hook_started = std::sync::Arc::new(Notify::new());
+    let hook_started_admin = hook_started.clone();
+    let hook_release = std::sync::Arc::new(Semaphore::new(0));
+    let hook_release_admin = hook_release.clone();
+    let map_requested = std::sync::Arc::new(Notify::new());
+    let map_requested_admin = map_requested.clone();
+    let details = std::sync::Arc::new(parking_lot::Mutex::new(serde_json::json!({
+        "group": "old-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    })));
+    let next_details = details.clone();
+
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "status": "ok", "email": null, "userUuid": "refresh-user", "tags": ["member"],
+                    "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                    "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": true,
+                }))
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(move || {
+                map_requested_admin.notify_one();
+                let details = next_details.clone();
+                async move { axum::Json(details.lock().clone()) }
+            }),
+        )
+        .route(
+            "/roomArea",
+            axum::routing::post(move || {
+                let started = hook_started_admin.clone();
+                let release = hook_release_admin.clone();
+                async move {
+                    started.notify_one();
+                    let permit = release.acquire().await.unwrap();
+                    permit.forget();
+                    axum::Json(serde_json::json!({}))
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new(
+        [
+            ("SECRET_KEY".to_owned(), "test".to_owned()),
+            ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
+            ("ADMIN_API_TOKEN".to_owned(), "refresh-token".to_owned()),
+            ("ENABLE_MAP_EDITOR".to_owned(), "true".to_owned()),
+            ("WHITELISTED_RESOURCE_URLS".to_owned(), admin_url.clone()),
+        ]
+        .into_iter()
+        .collect(),
+    ))
+    .unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "remote-admin-token",
+        serde_json::json!({}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_app = router(state.clone());
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, play_app)
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let room_url = "http://play.test/@/acme/world/lobby";
+    let (mut alice, mut inbox) = bot(&server, room_url, "Alice", 100, 100).await;
+    let actor = state.rooms.get(room_url).expect("the connected room should be active");
+    assert_eq!(group(&actor).await.as_deref(), Some("old-world"));
+
+    // Start an async edit so Refresh's Pending::Load sits in MapFile.queue.
+    let prop = serde_json::json!({
+        "id": "hook-prop",
+        "type": "matrixRoomPropertyData",
+        "shouldOpenAutomatically": true,
+        "displayName": "Hook",
+        "resourceUrl": format!("{admin_url}/roomArea"),
+        "serverData": {}
+    });
+    let area = pb::CreateAreaMessage {
+        id: "held-area".into(),
+        width: 32,
+        height: 32,
+        properties: vec![wa_server::wire::json_to(&prop)],
+        ..Default::default()
+    };
+    alice.send(edit("cmd-hold", E::CreateAreaMessage(area))).await.unwrap();
+    tokio::time::timeout(WAIT, hook_started.notified()).await.unwrap();
+
+    // First refresh sets pending_refresh_load while its Pending::Load waits in queue behind the edit.
+    *details.lock() = serde_json::json!({
+        "group": "first-refresh-world",
+        "wamUrl": "http://maps.test/maps/a.wam",
+    });
+    let r1 = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(WAIT, map_requested.notified()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Second refresh queues refresh_again while pending_refresh_load is active.
+    *details.lock() = serde_json::json!({
+        "group": "recovered-world",
+        "wamUrl": "http://maps.test/maps/b.wam",
+    });
+    let r2 = reqwest::Client::new()
+        .post(format!("{server}/room/refresh"))
+        .header("Authorization", "refresh-token")
+        .json(&serde_json::json!({"roomId": room_url}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), reqwest::StatusCode::OK);
+
+    // Deleting the map clears the queue (dropping the first Pending::Load); refresh must not wedge.
+    actor
+        .send(wa_server::room_actor::RoomCmd::MapFiles(wa_server::map_storage::MapChange::Deleted("maps/a.wam".into())))
+        .await
+        .unwrap();
+    hook_release.add_permits(1);
+
+    inbox.expect(WAIT, |m| matches!(m, Incoming::Top(Top::DeleteMapMessage(_))).then_some(())).await.unwrap();
+    tokio::time::timeout(WAIT, async {
+        while group(&actor).await.as_deref() != Some("recovered-world") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("MapChange::Deleted must clear pending_refresh_load and trigger refresh_again");
+
+    drop(actor);
+    alice.close().await;
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

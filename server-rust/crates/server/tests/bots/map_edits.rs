@@ -1090,3 +1090,124 @@ async fn a_copied_area_gets_its_own_uploaded_file() {
     );
     assert_eq!(std::fs::read(dir.join("private/files/report-copied.pdf")).unwrap(), b"pdf");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edit_whose_generation_changes_during_async_io_is_refused_and_reloaded() {
+    use pb::edit_map_message::Message as E;
+    use tokio::sync::{Notify, Semaphore};
+
+    let hook_started = std::sync::Arc::new(Notify::new());
+    let hook_started_srv = hook_started.clone();
+    let hook_release = std::sync::Arc::new(Semaphore::new(0));
+    let hook_release_srv = hook_release.clone();
+    let app = axum::Router::new().route(
+        "/roomArea",
+        axum::routing::post(move || {
+            let started = hook_started_srv.clone();
+            let release = hook_release_srv.clone();
+            async move {
+                started.notify_one();
+                let permit = release.acquire().await.unwrap();
+                permit.forget();
+                axum::Json(serde_json::json!({}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resource_base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = std::env::temp_dir().join(format!("wa-rust-edit-gen-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(
+        dir.join("maps/t.wam"),
+        r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+    )
+    .unwrap();
+    let (server, maps) = start_with(&[
+        ("SECRET_KEY", "test"),
+        ("STORAGE_DIRECTORY", dir.to_str().unwrap()),
+        ("ENABLE_MAP_EDITOR", "true"),
+        ("ENABLE_BEARER_AUTHENTICATION", "true"),
+        ("AUTHENTICATION_TOKEN", "t"),
+        ("WHITELISTED_RESOURCE_URLS", &resource_base),
+    ])
+    .await;
+    let room = "http://play.test/~/maps/t.wam";
+    let (mut alice, mut ia) = bot(&server, room, "Alice", 100, 100).await;
+    let (bob, mut ib) = bot(&server, room, "Bob", 200, 200).await;
+
+    let property = serde_json::json!({
+        "id": "room",
+        "type": "matrixRoomPropertyData",
+        "shouldOpenAutomatically": true,
+        "displayName": "Hook room",
+        "resourceUrl": format!("{resource_base}/roomArea"),
+        "serverData": {}
+    });
+    let area = pb::CreateAreaMessage {
+        id: "area-race".into(),
+        width: 32,
+        height: 32,
+        properties: vec![wa_server::wire::json_to(&property)],
+        ..Default::default()
+    };
+    alice.send(edit("cmd-race", E::CreateAreaMessage(area))).await.unwrap();
+    tokio::time::timeout(WAIT, hook_started.notified()).await.unwrap();
+
+    // Replace the WAM over HTTP while async Edit I/O is still running.
+    let replaced_wam = r#"{"version":"2.1.0","mapUrl":"./t.tmj","areas":[{"id":"area-http","name":"","x":0,"y":0,"width":32,"height":32,"visible":true,"properties":[]}],"entities":{},"entityCollections":[]}"#;
+    let put = reqwest::Client::new()
+        .put(format!("{maps}/maps/t.wam"))
+        .bearer_auth("t")
+        .header("content-type", "application/octet-stream")
+        .body(replaced_wam)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status(), 200);
+
+    hook_release.add_permits(1);
+
+    let race_result = ia
+        .expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == "cmd-race").and_then(|c| {
+                c.edit_map_message.as_ref()?.message.as_ref().map(|msg| match msg {
+                    E::ErrorCommandMessage(e) => Err(e.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(race_result, Err("The map changed while you were editing it. Try again.".to_owned()));
+    ib.expect(WAIT, |m| matches!(m, Incoming::Top(Top::RefreshRoomMessage(_))).then_some(())).await.unwrap();
+    assert!(
+        ib.seen().iter().all(|m| edit_echo(m).is_none_or(|c| c.id != "cmd-race")),
+        "a refused stale edit must not echo to other users"
+    );
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("maps/t.wam")).unwrap()).unwrap();
+    let ids: Vec<&str> = saved["areas"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+    assert_eq!(ids, ["area-http"]);
+
+    let after = pb::CreateAreaMessage { id: "area-after-reload".into(), width: 32, height: 32, ..Default::default() };
+    alice.send(edit("cmd-after", E::CreateAreaMessage(after))).await.unwrap();
+    let after_result = ia
+        .expect(WAIT, |m| {
+            edit_echo(m).filter(|c| c.id == "cmd-after").and_then(|c| {
+                c.edit_map_message.as_ref()?.message.as_ref().map(|msg| match msg {
+                    E::ErrorCommandMessage(e) => Err(e.reason.clone()),
+                    _ => Ok(()),
+                })
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(after_result, Ok(()));
+
+    alice.close().await;
+    bob.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
