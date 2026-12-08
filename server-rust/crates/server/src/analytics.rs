@@ -276,14 +276,17 @@ impl Context<'_> {
     }
 }
 
-fn video_quality_event_id(user_uuid: &str, stream_id: &str, sample_seq: Option<u64>, client_ms: u64) -> String {
-    let sequence = sample_seq.map_or_else(String::new, |sequence| sequence.to_string());
-    let readable = format!("{user_uuid}:{stream_id}:{sequence}:{client_ms}");
+fn bounded_event_id(readable: String) -> String {
     if readable.encode_utf16().count() <= MAX_EVENT_ID_LENGTH_UTF16 {
         readable
     } else {
         Sha256::digest(readable.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
     }
+}
+
+fn video_quality_event_id(user_uuid: &str, stream_id: &str, sample_seq: Option<u64>, client_ms: u64) -> String {
+    let sequence = sample_seq.map_or_else(String::new, |sequence| sequence.to_string());
+    bounded_event_id(format!("{user_uuid}:{stream_id}:{sequence}:{client_ms}"))
 }
 
 /// A time a client sent as a number, if a Date can hold it.
@@ -323,7 +326,7 @@ impl Timed {
             let start = def.interval_fields.as_ref().map_or("startedAt", |f| f.start.as_str());
             let mut p = properties.clone();
             p.insert(start.into(), iso_at(started_ms).into());
-            let id = format!("{}:{handle}:opened:{started_ms}", ctx.info.tab_id);
+            let id = bounded_event_id(format!("{}:{handle}:opened:{started_ms}", ctx.info.tab_id));
             a.enqueue_opt(ctx.envelope(opening, "pusher", started_ms, id, Value::Object(p)));
         }
         self.open.push(Open { handle: handle.into(), event_name: event_name.into(), started_ms, properties });
@@ -362,7 +365,7 @@ impl Timed {
         p.insert(end.into(), iso_at(ended_ms).into());
         p.insert("durationSeconds".into(), duration);
         p.insert(why.into(), reason.into());
-        let id = format!("{}:{handle}:{ended_ms}", ctx.info.tab_id);
+        let id = bounded_event_id(format!("{}:{handle}:{ended_ms}", ctx.info.tab_id));
         a.enqueue_opt(ctx.envelope(&o.event_name, "pusher", ended_ms, id, Value::Object(p)));
     }
 
@@ -394,9 +397,12 @@ impl Timed {
                     let client_openable = CATALOG.get(name).is_some_and(|d| d.openable_by.as_deref() == Some("client"));
                     let inner = properties.get("properties").cloned().unwrap_or(Value::Object(Map::new()));
                     let fits = serde_json::to_string(&inner).is_ok_and(|s| s.len() <= MAX_PROPERTIES_BYTES);
-                    if let (true, true, true, Value::Object(inner)) =
-                        (client_openable, fits, (1..=255).contains(&handle.len()), inner)
-                    {
+                    if let (true, true, true, Value::Object(inner)) = (
+                        client_openable,
+                        fits,
+                        (1..=MAX_EVENT_ID_LENGTH_UTF16).contains(&handle.encode_utf16().count()),
+                        inner,
+                    ) {
                         self.open(a, ctx, handle, name, inner, now_ms());
                     }
                 }
@@ -411,11 +417,11 @@ impl Timed {
                 name => {
                     // A name the catalog does not know, or one the server signs: dropped.
                     let ok = CATALOG.get(name).is_some_and(|d| d.source == e.source)
-                        && e.event_id.len() <= 255
                         && properties.is_object()
                         && client_time(e.client_event_time_ms).is_some();
                     if ok {
-                        a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, e.event_id, properties));
+                        let id = bounded_event_id(e.event_id);
+                        a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, id, properties));
                     }
                 }
             }
@@ -432,7 +438,14 @@ impl Analytics {
 
     /// videoQualityReportMessage: one media.video_quality.sample per sample, for the spaces the socket is in.
     pub fn video_quality(&self, ctx: &Context, report: pb::VideoQualityReportMessage, in_space: impl Fn(&str) -> bool) {
-        for s in report.samples {
+        if report.samples.len() > MAX_EVENTS_PER_REPORT {
+            tracing::warn!(
+                samples = report.samples.len(),
+                max = MAX_EVENTS_PER_REPORT,
+                "video quality report exceeds max samples per report; capping"
+            );
+        }
+        for s in report.samples.into_iter().take(MAX_EVENTS_PER_REPORT) {
             if let Some(p) = video_sample(&s).filter(|_| in_space(&s.space_name)) {
                 let id =
                     video_quality_event_id(&ctx.info.user_uuid, &s.stream_id, s.sample_seq, s.client_event_time_ms);
@@ -625,5 +638,83 @@ mod tests {
         assert_eq!(unicode_readable.encode_utf16().count(), 254);
         assert!(unicode_readable.len() > 255);
         assert_eq!(unicode_readable, format!("{unicode_uuid}:s::12"));
+    }
+
+    fn analytics_context(info: &SessionInfo) -> Context<'_> {
+        Context { info, user_id: Some(7), space_user_id: "space-user-1".into() }
+    }
+
+    fn analytics_session(tab_id: &str) -> SessionInfo {
+        SessionInfo {
+            room_id: "room-1".into(),
+            world: "world-1".into(),
+            user_uuid: "user-1".into(),
+            tab_id: tab_id.into(),
+            analytics_enabled: true,
+            ..SessionInfo::default()
+        }
+    }
+
+    #[test]
+    fn video_quality_caps_samples_at_max_events_per_report() {
+        let analytics = analytics_for(&[]);
+        let info = analytics_session("tab-1");
+        let ctx = analytics_context(&info);
+        let samples = (0..105)
+            .map(|seq| pb::VideoQualitySampleMessage {
+                stream_id: "stream-1".into(),
+                space_name: "space".into(),
+                client_event_time_ms: 1_700_000_000_000 + seq,
+                sample_seq: Some(seq),
+                direction: pb::VideoQualityStreamDirection::Outbound as i32,
+                stream_category: pb::VideoQualityStreamCategory::Video as i32,
+                transport_type: pb::VideoQualityTransportType::P2p as i32,
+                ..Default::default()
+            })
+            .collect();
+
+        analytics.video_quality(&ctx, pb::VideoQualityReportMessage { samples }, |_| true);
+
+        assert_eq!(analytics.len(), MAX_EVENTS_PER_REPORT);
+    }
+
+    #[test]
+    fn timed_open_close_and_report_hash_event_ids_exceeding_utf16_limit() {
+        let analytics = analytics_for(&[]);
+        let info = analytics_session(&"t".repeat(240));
+        let ctx = analytics_context(&info);
+        let mut timed = Timed::default();
+        let handle = "h".repeat(20);
+
+        assert!(timed.open(&analytics, &ctx, &handle, "user.disconnected", Map::new(), 1_700_000_000_000));
+        timed.close(&analytics, &ctx, &handle, "closed_by_client");
+
+        let long_report_id = "r".repeat(256);
+        timed.report(
+            &analytics,
+            &ctx,
+            pb::AnalyticsEventReportMessage {
+                events: vec![pb::AnalyticsEventMessage {
+                    event_name: "onboarding.woka_validated".into(),
+                    source: "front".into(),
+                    client_event_time_ms: 1_700_000_000_000,
+                    event_id: long_report_id,
+                    properties: Some(crate::wire::json_to(&json!({"scene": "woka"}))),
+                }],
+            },
+        );
+
+        let events: Vec<Value> = analytics.queue.lock().iter().cloned().collect();
+        assert_eq!(events.len(), 3);
+        for event in &events {
+            let event_id = event["eventId"].as_str().expect("eventId string");
+            assert!(
+                event_id.encode_utf16().count() <= MAX_EVENT_ID_LENGTH_UTF16,
+                "eventId exceeded UTF-16 limit: len={}",
+                event_id.encode_utf16().count()
+            );
+            assert_eq!(event_id.len(), 64, "expected SHA-256 hex digest, got {event_id}");
+            assert!(event_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        }
     }
 }

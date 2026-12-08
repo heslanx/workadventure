@@ -205,9 +205,14 @@ async fn http_errors_and_unhandled_panics_reach_telemetry_without_changing_respo
         assert_eq!(event["exception"]["values"][0]["mechanism"]["handled"], true);
         if event["exception"]["values"][0]["type"] == "UpstreamError" {
             let forwarded = event["exception"]["values"][0]["value"].as_str().unwrap();
-            assert!(forwarded.contains("hidden"));
-            assert!(forwarded.contains("alice@example.test"));
+            assert!(!forwarded.contains("hidden"), "Sentry leaked query secret: {forwarded}");
+            assert!(!forwarded.contains("fragment"), "Sentry leaked URL fragment: {forwarded}");
+            assert!(!forwarded.contains("alice@example.test"), "Sentry leaked email: {forwarded}");
         }
+        let formatted = event["message"]["formatted"].as_str().unwrap();
+        assert!(!formatted.contains("hidden"), "Sentry message leaked query secret: {formatted}");
+        assert!(!formatted.contains("alice@example.test"), "Sentry message leaked email: {formatted}");
+        assert!(!formatted.contains("panic-secret"), "Sentry message leaked panic secret: {formatted}");
     }
 
     let duplicate = ErrorReport::new("DuplicateError", "same report", "pusher.error");
@@ -440,4 +445,53 @@ async fn posthog_v1_authenticates_by_header_and_omits_api_key_from_the_body() {
     assert!(body.get("created_at").is_some());
     assert!(body.get("batch").is_some());
     assert!(body.get("api_key").is_none());
+}
+
+#[tokio::test]
+async fn sentry_redacts_report_kind_and_message_bypasses() {
+    let captures = Captures::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let sink = Router::new().route("/api/42/envelope/", post(capture)).with_state(captures.clone());
+    tokio::spawn(async move { axum::serve(listener, sink).await.unwrap() });
+
+    let config = Config::load(raw(&[
+        ("SECRET_KEY", "test-key".into()),
+        ("SENTRY_DSN_PUSHER", format!("http://public-key@{address}/42")),
+    ]))
+    .unwrap();
+    let observability = Arc::new(observability::Observability::new(&config.raw, reqwest::Client::new()));
+    observability.capture(ErrorReport::new(
+        "UpstreamError token=kind-secret",
+        concat!(
+            r#"{"user":"alice","access_token":"json-secret"}"#,
+            " error:token=colon-secret",
+            " https://host/p?a=1,query_secret=2",
+            " https://u:userinfo_secret;q@host/p",
+            "\nSet-Cookie: sid=cookie-private; refresh=refresh-secret; Path=/"
+        ),
+        "pusher.error",
+    ));
+    observability.flush().await;
+
+    let received = captures.0.lock().unwrap().clone();
+    assert_eq!(received.len(), 1);
+    let mut lines = received[0].1.splitn(4, '\n');
+    let _envelope_id = lines.next().unwrap();
+    let _header = lines.next().unwrap();
+    let _item = lines.next().unwrap();
+    let event: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let serialized = serde_json::to_string(&event).unwrap();
+    for secret in [
+        "kind-secret",
+        "json-secret",
+        "colon-secret",
+        "query_secret",
+        "userinfo_secret",
+        "cookie-private",
+        "refresh-secret",
+    ] {
+        assert!(!serialized.contains(secret), "Sentry payload leaked {secret}: {serialized}");
+    }
+    assert!(serialized.contains(r#"\"user\":\"alice\""#), "Sentry payload dropped safe JSON field: {serialized}");
 }

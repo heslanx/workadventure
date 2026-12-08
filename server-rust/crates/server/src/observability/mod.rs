@@ -179,7 +179,7 @@ impl Observability {
         }
         if let Some(config) = &self.posthog {
             let events = reports.iter().map(|report| self.posthog_event(report)).collect::<Vec<_>>();
-            let body = posthog_batch(config, events, &iso_timestamp());
+            let body = posthog_batch(config, events, &crate::clock::iso_now());
             let mut request = self.http.post(config.capture_url()).timeout(Duration::from_secs(3)).json(&body);
             if config.capture_mode == CaptureMode::V1 {
                 request = request.bearer_auth(config.api_key());
@@ -207,7 +207,7 @@ impl Observability {
         let event = json!({
             "distinct_id": Uuid::new_v4().to_string(),
             "event": "$exception",
-            "timestamp": iso_timestamp(),
+            "timestamp": crate::clock::iso_now(),
             "uuid": Uuid::now_v7().to_string(),
             "properties": {
                 "$exception_level": "error",
@@ -234,15 +234,17 @@ impl Observability {
 
     async fn send_sentry(&self, sentry: &SentryConfig, report: &ErrorReport) {
         let event_id = Uuid::new_v4().simple().to_string();
-        let timestamp = iso_timestamp();
+        let timestamp = crate::clock::iso_now();
+        let kind = redact::redact_diagnostic(&report.kind);
+        let message = redact::redact_diagnostic(&report.message);
         let event = json!({
             "event_id": event_id,
             "timestamp": timestamp,
             "platform": "rust",
             "level": "error",
             "logger": "workadventure",
-            "message": {"formatted": report.message},
-            "exception": {"values": [{"type": report.kind, "value": report.message, "mechanism": {"type": "generic", "handled": true}}]},
+            "message": {"formatted": message},
+            "exception": {"values": [{"type": kind, "value": message, "mechanism": {"type": "generic", "handled": true}}]},
             "tags": {"service": "pusher", "entryPoint": report.entry_point}
         });
         let event = match serde_json::to_vec(&event) {
@@ -322,28 +324,6 @@ pub fn install_panic_hook(observability: Arc<Observability>) {
 
 fn nonempty(raw: &HashMap<String, String>, name: &str) -> Option<String> {
     raw.get(name).filter(|value| !value.is_empty()).cloned()
-}
-
-fn iso_timestamp() -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let seconds = now.as_secs() as i64;
-    let days = seconds.div_euclid(86_400);
-    let day_seconds = seconds.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
-    let day_of_era = z - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    let hour = day_seconds / 3_600;
-    let minute = day_seconds % 3_600 / 60;
-    let second = day_seconds % 60;
-    let millis = now.subsec_millis();
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
 #[cfg(test)]

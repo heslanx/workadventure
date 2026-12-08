@@ -1,5 +1,3 @@
-use axum::body::Body;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
@@ -43,12 +41,6 @@ pub struct ApiError {
 impl ApiError {
     pub fn new(response: Response, report: ErrorReport) -> Self {
         Self { response, report }
-    }
-
-    pub fn text(status: StatusCode, body: impl Into<Body>, report: ErrorReport) -> Self {
-        let mut response = Response::new(body.into());
-        *response.status_mut() = status;
-        Self::new(response, report)
     }
 }
 
