@@ -522,7 +522,6 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
             }
         };
         a.handle(cmd).await;
-        a.room.tick_viewer_budgets(&mut Fanout::new(&mut a.sessions));
         a.metrics();
     }
     // Nobody holds a handle on this room any more.

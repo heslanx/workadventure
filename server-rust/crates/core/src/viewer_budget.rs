@@ -263,7 +263,9 @@ impl ViewerBudget {
         }
         self.peers.insert(peer, PeerState { seat: Seat::Out, scene_changed_at: None, full_changed_at: None });
         if self.admit_by_distance {
-            self.immediate_at = Some(self.immediate_at.map_or(now_ms, |at| at.min(now_ms)));
+            if self.next_rank_at.is_none() && self.immediate_at.is_none() {
+                self.immediate_at = Some(now_ms);
+            }
             None
         } else {
             let seat = if self.scene_count() < self.thresholds.scene_enter {
@@ -283,8 +285,12 @@ impl ViewerBudget {
         let state = self.peers.remove(&peer)?;
         self.pending_moves.remove(&peer);
         self.direct_stop_versions.remove(&peer);
-        if self.admit_by_distance && self.needs_rank_timer() {
-            self.immediate_at = Some(self.immediate_at.map_or(now_ms, |at| at.min(now_ms)));
+        if self.admit_by_distance
+            && self.needs_rank_timer()
+            && self.next_rank_at.is_none()
+            && self.immediate_at.is_none()
+        {
+            self.immediate_at = Some(now_ms);
         }
         state.seat.in_scene().then_some(SeatChange { user_id: peer, from: state.seat, to: Seat::Out })
     }
@@ -870,5 +876,25 @@ mod tests {
         budget.add_peer(2, 0);
         budget.tick(&[peer(1, 0.0, 0.0), peer(2, 200.0, 200.0)], 0);
         assert_eq!(budget.seat(2), Seat::Full);
+    }
+
+    #[test]
+    fn peer_enter_and_leave_respect_an_already_armed_rank_timer() {
+        let stagger_ms = Stagger::default().next_offset_ms(RERANK_INTERVAL_MS);
+        let mut budgets = ViewerBudgets::with_stagger(limits(1, 3), 0, true, Stagger::default());
+        budgets.add_viewer(7);
+        budgets.set_origin(7, (0, 0), 0);
+        budgets.enter_peer(7, 1, 0);
+        budgets.enter_peer(7, 2, 0);
+        budgets.tick(7, &[peer(1, 0.0, 0.0), peer(2, 100.0, 0.0)], 0);
+        assert_eq!(budgets.next_deadline(), Some(stagger_ms));
+
+        budgets.enter_peer(7, 3, 10);
+        budgets.leave_peer(7, 2, 11);
+        assert_eq!(
+            budgets.next_deadline(),
+            Some(stagger_ms),
+            "peer churn must not cancel the staggered rank cadence for an immediate rebalance"
+        );
     }
 }
