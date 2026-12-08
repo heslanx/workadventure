@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::AppState;
 use crate::html::escape_html;
-use crate::url::host_of;
+use crate::url::http_host_of;
 
 use super::{query_get, query_pairs};
 
@@ -22,7 +22,7 @@ pub(super) async fn local_script(RawQuery(q): RawQuery) -> Response {
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return (StatusCode::BAD_REQUEST, "Script URL must use http or https").into_response();
     }
-    let Some(host) = host_of(script) else {
+    let Some(host) = http_host_of(script) else {
         return (StatusCode::BAD_REQUEST, "Invalid query parameters").into_response();
     };
     let host = host.to_ascii_lowercase();

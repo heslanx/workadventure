@@ -461,7 +461,9 @@ mod tests {
 
     #[test]
     fn profile_html_uses_only_the_five_required_entities() {
-        assert_eq!(escape_html("&<>\"'"), "&amp;&lt;&gt;&quot;&#39;");
+        let html = profile_html("https://identity.test/a?b=c`d", &serde_json::json!({ "email": "&<>\"'/=`" }));
+        assert!(html.contains("&amp;&lt;&gt;&quot;&#39;/=`</p>"), "{html}");
+        assert!(html.contains("https://identity.test/a?b=c`d</span>"), "{html}");
     }
 
     #[test]
@@ -505,7 +507,29 @@ mod tests {
 
     #[test]
     fn domains_compare_hosts_only() {
-        assert_eq!(crate::url::host_of("http://Play.X:8880/a").map(str::to_ascii_lowercase), Some("play.x".into()));
+        assert_eq!(crate::url::host_of("http://Play.X:8880/a").as_deref(), Some("play.x"));
         assert_eq!(crate::url::host_of("nope"), None);
+    }
+
+    #[tokio::test]
+    async fn same_domain_rejects_backslash_and_non_http_bypasses() {
+        let config = crate::config::Config::load(crate::config::Env::new(
+            [
+                ("SECRET_KEY".to_owned(), "test".to_owned()),
+                ("PUSHER_URL".to_owned(), "https://play.example.com".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .unwrap();
+        let state = AppState::new(config);
+        assert!(same_domain(&state, "https://play.example.com/room").await);
+        for bypass in [
+            r"https://evil.com\@play.example.com/steal",
+            "https://evil.com%5C@play.example.com/steal",
+            "javascript://play.example.com/x",
+        ] {
+            assert!(!same_domain(&state, bypass).await, "expected false for {bypass}");
+        }
     }
 }

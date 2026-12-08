@@ -92,8 +92,11 @@ mod tests {
 
     #[test]
     fn local_scripts_are_only_for_localhost() {
-        assert_eq!(host_of("http://maps.workadventure.localhost:8880/a.js"), Some("maps.workadventure.localhost"));
-        assert_eq!(host_of("http://u:p@localhost/a.js"), Some("localhost"));
+        assert_eq!(
+            host_of("http://maps.workadventure.localhost:8880/a.js").as_deref(),
+            Some("maps.workadventure.localhost")
+        );
+        assert_eq!(host_of("http://u:p@localhost/a.js").as_deref(), Some("localhost"));
         assert_eq!(host_of("not a url"), None);
     }
 
@@ -108,6 +111,15 @@ mod tests {
             let q = format!("script={good}");
             let resp = proxy::local_script(RawQuery(Some(q))).await;
             assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {good}");
+        }
+        for bypass in [
+            r"http://evil.com\@localhost/a.js",
+            "http://evil.com%5C@localhost/a.js",
+            "http://evil.com%5c@localhost/a.js",
+        ] {
+            let encoded: String = form_urlencoded::byte_serialize(bypass.as_bytes()).collect();
+            let resp = proxy::local_script(RawQuery(Some(format!("script={encoded}")))).await;
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 for {bypass}");
         }
     }
 

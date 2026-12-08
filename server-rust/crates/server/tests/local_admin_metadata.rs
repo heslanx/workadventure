@@ -85,6 +85,44 @@ async fn map_route_applies_path_overrides_locally_but_keeps_admin_metadata_autho
 }
 
 #[tokio::test]
+async fn map_route_applies_local_metadata_override_for_relative_play_uri() {
+    let local_config = config(&[
+        ("SECRET_KEY", "test"),
+        ("ENABLE_TUTORIAL", "true"),
+        (
+            "LOCAL_ADMIN_ROOM_METADATA",
+            r#"{"/_/global/example.test/map.json":{"enableTutorial":false,"fromRelative":true},"/~/world/room":{"enableTutorial":false,"wamRoom":true}}"#,
+        ),
+    ]);
+    let (local_url, local_task) = start(AppState::new(local_config)).await;
+    let client = reqwest::Client::new();
+
+    let global_response: Value = client
+        .get(format!("{local_url}/map"))
+        .query(&[("playUri", "/_/global/example.test/map.json")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(global_response["metadata"], json!({"enableTutorial": false, "fromRelative": true}));
+
+    let wam_response: Value = client
+        .get(format!("{local_url}/map"))
+        .query(&[("playUri", "/~/world/room?token=1#frag")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wam_response["metadata"], json!({"enableTutorial": false, "wamRoom": true}));
+
+    local_task.abort();
+}
+
+#[tokio::test]
 async fn custom_hostname_challenge_proxies_admin_result_and_returns_526_on_failure() {
     let (local_url, local_task) = start(AppState::new(config(&[("SECRET_KEY", "test")]))).await;
     let failed = reqwest::get(format!("{local_url}/.well-known/cf-custom-hostname-challenge/token")).await.unwrap();

@@ -95,9 +95,9 @@ pub(super) async fn same_domain(state: &AppState, play_uri: &str) -> bool {
     if let Some(admin) = state.admin.as_ref().filter(|a| a.has("api/domain/verify")) {
         return admin.verify_domain(play_uri).await;
     }
-    crate::url::host_of(play_uri)
-        .zip(crate::url::host_of(&state.config.pusher_url))
-        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    crate::url::http_host_of(play_uri)
+        .zip(crate::url::http_host_of(&state.config.pusher_url))
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b))
 }
 
 /// The username, locale and tags of the provider's claims, under the configured claim names.

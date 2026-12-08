@@ -112,8 +112,20 @@ pub fn world_of(room_url: &str) -> Option<String> {
 
 fn path_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let path = rest.find('/').map_or("/", |i| &rest[i..]);
-    path.split(['?', '#']).next().unwrap_or("/")
+    let without_qf = rest.split(['?', '#']).next().unwrap_or("");
+    without_qf.find('/').map_or("/", |i| &without_qf[i..])
+}
+
+fn config_env<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
+    config.raw.get(key).map(String::as_str).filter(|v| !v.is_empty())
+}
+
+fn config_flag(config: &Config, key: &str, default: bool) -> bool {
+    match config_env(config, key) {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        _ => default,
+    }
 }
 
 /// The map-storage path of a room's WAM file (`/~/maps/a.wam` -> `maps/a.wam`), for a map-storage room.
@@ -156,12 +168,8 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
 }
 
 fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map<String, Value>, Value> {
-    let env = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
-    let flag = |k: &str, default: bool| match env(k).as_deref() {
-        Some("true" | "1") => true,
-        Some("false" | "0") => false,
-        _ => default,
-    };
+    let env = |k: &str| config_env(config, k).map(str::to_owned);
+    let flag = |k: &str, default: bool| config_flag(config, k, default);
     let path = path_of(play_uri);
     if path == "/" {
         let origin = world_of(play_uri).unwrap_or_default();
@@ -241,14 +249,10 @@ fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map
 }
 
 fn apply_metadata_override(config: &Config, play_uri: &str, details: &mut serde_json::Map<String, Value>) {
-    let enable_tutorial = match config.raw.get("ENABLE_TUTORIAL").filter(|v| !v.is_empty()).map(String::as_str) {
-        Some("true" | "1") => true,
-        Some("false" | "0") => false,
-        _ => true,
-    };
-    let metadata_path = reqwest::Url::parse(play_uri).map(|url| url.path().to_owned()).unwrap_or_default();
+    let enable_tutorial = config_flag(config, "ENABLE_TUTORIAL", true);
+    let metadata_path = path_of(play_uri);
     let mut metadata = serde_json::Map::from_iter([("enableTutorial".into(), enable_tutorial.into())]);
-    if let Some(overrides) = config.local_admin_room_metadata.get(&metadata_path).and_then(Value::as_object) {
+    if let Some(overrides) = config.local_admin_room_metadata.get(metadata_path).and_then(Value::as_object) {
         for (key, value) in overrides {
             metadata.insert(key.clone(), value.clone());
         }

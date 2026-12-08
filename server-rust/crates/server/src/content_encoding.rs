@@ -84,7 +84,7 @@ pub fn send_document(request_headers: &HeaderMap, body: String, compression: Com
         Compression::Forbidden => Coding::Identity,
     };
     let (payload, coding) = if selected == Coding::Identity {
-        (plain.clone(), Coding::Identity)
+        (plain, Coding::Identity)
     } else if let Some(encoded) = encode(selected, &plain).filter(|encoded| encoded.len() < plain.len()) {
         (encoded, selected)
     } else {
