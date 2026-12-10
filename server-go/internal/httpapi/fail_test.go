@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,5 +49,36 @@ func TestFailMapsInvalidUpstreamBodyWithoutReturningItsContents(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "not a valid public error") {
 		t.Fatal("unvalidated upstream body leaked")
+	}
+}
+
+type levelRecorder struct {
+	levels []slog.Level
+}
+
+func (r *levelRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *levelRecorder) Handle(_ context.Context, rec slog.Record) error {
+	r.levels = append(r.levels, rec.Level)
+	return nil
+}
+func (r *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *levelRecorder) WithGroup(string) slog.Handler      { return r }
+
+func TestFailLogsUpstream4xxAsWarningAnd5xxAsError(t *testing.T) {
+	rec := &levelRecorder{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(rec))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	api := &API{}
+	api.fail(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/me", nil), &admin.HTTPError{
+		Method: http.MethodGet, URL: "https://admin.test/api/me", Status: http.StatusNotFound, StatusText: "Not Found",
+	})
+	api.fail(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/me", nil), &admin.HTTPError{
+		Method: http.MethodGet, URL: "https://admin.test/api/me", Status: http.StatusBadGateway, StatusText: "Bad Gateway",
+	})
+
+	if len(rec.levels) != 2 || rec.levels[0] != slog.LevelWarn || rec.levels[1] != slog.LevelError {
+		t.Fatalf("logged levels = %v, want [WARN ERROR]", rec.levels)
 	}
 }

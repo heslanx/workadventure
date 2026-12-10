@@ -397,8 +397,8 @@ func (l *Local) roomMetadata(roomPath string) map[string]any {
 	return metadata
 }
 
-// RoomPathKey returns the pathname a browser derives from the room URL, excluding its query and fragment.
-func RoomPathKey(playURI string) (string, error) {
+// roomPathKey returns the pathname a browser derives from the room URL, excluding its query and fragment.
+func roomPathKey(playURI string) (string, error) {
 	u, err := url.Parse(playURI)
 	if err != nil {
 		return "", err
@@ -525,7 +525,7 @@ func (l *Local) mapDetails(q MapQuery) (map[string]any, error) {
 		redirect.Path = l.cfg.StartRoomURL
 		return map[string]any{"redirectUrl": redirect.String()}, nil
 	}
-	roomPath, err := RoomPathKey(q.PlayURI)
+	roomPath, err := roomPathKey(q.PlayURI)
 	if err != nil {
 		return nil, err
 	}

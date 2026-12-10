@@ -77,8 +77,9 @@ func TestProfileValidatesTheProviderTokenAndEscapesEveryClaim(t *testing.T) {
 			t.Errorf("profile HTML lacks %q: %s", want, page)
 		}
 	}
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
-		t.Fatalf("profile response = %d %q", w.Code, w.Header().Get("Content-Type"))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/html; charset=utf-8" ||
+		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("profile response = %d ct=%q cc=%q rp=%q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"), w.Header().Get("Referrer-Policy"))
 	}
 	if strings.Contains(page, `<img src=x onerror=alert(1)>`) || strings.Contains(page, `javascript:alert`) {
 		t.Fatalf("untrusted profile claims were interpolated: %s", page)

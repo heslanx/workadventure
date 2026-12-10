@@ -21,18 +21,17 @@ func (api *API) manifest(w http.ResponseWriter, r *http.Request) {
 	}
 	pageURL := values[0]
 	meta := admin.DefaultMetaTags()
+	resolved := false
 	if api.cfg.AdminAPIURL != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		details, err := api.admin.MapDetails(ctx, admin.MapQuery{PlayURI: pageURL})
 		cancel()
 		if err == nil && details.Metatags != nil {
 			mergeMetaTags(meta, details.Metatags)
-		} else if mapBot(r.UserAgent()) {
-			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-			api.mapMetaTagsForURL(ctx, canonicalURL(pageURL), meta)
-			cancel()
+			resolved = true
 		}
-	} else if mapBot(r.UserAgent()) {
+	}
+	if !resolved && mapBot(r.UserAgent()) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		api.mapMetaTagsForURL(ctx, canonicalURL(pageURL), meta)
 		cancel()

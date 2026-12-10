@@ -45,6 +45,8 @@ func (api *API) profile(w http.ResponseWriter, r *http.Request) {
 		tagsValue = &values
 	}
 	page := profileHTML(api.cfg.OpenID.Issuer, emailValue, nameValue, claimString(claims, "profile"), tagsValue)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(page))
 }

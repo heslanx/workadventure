@@ -20,13 +20,17 @@ func (api *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if r != nil {
 		ctx = r.Context()
 	}
-	slog.ErrorContext(ctx, "request failed", "error", err)
 
 	var upstream *admin.HTTPError
 	if errors.As(err, &upstream) && upstream != nil {
 		status := upstream.Status
 		if status < http.StatusOK || status > 599 {
 			status = http.StatusBadGateway
+		}
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+			slog.WarnContext(ctx, "request rejected", "error", err)
+		} else {
+			slog.ErrorContext(ctx, "request failed", "error", err)
 		}
 		if body, ok := admin.ParseErrorAPI(upstream.Body); ok {
 			httpx.WriteJSON(w, status, body)
@@ -42,5 +46,6 @@ func (api *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		text(w, status, message)
 		return
 	}
+	slog.ErrorContext(ctx, "request failed", "error", err)
 	http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 }

@@ -58,16 +58,16 @@ func TestRoomPathKeyMatchesBrowserPathname(t *testing.T) {
 	}
 	for input, want := range cases {
 		t.Run(input, func(t *testing.T) {
-			got, err := RoomPathKey(input)
+			got, err := roomPathKey(input)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != want {
-				t.Fatalf("RoomPathKey(%q) = %q, want %q", input, got, want)
+				t.Fatalf("roomPathKey(%q) = %q, want %q", input, got, want)
 			}
 		})
 	}
-	if _, err := RoomPathKey("/relative/path"); err == nil {
+	if _, err := roomPathKey("/relative/path"); err == nil {
 		t.Fatal("relative URI must not produce a browser pathname")
 	}
 }
