@@ -106,6 +106,4 @@ impl Room {
             self.notify_peer_left(viewer, id, sink);
         }
     }
-
-    // ---------------------------------------------------------------- bubbles
 }

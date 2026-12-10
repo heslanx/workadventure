@@ -412,11 +412,11 @@ impl Wam {
         properties: Option<Vec<Value>>,
         applied: &mut Applied,
     ) {
-        if !self.areas().iter().any(|a| a["id"] == id) {
-            // map-storage logs it and moves on.
+        let Some(areas) = self.doc.get_mut("areas").and_then(Value::as_array_mut) else {
             return;
-        }
-        let Some(Value::Object(area)) = self.areas_mut().iter_mut().find(|a| a["id"] == id) else {
+        };
+        let Some(Value::Object(area)) = areas.iter_mut().find(|a| a["id"] == id) else {
+            // map-storage logs it and moves on.
             return;
         };
         for (k, v) in fields {

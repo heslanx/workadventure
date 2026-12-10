@@ -64,8 +64,6 @@ impl Room {
             .map_or_else(Vec::new, |g| g.users.clone())
     }
 
-    // ---------------------------------------------------------------- zones
-
     pub(super) fn silent(&self, id: UserId) -> bool {
         self.users[&id].appearance.availability.is_silent()
     }
@@ -285,7 +283,7 @@ mod group_descriptor_tests {
     use super::*;
 
     #[test]
-    pub(super) fn group_descriptor_checks_size_lock_and_ordered_user_ids() {
+    fn group_descriptor_checks_size_lock_and_ordered_user_ids() {
         let original = GroupDescriptor { group_size: 2, locked: false, user_ids: vec![4, 7] };
         assert!(!original.differs_beyond_position(&original));
         assert!(original.differs_beyond_position(&GroupDescriptor { group_size: 3, ..original.clone() }));

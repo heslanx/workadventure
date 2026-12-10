@@ -473,8 +473,7 @@ impl Room {
         let is_silent = a.availability.is_silent();
         // A private variable is never shown to others (the back drops the whole message).
         if change.variable.as_ref().is_none_or(|v| v.public) {
-            let zone = &self.zones[&self.users[&id].zone];
-            let to: Vec<UserId> = zone.watchers.iter().copied().filter(|w| *w != id).collect();
+            let to = self.known_watchers(id, self.users[&id].zone);
             emit(sink, &to, Event::DetailsUpdated(id, &change));
         }
         if self.users[&id].group.is_some() && is_silent {
@@ -494,11 +493,7 @@ impl Room {
             user.profile.textures = textures.to_vec();
         }
         let zone = user.zone;
-        let watchers: Vec<UserId> = self.watchers(zone).filter(|watcher| *watcher != id).collect();
-        let recipients: Vec<UserId> = match &self.viewer_budgets {
-            Some(budgets) => watchers.into_iter().filter(|watcher| budgets.knows(*watcher, id)).collect(),
-            None => watchers,
-        };
+        let recipients = self.known_watchers(id, zone);
         let change = DetailsChange {
             variable: Some(PlayerVariable {
                 name: AVATAR_VARIABLE.to_owned(),
@@ -519,7 +514,13 @@ impl Room {
     /// emotePromptMessage: the players who see the actor's zone, not the actor.
     pub fn emote(&self, id: UserId, emote: &str, sink: &mut impl Sink) {
         let Some(user) = self.users.get(&id) else { return };
-        let to: Vec<UserId> = self.watchers(user.zone).filter(|w| *w != id).collect();
+        let to = self.known_watchers(id, user.zone);
         emit(sink, &to, Event::Emote(id, emote));
+    }
+
+    fn known_watchers(&self, id: UserId, zone: ZoneKey) -> Vec<UserId> {
+        self.watchers(zone)
+            .filter(|w| *w != id && self.viewer_budgets.as_ref().is_none_or(|budgets| budgets.knows(*w, id)))
+            .collect()
     }
 }

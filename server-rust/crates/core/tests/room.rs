@@ -331,6 +331,31 @@ fn avatar_updates_only_reach_viewer_budget_peers_who_already_know_the_user() {
 }
 
 #[test]
+fn details_and_emote_updates_only_reach_viewer_budget_peers_who_already_know_the_user() {
+    let (mut room, _) = room_with_budget(1, 1);
+    let mut log = Log::default();
+    let target = join(&mut room, &mut log, "target", at(100, 500));
+    let nearby = join(&mut room, &mut log, "nearby", at(120, 500));
+    let far = join(&mut room, &mut log, "far", at(900, 500));
+    let _far_peer = join(&mut room, &mut log, "far-peer", at(880, 500));
+    room.set_viewer_origin(nearby, (120, 500));
+    room.set_viewer_origin(far, (900, 500));
+    room.set_viewer_origin(_far_peer, (880, 500));
+    room.tick_viewer_budgets(&mut log);
+    log.take();
+
+    room.update_details(
+        target,
+        DetailsChange { availability: Availability::BUSY, ..DetailsChange::default() },
+        &mut log,
+    );
+    assert_eq!(log.take(), vec![(vec![nearby], format!("details {target}"))]);
+
+    room.emote(target, "👋", &mut log);
+    assert_eq!(log.take(), vec![(vec![nearby], format!("emote {target} 👋"))]);
+}
+
+#[test]
 fn a_newcomer_gets_room_joined_first_then_who_is_around() {
     let mut room = room();
     let mut log = Log::default();
