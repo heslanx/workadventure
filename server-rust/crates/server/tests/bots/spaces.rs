@@ -285,6 +285,113 @@ async fn a_slow_first_join_livekit_fetch_keeps_details_and_does_not_block_a_spac
     admin_server.await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leave_while_awaiting_credentials_cancels_queued_join_and_state_query_with_errors() {
+    use pb::answer_message::Answer;
+    use pb::space_state_query::Query as Q;
+    use tokio::sync::{Notify, Semaphore};
+
+    let credentials_requested = std::sync::Arc::new(Notify::new());
+    let requested = credentials_requested.clone();
+    let release_credentials = std::sync::Arc::new(Semaphore::new(0));
+    let release = release_credentials.clone();
+    let user_ids = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let next_user_id = user_ids.clone();
+    let admin_app = axum::Router::new()
+        .route(
+            "/api/room/access",
+            axum::routing::get(move || {
+                let user_id = next_user_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move {
+                    axum::Json(serde_json::json!({
+                        "status": "ok", "email": null, "userUuid": format!("admin-uuid-{user_id}"), "tags": ["member"],
+                        "visitCardUrl": null, "isCharacterTexturesValid": true, "characterTextures": [],
+                        "isCompanionTextureValid": true, "world": "acme", "userRoomToken": "", "canEdit": false,
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/map",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"group": "acme", "mapUrl": "http://maps.test/m.json"}))
+            }),
+        )
+        .route(
+            "/api/livekit/credentials",
+            axum::routing::get(move || {
+                let requested = requested.clone();
+                let release = release.clone();
+                async move {
+                    requested.notify_one();
+                    let permit = release.acquire().await.unwrap();
+                    permit.forget();
+                    axum::Json(serde_json::json!({
+                        "livekitHost": "http://livekit.test", "livekitApiKey": "key",
+                        "livekitApiSecret": "secret", "maxUsersForWebrtc": 4,
+                    }))
+                }
+            }),
+        );
+    let admin_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let admin_url = format!("http://{}", admin_listener.local_addr().unwrap());
+    let (stop_admin, admin_stopped) = tokio::sync::oneshot::channel();
+    let admin_server = tokio::spawn(async move {
+        axum::serve(admin_listener, admin_app)
+            .with_graceful_shutdown(async {
+                let _ = admin_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let config = Config::load(Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into_iter().collect())).unwrap();
+    let mut state = AppState::new(config);
+    state.admin = Some(wa_server::admin_api::AdminApi::with(
+        &admin_url,
+        "admin-token",
+        serde_json::json!({"api/livekit/credentials": "v1"}),
+        reqwest::Client::new(),
+    ));
+    let play_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", play_listener.local_addr().unwrap());
+    let (stop_play, play_stopped) = tokio::sync::oneshot::channel();
+    let play_server = tokio::spawn(async move {
+        axum::serve(play_listener, router(state))
+            .with_graceful_shutdown(async {
+                let _ = play_stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let (mut alice, mut inbox) = bot(&server, "http://play.test/@/acme/world/lobby", "Alice", 100, 100).await;
+    let space_name = "cancelled-join-space";
+    let join_id = alice.join_space(space_name, &MEDIA).await.unwrap();
+    tokio::time::timeout(WAIT, credentials_requested.notified()).await.unwrap();
+
+    let state_query_id =
+        alice.query(state_query(space_name, Q::RaiseHand(pb::RaiseHandQuery { raised: true }))).await.unwrap();
+    let leave_id = alice
+        .query(pb::query_message::Query::LeaveSpaceQuery(pb::LeaveSpaceQuery { space_name: space_name.into() }))
+        .await
+        .unwrap();
+
+    assert!(matches!(inbox.expect(Duration::from_secs(1), answer_to(join_id)).await.unwrap(), Answer::Error(_)));
+    assert!(matches!(inbox.expect(Duration::from_secs(1), answer_to(state_query_id)).await.unwrap(), Answer::Error(_)));
+    assert!(matches!(
+        inbox.expect(Duration::from_secs(1), answer_to(leave_id)).await.unwrap(),
+        Answer::LeaveSpaceAnswer(_)
+    ));
+
+    release_credentials.add_permits(1);
+    alice.close().await;
+    let _ = stop_play.send(());
+    let _ = stop_admin.send(());
+    play_server.await.unwrap();
+    admin_server.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_an_admin_kicks_and_forces_a_mute_in_a_space() {
     use pb::private_space_event::Event as P;

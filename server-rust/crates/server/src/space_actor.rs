@@ -105,19 +105,39 @@ impl AwaitingCredentials {
     }
 
     fn queue(&mut self, cmd: SpaceCmd) {
-        match &cmd {
+        match cmd {
             SpaceCmd::Leave { session, id, query_id } => {
-                self.queued.retain(|queued| {
-                    !matches!(queued, SpaceCmd::Join { user, .. } if user.space_user_id.as_str() == id.as_str())
-                });
+                let mut remaining = VecDeque::with_capacity(self.queued.len());
+                while let Some(queued) = self.queued.pop_front() {
+                    match queued {
+                        SpaceCmd::Join { session: join_session, user, query_id: join_query_id, .. }
+                            if user.space_user_id == id =>
+                        {
+                            join_session.push(wire::answer_error(join_query_id, "Left space before join completed"));
+                        }
+                        SpaceCmd::StateQuery {
+                            session: query_session,
+                            id: query_user_id,
+                            query_id: state_query_id,
+                            ..
+                        } if query_user_id == id => {
+                            query_session.push(wire::answer_error(
+                                state_query_id,
+                                "Error received from the back: Error while handling query : Left space before query completed}",
+                            ));
+                        }
+                        other => remaining.push_back(other),
+                    }
+                }
+                self.queued = remaining;
                 if let Some(query_id) = query_id {
                     session.push(wire::answer(
-                        *query_id,
+                        query_id,
                         pb::answer_message::Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {}),
                     ));
                 }
             }
-            _ => self.queued.push_back(cmd),
+            other => self.queued.push_back(other),
         }
     }
 
@@ -437,6 +457,74 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
             awaiting_credentials = Some(AwaitingCredentials::spawn(admin.clone(), user.play_uri.clone(), cmd));
             continue;
         }
+        if let SpaceCmd::Egress { session_id, auth, body, reply } = cmd {
+            use axum::http::StatusCode;
+            let entry_key = (key.clone(), session_id.clone());
+            let pending = app.recording_webhooks.get(&entry_key).map(|entry| entry.value().clone());
+            let Some(lk) = pending.as_ref().map(|p| &p.livekit).or(media.livekit.as_ref()) else {
+                let _ = reply.send(if space.is_none() {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                });
+                continue;
+            };
+            let event = match livekit::verify_webhook(lk, &auth, &body) {
+                Ok(event) => event,
+                Err(e) => {
+                    tracing::warn!(error = e, "egress webhook refused");
+                    let _ = reply.send(if e == "invalid body" {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::UNAUTHORIZED
+                    });
+                    continue;
+                }
+            };
+            let ended = match event["event"].as_str() {
+                Some("egress_started") => false,
+                Some("egress_ended") => true,
+                _ => {
+                    let _ = reply.send(StatusCode::NO_CONTENT);
+                    continue;
+                }
+            };
+            let info = livekit::field(&event, "egressInfo", "egress_info").clone();
+            let Some(egress_id) = livekit::field(&info, "egressId", "egress_id").as_str().map(str::to_owned) else {
+                let _ = reply.send(StatusCode::BAD_REQUEST);
+                continue;
+            };
+            let _ = reply.send(StatusCode::NO_CONTENT);
+            if ended {
+                // A23: the admin turns it into its customers' recording.completed webhook.
+                let recording = match space.as_mut() {
+                    Some(space) => {
+                        let out = &mut Out { name: &local_name, sessions: &sessions, media: &media };
+                        match space.webhook_ended(&session_id, out) {
+                            Some(recording) => {
+                                app.recording_webhooks.remove(&entry_key);
+                                Some(recording)
+                            }
+                            None => app.recording_webhooks.remove(&entry_key).map(|(_, pending)| pending.recording),
+                        }
+                    }
+                    None => app.recording_webhooks.remove(&entry_key).map(|(_, pending)| pending.recording),
+                };
+                if let (Some(recording), Some(admin)) = (recording, app.admin.clone())
+                    && admin.has("api/recordings/events")
+                {
+                    tokio::spawn(async move {
+                        admin.recording_ended(recording_event(&recording, &egress_id, &info)).await;
+                    });
+                }
+            } else if let Some(space) = space.as_mut() {
+                let out = &mut Out { name: &local_name, sessions: &sessions, media: &media };
+                if let Some(stop) = space.webhook_started(&session_id, &egress_id, out) {
+                    media.stop_egress(&stop);
+                }
+            }
+            continue;
+        }
         let space = match (&mut space, &cmd) {
             (Some(s), _) => s,
             (None, SpaceCmd::Join { filter, properties_to_sync, .. }) => {
@@ -449,6 +537,13 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                 if let Some(query_id) = query_id {
                     session.push(wire::answer(*query_id, Answer::LeaveSpaceAnswer(pb::LeaveSpaceAnswer {})));
                 }
+                continue;
+            }
+            (None, SpaceCmd::StateQuery { session, query_id, .. }) => {
+                session.push(wire::answer_error(
+                    *query_id,
+                    "Error received from the back: Error while handling query : You are not part of this space}",
+                ));
                 continue;
             }
             (None, _) => continue,
@@ -620,62 +715,7 @@ async fn run(key: String, local_name: String, mut mailbox: tokio::sync::mpsc::Re
                     wire::answer(query_id, Answer::SpaceStateAnswer(pb::SpaceStateAnswer {}))
                 });
             }
-            SpaceCmd::Egress { session_id, auth, body, reply } => {
-                use axum::http::StatusCode;
-                let pending =
-                    app.recording_webhooks.get(&(key.clone(), session_id.clone())).map(|entry| entry.value().clone());
-                let Some(lk) = pending.as_ref().map(|p| &p.livekit).or(media.livekit.as_ref()) else {
-                    let _ = reply.send(StatusCode::INTERNAL_SERVER_ERROR);
-                    continue;
-                };
-                let event = match livekit::verify_webhook(lk, &auth, &body) {
-                    Ok(event) => event,
-                    Err(e) => {
-                        tracing::warn!(error = e, "egress webhook refused");
-                        let _ = reply.send(if e == "invalid body" {
-                            StatusCode::BAD_REQUEST
-                        } else {
-                            StatusCode::UNAUTHORIZED
-                        });
-                        continue;
-                    }
-                };
-                let ended = match event["event"].as_str() {
-                    Some("egress_started") => false,
-                    Some("egress_ended") => true,
-                    _ => {
-                        let _ = reply.send(StatusCode::NO_CONTENT);
-                        continue;
-                    }
-                };
-                let info = livekit::field(&event, "egressInfo", "egress_info").clone();
-                let Some(egress_id) = livekit::field(&info, "egressId", "egress_id").as_str().map(str::to_owned) else {
-                    let _ = reply.send(StatusCode::BAD_REQUEST);
-                    continue;
-                };
-                let _ = reply.send(StatusCode::NO_CONTENT);
-                let out = &mut Out { name: &local_name, sessions: &sessions, media: &media };
-                if ended {
-                    // A23: the admin turns it into its customers' recording.completed webhook.
-                    let key = (key.clone(), session_id.clone());
-                    let recording = match space.webhook_ended(&session_id, out) {
-                        Some(recording) => {
-                            app.recording_webhooks.remove(&key);
-                            Some(recording)
-                        }
-                        None => app.recording_webhooks.remove(&key).map(|(_, pending)| pending.recording),
-                    };
-                    if let (Some(recording), Some(admin)) = (recording, app.admin.clone())
-                        && admin.has("api/recordings/events")
-                    {
-                        tokio::spawn(async move {
-                            admin.recording_ended(recording_event(&recording, &egress_id, &info)).await;
-                        });
-                    }
-                } else if let Some(stop) = space.webhook_started(&session_id, &egress_id, out) {
-                    media.stop_egress(&stop);
-                }
-            }
+            SpaceCmd::Egress { .. } => unreachable!("handled before space initialization"),
             SpaceCmd::Public { id, mut event, moderator } => {
                 use pb::space_event::Event as E;
                 let Some(sender) = space.member(&id) else { continue };
@@ -880,5 +920,29 @@ mod tests {
 
         let _ = shutdown.send(());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn egress_before_join_replies_instead_of_dropping_oneshot() {
+        let config =
+            crate::config::Config::load(crate::config::Env::new([("SECRET_KEY".to_owned(), "test".to_owned())].into()))
+                .unwrap();
+        let state = AppState::new(config);
+        let space = get_or_spawn(&state, "empty-space", "empty-space");
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        space
+            .send(SpaceCmd::Egress {
+                session_id: "missing-session".into(),
+                auth: String::new(),
+                body: axum::body::Bytes::from_static(b"{}"),
+                reply,
+            })
+            .await
+            .unwrap();
+        let status = tokio::time::timeout(std::time::Duration::from_millis(200), answer)
+            .await
+            .expect("egress reply should not time out")
+            .expect("egress reply oneshot should not be dropped");
+        assert!(status.is_client_error() || status.is_server_error() || status == axum::http::StatusCode::NO_CONTENT);
     }
 }
