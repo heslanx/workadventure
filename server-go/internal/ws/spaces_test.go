@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -162,4 +163,86 @@ func spaceUserUpdate(space string, user *pb.SpaceUser, paths ...string) *pb.Clie
 	return &pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UpdateSpaceUserMessage{UpdateSpaceUserMessage: &pb.UpdateSpaceUserMessage{
 		SpaceName: space, User: user, UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
 	}}}
+}
+
+func TestBroadcastModerationRequiresWAMRightsOrSpeakerAreaOccupancy(t *testing.T) {
+	h := editorHarness(t)
+	wamDoc := `{
+		"version": "2.0.0",
+		"mapUrl": "./office.tmj",
+		"areas": [{
+			"id": "podium-1",
+			"name": "Podium",
+			"x": 100, "y": 100, "width": 60, "height": 60,
+			"properties": [{"id": "sp1", "type": "speakerMegaphone", "name": "Main Stage"}]
+		}],
+		"entities": {},
+		"settings": {
+			"megaphone": {"enabled": true, "title": "Town Hall", "scope": "ROOM", "rights": ["speaker"]}
+		}
+	}`
+	if err := h.srv.maps.Put("maps/office.wam", []byte(wamDoc)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host starts outside the podium (x: 10, y: 10).
+	host := h.dialWAM(auth.Token{Identifier: "host", Tags: []string{"speaker"}})
+	guest := h.dialWAM(auth.Token{Identifier: "guest"})
+	moveClient(host, 10, 10)
+
+	// 1. speakerMegaphone podium: denied outside podium even with megaphoneState=true; allowed once inside.
+	const podium = "main-stage"
+	joinFilteredSpaceClient(host, 1, podium, pb.FilterType_LIVE_STREAMING_USERS)
+	guestID := joinFilteredSpaceClient(guest, 2, podium, pb.FilterType_LIVE_STREAMING_USERS)
+	watchSpaceClient(host, podium)
+	watchSpaceClient(guest, podium)
+
+	host.send(spaceUserUpdate(podium, &pb.SpaceUser{MegaphoneState: true}, "megaphoneState"))
+	host.query(10, &pb.QueryMessage{Query: &pb.QueryMessage_SpaceStateQuery{SpaceStateQuery: &pb.SpaceStateQueryFrontToPusher{
+		SpaceName: podium,
+		Query:     &pb.SpaceStateQuery{Query: &pb.SpaceStateQuery_GiveFloor{GiveFloor: &pb.GiveFloorQuery{TargetSpaceUserId: guestID}}},
+	}}})
+	host.waitFor("rejection outside podium", func(m *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+		return m.GetAnswerMessage().GetId() == 10 && m.GetAnswerMessage().GetError() != nil
+	})
+
+	moveClient(host, 120, 120)
+	host.query(11, &pb.QueryMessage{Query: &pb.QueryMessage_SpaceStateQuery{SpaceStateQuery: &pb.SpaceStateQueryFrontToPusher{
+		SpaceName: podium,
+		Query:     &pb.SpaceStateQuery{Query: &pb.SpaceStateQuery_GiveFloor{GiveFloor: &pb.GiveFloorQuery{TargetSpaceUserId: guestID}}},
+	}}})
+	host.waitFor("acceptance inside podium", func(m *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+		return m.GetAnswerMessage().GetId() == 11 && m.GetAnswerMessage().GetError() == nil
+	})
+
+	// 2. Room megaphone: host with matching WAM right succeeds; guest without right is rejected.
+	roomMega := slugify(strings.ReplaceAll(strings.TrimPrefix(wamRoom+"/megaphone-Town Hall", "http://"), "/", "-"))
+	joinFilteredSpaceClient(host, 3, roomMega, pb.FilterType_LIVE_STREAMING_USERS)
+	megaGuestID := joinFilteredSpaceClient(guest, 4, roomMega, pb.FilterType_LIVE_STREAMING_USERS)
+	watchSpaceClient(host, roomMega)
+	watchSpaceClient(guest, roomMega)
+
+	guest.query(12, &pb.QueryMessage{Query: &pb.QueryMessage_SpaceStateQuery{SpaceStateQuery: &pb.SpaceStateQueryFrontToPusher{
+		SpaceName: roomMega,
+		Query:     &pb.SpaceStateQuery{Query: &pb.SpaceStateQuery_GiveFloor{GiveFloor: &pb.GiveFloorQuery{TargetSpaceUserId: megaGuestID}}},
+	}}})
+	guest.waitFor("guest rejected in megaphone", func(m *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+		return m.GetAnswerMessage().GetId() == 12 && m.GetAnswerMessage().GetError() != nil
+	})
+
+	host.query(13, &pb.QueryMessage{Query: &pb.QueryMessage_SpaceStateQuery{SpaceStateQuery: &pb.SpaceStateQueryFrontToPusher{
+		SpaceName: roomMega,
+		Query:     &pb.SpaceStateQuery{Query: &pb.SpaceStateQuery_GiveFloor{GiveFloor: &pb.GiveFloorQuery{TargetSpaceUserId: megaGuestID}}},
+	}}})
+	host.waitFor("megaphone host accepted", func(m *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+		return m.GetAnswerMessage().GetId() == 13 && m.GetAnswerMessage().GetError() == nil
+	})
+}
+
+func moveClient(c *client, x, y int32) {
+	c.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UserMovesMessage{UserMovesMessage: &pb.UserMovesMessage{
+		Position: &pb.PositionMessage{X: x, Y: y},
+		Viewport: &pb.ViewportMessage{Left: 0, Top: 0, Right: 320, Bottom: 320},
+	}}})
+	// Barrier round-trip: a subsequent query runs after the move finishes on the room actor.
 }
