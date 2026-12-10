@@ -254,6 +254,13 @@ async fn send_frame(session: &Session, sink: &mut Option<WsSink>, frame: Bytes, 
     }
 }
 
+fn spawn_close(sink: WsSink, code: u16, reason: &'static str, send_timeout: Duration) {
+    tokio::spawn(async move {
+        let mut sink = Some(sink);
+        let _ = bounded_send(&mut sink, close(code, reason), send_timeout).await;
+    });
+}
+
 async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiver<WriterCmd>, timing: WriterTiming) {
     let mut sink = Some(first);
     let mut nonce: u32 = 0;
@@ -278,25 +285,23 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                     match cmd {
                         WriterCmd::Attach { sink: new, last_received, reply } => {
                             if !store.can_resume_after(last_received, std::time::Instant::now()) {
-                                let mut rejected = Some(new);
-                                let _ = bounded_send(
-                                    &mut rejected,
-                                    close(1008, "Cannot replace socket: server is missing messages to replay"),
+                                spawn_close(
+                                    new,
+                                    1008,
+                                    "Cannot replace socket: server is missing messages to replay",
                                     timing.send_timeout,
-                                )
-                                .await;
+                                );
                                 let _ = reply.send(None);
                                 continue;
                             }
                             let generation = session.generation.fetch_add(1, Ordering::SeqCst) + 1;
-                            let mut previous = sink.replace(new);
-                            if previous.is_some() {
-                                let _ = bounded_send(
-                                    &mut previous,
-                                    close(1008, "Replaced by a reconnected socket"),
+                            if let Some(previous) = sink.replace(new) {
+                                spawn_close(
+                                    previous,
+                                    1008,
+                                    "Replaced by a reconnected socket",
                                     timing.send_timeout,
-                                )
-                                .await;
+                                );
                             }
                             let _ = reply.send(Some(generation));
                             let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
@@ -660,6 +665,50 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(30), writes.recv()).await.is_err());
         assert!(matches!(
             tokio::time::timeout(Duration::from_millis(200), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stuck_replacement_and_refusal_closes_do_not_block_writer_loop() {
+        let long_timing = WriterTiming {
+            send_timeout: Duration::from_secs(10),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_secs(3600),
+        };
+
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (close_started, started) = oneshot::channel();
+        let old_sink: WsSink = Box::new(BlockingCloseSink { started: Some(close_started) });
+        let (new_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), old_sink, commands, long_timing));
+
+        let (reply, attached) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: new_sink, last_received: 0, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(50), attached).await.unwrap().unwrap(), Some(1));
+        tokio::time::timeout(Duration::from_millis(50), started).await.unwrap().unwrap();
+
+        session.push(Frame::Direct(Bytes::from_static(b"after-attach")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(50), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (initial_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), initial_sink, commands, long_timing));
+
+        let (reply, refused) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: Box::new(StuckSink), last_received: 1, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(50), refused).await.unwrap().unwrap(), None);
+
+        session.push(Frame::Direct(Bytes::from_static(b"existing-socket")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(50), writes.recv()).await.unwrap().unwrap(),
             Message::Binary(_)
         ));
         session.end();
