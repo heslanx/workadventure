@@ -51,6 +51,8 @@ func Apply(maps Maps, key string, ed Editor, id string, cmd any) (Result, error)
 	if key == "" {
 		return Result{}, errNoMap
 	}
+	var deletedEntry map[string]any
+	var deletedImage string
 	switch c := cmd.(type) {
 	case UploadEntity:
 		if err := mayUpload(maps, key, ed); err != nil {
@@ -76,7 +78,8 @@ func Apply(maps Maps, key string, ed Editor, id string, cmd any) (Result, error)
 		if err := usedByAnotherCollection(file, c.ID); err != nil {
 			return Result{}, err
 		}
-		if err := deleteCustomEntity(maps, ed, c.ID); err != nil {
+		deletedEntry, deletedImage, err = deleteCustomEntity(maps, ed, c.ID)
+		if err != nil {
 			return Result{}, err
 		}
 		cmd = wam.DeleteEntitiesOf{PrefabID: c.ID}
@@ -97,7 +100,13 @@ func Apply(maps Maps, key string, ed Editor, id string, cmd any) (Result, error)
 		return out, err
 	})
 	if err != nil {
+		restoreCustomEntity(maps, deletedEntry)
 		return Result{}, err
+	}
+	if deletedImage != "" {
+		if err := maps.Remove(deletedImage); err != nil {
+			slog.Warn("cannot remove image for deleted custom entity", "file", deletedImage, "error", err)
+		}
 	}
 	for _, f := range res.Removed {
 		if err := maps.Remove(f); err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -632,5 +633,40 @@ func TestDeletingACustomEntityTakesItsCopiesOffTheMap(t *testing.T) {
 	}
 	if _, err := maps.Read("assets/entities/plant-plant.png"); err == nil || len(collection(t, maps)) != 0 {
 		t.Fatal("the entity and its image go")
+	}
+}
+
+type failingEditMaps struct {
+	*memMaps
+	failKey string
+}
+
+func (f failingEditMaps) Edit(key string, change func([]byte) ([]byte, error)) error {
+	if key == f.failKey {
+		return errors.New("injected write error")
+	}
+	return f.memMaps.Edit(key, change)
+}
+
+func TestDeletingCustomEntityRollsBackCollectionAndKeepsImageOnMapEditFailure(t *testing.T) {
+	maps := newMaps(t)
+	mustApply(t, maps, admin, rightsArea("garden", 0, "member"))
+	mustApply(t, maps, member, upload("plant"))
+
+	if _, err := Apply(failingEditMaps{memMaps: maps, failKey: office}, office, member, "cmd", DeleteCustomEntity{ID: "plant"}); err == nil {
+		t.Fatal("expected failure when map edit fails")
+	}
+	if len(collection(t, maps)) != 1 {
+		t.Fatalf("collection len = %d, want 1 after rollback", len(collection(t, maps)))
+	}
+	if _, err := maps.Read("assets/entities/plant-plant.png"); err != nil {
+		t.Fatalf("custom entity image was deleted despite failed map edit: %v", err)
+	}
+}
+
+func TestResourcesReturnsNoMapWhenMapDoesNotExist(t *testing.T) {
+	maps := newMaps(t)
+	if _, _, err := Resources(maps, "maps/missing.wam", admin, chair("c1", 10, 10), nil); !errors.Is(err, errNoMap) {
+		t.Fatalf("err = %v, want %v", err, errNoMap)
 	}
 }

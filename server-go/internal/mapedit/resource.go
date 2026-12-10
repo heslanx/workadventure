@@ -2,6 +2,8 @@ package mapedit
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"reflect"
 
@@ -29,6 +31,9 @@ func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out an
 	}
 	file, err := maps.Read(key)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, errNoMap
+		}
 		slog.Warn("cannot read a map before its edit", "key", key, "error", err)
 		return nil, nil, errUnreadable
 	}

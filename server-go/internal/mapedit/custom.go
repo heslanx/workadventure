@@ -216,8 +216,10 @@ func modifyCustomEntity(maps Maps, ed Editor, c ModifyCustomEntity) error {
 	})
 }
 
-// deleteCustomEntity removes it from the collection with its image; its copies on the map go with the WAM edit.
-func deleteCustomEntity(maps Maps, ed Editor, id string) error {
+// deleteCustomEntity removes id from the collection and returns the removed entry and its image key so the
+// caller can remove the asset only after the map edit succeeds (or restore the entry if the map edit fails).
+func deleteCustomEntity(maps Maps, ed Editor, id string) (map[string]any, string, error) {
+	var removed map[string]any
 	var image string
 	err := editCollection(maps, func(entries []map[string]any) ([]map[string]any, error) {
 		found := withID(entries, id)
@@ -231,13 +233,34 @@ func deleteCustomEntity(maps Maps, ed Editor, id string) error {
 		if err := mayChange(ed, entries[i], "delete"); err != nil {
 			return nil, err
 		}
-		image, _ = entries[i]["imagePath"].(string)
+		removed = entries[i]
+		image, _ = removed["imagePath"].(string)
 		return slices.Delete(entries, i, i+1), nil
 	})
-	if err == nil && image != "" {
-		_ = maps.Remove("assets/entities/" + path.Base(image))
+	if err != nil {
+		return nil, "", err
 	}
-	return err
+	var imageKey string
+	if image != "" {
+		imageKey = "assets/entities/" + path.Base(image)
+	}
+	return removed, imageKey, nil
+}
+
+func restoreCustomEntity(maps Maps, entry map[string]any) {
+	if entry == nil {
+		return
+	}
+	id, _ := entry["id"].(string)
+	if id == "" {
+		return
+	}
+	_ = editCollection(maps, func(entries []map[string]any) ([]map[string]any, error) {
+		if len(withID(entries, id)) > 0 {
+			return entries, nil
+		}
+		return append(entries, entry), nil
+	})
 }
 
 func uploadFile(maps Maps, c UploadFile) error {

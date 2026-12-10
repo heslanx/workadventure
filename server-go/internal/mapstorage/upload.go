@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/httpx"
 	"github.com/workadventure/workadventure/server-go/internal/wam"
@@ -189,11 +190,14 @@ func unzip(e *zip.File, left uint64) ([]byte, error) {
 	return data, nil
 }
 
-// put stores one file (PUT /<path>).
+// urlWithoutSecrets strips credentials, query parameters, and fragments before logging a URL.
 func urlWithoutSecrets(u url.URL) url.URL {
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment, u.Opaque = nil, "", false, "", "", ""
 	return u
 }
+
+// templateClient fetches the WAM template, a small document: 10 s is plenty.
+var templateClient = &http.Client{Timeout: 10 * time.Second}
 
 func fetch(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

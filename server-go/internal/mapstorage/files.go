@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/httpx"
 	"github.com/workadventure/workadventure/server-go/internal/wam"
@@ -42,7 +41,7 @@ func walk(dir string) []string {
 	return files
 }
 
-// upload replaces a directory with the content of a zip (POST /upload of map-storage).
+// put stores one file (PUT /<path>).
 func (s *Store) put(w http.ResponseWriter, r *http.Request, o Options) {
 	key, err := s.keyIn(r, false)
 	if err != nil || key == "" || strings.HasSuffix(key, "/") {
@@ -373,6 +372,3 @@ func (s *Store) moveOrCopy(w http.ResponseWriter, r *http.Request, move bool) {
 	w.WriteHeader(http.StatusCreated)
 	_, _ = io.WriteString(w, "Created")
 }
-
-// templateClient fetches the WAM template, a small document: 10 s is plenty.
-var templateClient = &http.Client{Timeout: 10 * time.Second}
