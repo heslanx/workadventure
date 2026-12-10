@@ -20,15 +20,16 @@ type Actor struct {
 	done   chan struct{}
 	timers Timers
 	// onPanic runs on the actor after a closure panicked: the state it left half-changed cannot be trusted.
-	onPanic  func()
-	mu       sync.Mutex
-	stopped  bool
-	queue    []queued
-	posted   int
-	capacity int
-	waiting  bool
-	wake     chan struct{}
-	space    chan struct{}
+	onPanic      func()
+	mu           sync.Mutex
+	stopped      bool
+	queue        []queued
+	posted       int
+	capacity     int
+	waiting      bool
+	wake         chan struct{}
+	space        chan struct{}
+	spaceWaiters int
 }
 
 type queued struct {
@@ -92,8 +93,12 @@ func (a *Actor) run() {
 }
 
 func (a *Actor) notifySpaceLocked() {
+	if a.spaceWaiters == 0 {
+		return
+	}
 	close(a.space)
 	a.space = make(chan struct{})
+	a.spaceWaiters = 0
 }
 
 func (a *Actor) notify() {
@@ -156,11 +161,17 @@ func (a *Actor) Post(ctx context.Context, f func()) error {
 			a.notify()
 			return nil
 		}
+		a.spaceWaiters++
 		space := a.space
 		a.mu.Unlock()
 		select {
 		case <-space:
 		case <-ctx.Done():
+			a.mu.Lock()
+			if space == a.space && a.spaceWaiters > 0 {
+				a.spaceWaiters--
+			}
+			a.mu.Unlock()
 			return ctx.Err()
 		}
 	}

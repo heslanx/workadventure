@@ -104,33 +104,43 @@ func egressEnded(status string) bool {
 }
 
 func (h recordingHandoff) run() {
+	ctx, cancel := context.WithTimeout(context.Background(), recordingDrainPolls*recordingPoll)
+	defer cancel()
 	id := h.egressID
 	if id == "pending" {
-		result := <-h.startResult
-		if result.err != nil {
+		select {
+		case result := <-h.startResult:
+			if result.err != nil {
+				return
+			}
+			id = result.id
+		case <-ctx.Done():
 			return
 		}
-		id = result.id
 	}
 	if h.egress == nil || id == "" {
 		return
 	}
 	if !h.stopping {
-		if err := h.egress.Stop(context.Background(), id); err != nil {
+		if err := h.egress.Stop(ctx, id); err != nil {
 			slog.Warn("cannot stop the recording while closing its space", "error", err)
 		}
 	}
 	for attempt := 0; attempt < recordingDrainPolls; attempt++ {
 		if attempt > 0 {
-			time.Sleep(recordingPoll)
+			select {
+			case <-time.After(recordingPoll):
+			case <-ctx.Done():
+				return
+			}
 		}
-		info, err := h.egress.Status(context.Background(), id)
+		info, err := h.egress.Status(ctx, id)
 		if err != nil {
 			slog.Warn("cannot read the recording status while closing its space", "error", err)
 			continue
 		}
 		if info.Status == "EGRESS_ACTIVE" {
-			if err := h.egress.Stop(context.Background(), id); err != nil {
+			if err := h.egress.Stop(ctx, id); err != nil {
 				slog.Warn("cannot retry stopping the recording while closing its space", "error", err)
 			}
 		}
@@ -161,7 +171,7 @@ func (s *spaceState) handoffRecording() {
 		reply(errRecordingStopped)
 	}
 	if handoff.egressID != "" {
-		s.call(func() { handoff.run() })
+		go handoff.run()
 	}
 }
 

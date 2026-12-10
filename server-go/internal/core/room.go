@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -24,16 +23,13 @@ type Config struct {
 // saturated room slows its own clients down instead of growing in memory.
 const inboxSize = 1024
 
-var errRoomStopped = errors.New("room stopped")
-
 // Room is a map instance (GameRoom in the back, PusherRoom in the pusher). It is an actor: its state lives on one
 // goroutine and every method below only posts a closure to it. Different rooms run in parallel.
 type Room struct {
 	URL             string
 	a               *actor.Actor
 	s               *state
-	lifeMu          sync.RWMutex
-	stopped         bool
+	stopOnce        sync.Once
 	varsMu          sync.Mutex
 	varsInitialized bool
 }
@@ -70,14 +66,10 @@ func (s *state) breakDown() {
 
 // Stop ends the room once its pending messages are processed. Nothing may be posted after Stop.
 func (r *Room) Stop() {
-	r.lifeMu.Lock()
-	defer r.lifeMu.Unlock()
-	if r.stopped {
-		return
-	}
-	r.stopped = true
-	r.a.Stop()
-	r.s.groupGauge.Clear()
+	r.stopOnce.Do(func() {
+		r.a.Stop()
+		r.s.groupGauge.Clear()
+	})
 }
 func (r *Room) Done() <-chan struct{} { return r.a.Done() }
 
@@ -202,17 +194,10 @@ type Stats struct {
 }
 
 func (r *Room) Stats(ctx context.Context) (Stats, error) {
-	r.lifeMu.RLock()
-	if r.stopped {
-		r.lifeMu.RUnlock()
-		return Stats{}, errRoomStopped
-	}
 	ch := make(chan Stats, 1)
-	err := r.a.Post(ctx, func() {
+	if err := r.a.Post(ctx, func() {
 		ch <- Stats{Users: len(r.s.users), Groups: len(r.s.groups), Zones: len(r.s.zones)}
-	})
-	r.lifeMu.RUnlock()
-	if err != nil {
+	}); err != nil {
 		return Stats{}, err
 	}
 	select {
