@@ -119,11 +119,11 @@ func maxTime(a, b time.Time) time.Time {
 func subMessageType(entry []byte) string {
 	entryNumber, entryType, tagLength := protowire.ConsumeTag(entry)
 	if tagLength < 0 || entryNumber != 2 || entryType != protowire.BytesType {
-		panic("ws: invalid sub-message batch entry")
+		return ""
 	}
 	payload, payloadLength := protowire.ConsumeBytes(entry[tagLength:])
 	if payloadLength < 0 || tagLength+payloadLength != len(entry) {
-		panic("ws: invalid sub-message payload")
+		return ""
 	}
 
 	descriptor := (&pb.SubMessage{}).ProtoReflect().Descriptor()
@@ -131,7 +131,7 @@ func subMessageType(entry []byte) string {
 	for len(payload) > 0 {
 		number, wireType, fieldTagLength := protowire.ConsumeTag(payload)
 		if fieldTagLength < 0 {
-			panic("ws: invalid sub-message field")
+			return ""
 		}
 		field := descriptor.Fields().ByNumber(number)
 		if field != nil && field.ContainingOneof() == oneof {
@@ -139,9 +139,9 @@ func subMessageType(entry []byte) string {
 		}
 		fieldLength := protowire.ConsumeFieldValue(number, wireType, payload[fieldTagLength:])
 		if fieldLength < 0 {
-			panic("ws: invalid sub-message field value")
+			return ""
 		}
 		payload = payload[fieldTagLength+fieldLength:]
 	}
-	panic("ws: sub-message has no oneof field")
+	return ""
 }

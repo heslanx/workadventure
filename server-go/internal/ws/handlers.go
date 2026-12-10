@@ -93,17 +93,18 @@ func (s *Session) onUserMoves(um *pb.UserMovesMessage) {
 	}
 	vp := toViewport(um.GetViewport())
 	if um.GetPosition() == nil {
+		s.trackMoving(false)
 		metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))
 		return
 	}
 	position := toPosition(um.GetPosition())
 	s.trackMoving(position.Moving)
-	if s.srv.cfg.Pusher.ViewerBudgetEnabled {
-		metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(s.ctx, s, position))
-	}
 	if s.moveLimiter.allow(position.Moving, time.Now()) {
 		metrics.Ignore("room.Move", s.room.Move(s.ctx, s, position, &vp))
 		return
+	}
+	if s.srv.cfg.Pusher.ViewerBudgetEnabled {
+		metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(s.ctx, s, position))
 	}
 	metrics.DroppedMove()
 	metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))

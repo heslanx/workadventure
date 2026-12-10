@@ -265,12 +265,12 @@ func TestStaleAvatarCatalogResultIsRejected(t *testing.T) {
 
 func TestClearingAvatarStateCancelsTheLookupInFlight(t *testing.T) {
 	s := &Session{}
-	lookup, cancel, _, ok := avatarStateOf(s).begin(context.Background(), time.Now().Add(time.Hour))
+	lookup, cancel, _, ok := s.avatar.begin(context.Background(), time.Now().Add(time.Hour))
 	if !ok {
 		t.Fatal("an open session starts a lookup")
 	}
 	defer cancel()
-	clearAvatarState(s)
+	s.avatar.close()
 	select {
 	case <-lookup.Done():
 	default:

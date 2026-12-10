@@ -49,11 +49,6 @@ type avatarSessionState struct {
 	hasWoka  bool
 }
 
-var avatarSessions = struct {
-	sync.Mutex
-	states map[*Session]*avatarSessionState
-}{states: make(map[*Session]*avatarSessionState)}
-
 // reservedAvatarVariable names the variables the server owns: the avatar request and its acknowledgement.
 func reservedAvatarVariable(name string) bool {
 	return name == avatarVariableName || name == avatarAckVariableName
@@ -77,8 +72,7 @@ func (s *Session) handleAvatarVariable(v *core.PlayerVariable) {
 	}
 
 	deadline := time.Now().Add(avatarRequestTimeout)
-	state := avatarStateOf(s)
-	ctx, cancel, version, ok := state.begin(s.ctx, deadline)
+	ctx, cancel, version, ok := s.avatar.begin(s.ctx, deadline)
 	if !ok {
 		s.acknowledgeAvatarUpdate(requestID, nil)
 		return
@@ -93,7 +87,7 @@ func (s *Session) handleAvatarVariable(v *core.PlayerVariable) {
 		if err != nil && !errors.Is(err, context.Canceled) { // cancelled: a newer request or the session's end
 			slog.Warn("avatar catalog lookup failed", "room", s.info.roomID, "error", err)
 		}
-		if accepted && completeAvatarUpdate(s, state, version, textures, deadline) {
+		if accepted && s.completeAvatarUpdate(version, textures, deadline) {
 			s.acknowledgeAvatarUpdate(requestID, textures)
 			return
 		}
@@ -167,17 +161,6 @@ func resolveAvatarTextures(value any, rawCatalog json.RawMessage) ([]core.Textur
 	return textures, true
 }
 
-func avatarStateOf(s *Session) *avatarSessionState {
-	avatarSessions.Lock()
-	defer avatarSessions.Unlock()
-	state := avatarSessions.states[s]
-	if state == nil {
-		state = &avatarSessionState{}
-		avatarSessions.states[s] = state
-	}
-	return state
-}
-
 // begin starts the session's next request: it cancels the lookup of the request it supersedes, and returns the
 // context of its own lookup with the version that completeAvatarUpdate checks.
 func (state *avatarSessionState) begin(parent context.Context, deadline time.Time) (context.Context, context.CancelFunc, uint64, bool) {
@@ -195,24 +178,29 @@ func (state *avatarSessionState) begin(parent context.Context, deadline time.Tim
 	return ctx, cancel, state.version, true
 }
 
-func completeAvatarUpdate(s *Session, state *avatarSessionState, version uint64, textures []core.Texture, deadline time.Time) bool {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.closed || state.version != version || s.ctx.Err() != nil || s.userID.Load() == 0 || !time.Now().Before(deadline) {
+func (s *Session) completeAvatarUpdate(version uint64, textures []core.Texture, deadline time.Time) bool {
+	value, err := json.Marshal(avatarTextureValues(textures))
+	if err != nil {
 		return false
 	}
 
-	previous, hadPrevious := state.textures, state.hasWoka
-	state.textures, state.hasWoka = slices.Clone(textures), true
-	value, err := json.Marshal(avatarTextureValues(textures))
-	if err != nil {
-		state.textures, state.hasWoka = previous, hadPrevious
+	s.avatar.mu.Lock()
+	if s.avatar.closed || s.avatar.version != version || s.ctx.Err() != nil || s.userID.Load() == 0 || !time.Now().Before(deadline) {
+		s.avatar.mu.Unlock()
 		return false
 	}
+	previous, hadPrevious := s.avatar.textures, s.avatar.hasWoka
+	s.avatar.textures, s.avatar.hasWoka = slices.Clone(textures), true
+	s.avatar.mu.Unlock()
+
 	if err := s.room.SetAvatar(s.ctx, s, textures, core.PlayerVariable{
 		Name: avatarVariableName, Value: string(value), Public: true, Scope: core.ScopeRoom,
 	}); err != nil {
-		state.textures, state.hasWoka = previous, hadPrevious
+		s.avatar.mu.Lock()
+		if s.avatar.version == version && !s.avatar.closed {
+			s.avatar.textures, s.avatar.hasWoka = previous, hadPrevious
+		}
+		s.avatar.mu.Unlock()
 		return false
 	}
 	s.updateSpacesWithCharacterTextures(textures)
@@ -228,33 +216,21 @@ func avatarTextureValues(textures []core.Texture) []avatarTextureJSON {
 }
 
 func (s *Session) avatarTextures() []core.Texture {
-	avatarSessions.Lock()
-	state := avatarSessions.states[s]
-	avatarSessions.Unlock()
-	if state == nil {
-		return coreTextures(s.info.member.CharacterTextures)
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.hasWoka {
-		return slices.Clone(state.textures)
+	s.avatar.mu.Lock()
+	defer s.avatar.mu.Unlock()
+	if s.avatar.hasWoka {
+		return slices.Clone(s.avatar.textures)
 	}
 	return coreTextures(s.info.member.CharacterTextures)
 }
 
-func clearAvatarState(s *Session) {
-	avatarSessions.Lock()
-	state := avatarSessions.states[s]
-	delete(avatarSessions.states, s)
-	avatarSessions.Unlock()
-	if state != nil {
-		state.mu.Lock()
-		state.closed = true
-		if state.cancel != nil {
-			state.cancel()
-		}
-		state.mu.Unlock()
+func (state *avatarSessionState) close() {
+	state.mu.Lock()
+	state.closed = true
+	if state.cancel != nil {
+		state.cancel()
 	}
+	state.mu.Unlock()
 }
 
 func (s *Session) acknowledgeAvatarUpdate(requestID string, textures []core.Texture) {

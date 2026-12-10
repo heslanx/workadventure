@@ -176,7 +176,6 @@ func (s *Session) leaveAllSpaces() {
 		metrics.Ignore("space.Leave", space.Leave(context.Background(), s.spaceUserID(), nil))
 		s.srv.spaces.Release(s.spaceKey(local))
 	}
-	clearAvatarState(s)
 }
 
 func (s *Session) spaceUser() core.SpaceUser {
@@ -236,11 +235,11 @@ func (s *Session) onUpdateSpaceUser(u *pb.UpdateSpaceUserMessage) {
 		return
 	}
 	var mask, rejected []string
+	allowed := core.ClientMutableFields()
 	for _, path := range u.GetUpdateMask().GetPaths() {
-		switch path {
-		case "microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld":
+		if slices.Contains(allowed, path) {
 			mask = append(mask, path)
-		default:
+		} else {
 			rejected = append(rejected, path)
 		}
 	}

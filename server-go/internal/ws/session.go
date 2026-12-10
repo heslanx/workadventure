@@ -80,6 +80,7 @@ type Session struct {
 	memberships memberships
 	chat        chat
 	stats       stats
+	avatar      avatarSessionState
 	moveLimiter moveRateLimiter
 	moving      bool
 
@@ -224,7 +225,9 @@ func (b *batchWriter) flush() {
 	for _, m := range b.pending.items {
 		entry := m.Bytes(encodeShared)
 		b.entries = append(b.entries, entry)
-		metrics.SubMessageSent(subMessageType(entry), len(entry))
+		if kind := subMessageType(entry); kind != "" {
+			metrics.SubMessageSent(kind, len(entry))
+		}
 	}
 	b.s.t.emit(b.s.ctx, func(n uint32) []byte { return batchFrame(n, b.entries) })
 	clear(b.entries)
@@ -388,6 +391,7 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	s.closeTimed("socket_closed")
 	s.leaveChatArea("")
 	s.leaveAllSpaces()
+	s.avatar.close()
 	s.presence.mu.Lock()
 	joined := s.presence.joined
 	s.presence.mu.Unlock()
