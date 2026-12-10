@@ -280,7 +280,7 @@ func (s *spaceState) upvoteQuestion(sender *SpaceUser, q UpvoteQuestion) error {
 }
 
 func (s *spaceState) answerQuestion(sender *SpaceUser, canModerate bool, q AnswerQuestion) error {
-	if !isAdmin(sender) && !canModerate {
+	if s.canModerate(sender, canModerate) != nil {
 		return errors.New("Only moderators can mark a question as answered")
 	}
 	return s.updateState(func(st *spacestate.SpaceState) error {
@@ -310,9 +310,13 @@ func (s *spaceState) deleteQuestion(sender *SpaceUser, q DeleteQuestion) error {
 	})
 }
 
-// canModerate trusts the server's grant, not the client's media state. Only server-owned roles may moderate others.
+// canModerate trusts the server's grant, not the client's media state. Promoted floor-holder guests do not inherit
+// host moderation unless they are global admins.
 func (s *spaceState) canModerate(sender *SpaceUser, canModerate bool) error {
-	if isAdmin(sender) || canModerate {
+	if isAdmin(sender) {
+		return nil
+	}
+	if canModerate && !slices.ContainsFunc(s.state.FloorHolders, func(e spacestate.FloorHolderEntry) bool { return e.SpaceUserID == sender.ID }) {
 		return nil
 	}
 	return errors.New("Only moderators or admins can manage the floor")

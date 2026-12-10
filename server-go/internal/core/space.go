@@ -42,6 +42,9 @@ type SpaceUser struct {
 // Fields a client may change on itself with UpdateSpaceUserMessage (the rest comes from the server).
 var clientMutableFields = []string{"microphoneState", "cameraState", "screenSharingState", "megaphoneState", "attendeesState", "cpuLimited", "cameraHeld", "microphoneHeld"}
 
+// ClientMutableFields returns the SpaceUser fields a client may update on itself.
+func ClientMutableFields() []string { return slices.Clone(clientMutableFields) }
+
 // Fields the server itself updates from SetPlayerDetailsMessage.
 var playerDetailFields = []string{"availabilityStatus", "chatID", "showVoiceIndicator", "characterTextures"}
 
