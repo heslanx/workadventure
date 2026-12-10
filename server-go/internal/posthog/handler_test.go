@@ -184,3 +184,21 @@ func TestCaptureDoesNotWaitForBlockedPostHogNetworkIO(t *testing.T) {
 	close(release)
 	closeCapturer(t, capturer)
 }
+
+func TestHandlerWithEmptyAndNamedGroupPreservesErrorCapture(t *testing.T) {
+	capturer, requests := newTestCapturer(t, "", nil)
+	base := capturer.Handler(slog.DiscardHandler)
+	if base.WithGroup("") != base {
+		t.Fatal("WithGroup(\"\") did not return receiver unchanged")
+	}
+	logger := slog.New(base).WithGroup("http").With("error", &testError{message: "grouped failure"})
+	logger.Error("request failed")
+	closeCapturer(t, capturer)
+
+	request := <-requests
+	event := request.body["batch"].([]any)[0].(map[string]any)
+	exception := event["properties"].(map[string]any)["$exception_list"].([]any)[0].(map[string]any)
+	if exception["value"] != "grouped failure" {
+		t.Fatalf("PostHog received %v, want grouped failure", exception["value"])
+	}
+}

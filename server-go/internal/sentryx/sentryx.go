@@ -14,6 +14,8 @@ import (
 
 	"github.com/getsentry/sentry-go"
 	sentryhttp "github.com/getsentry/sentry-go/http"
+
+	"github.com/workadventure/workadventure/server-go/internal/httpx"
 )
 
 // Init starts the reporting when dsn is set, and does nothing otherwise. Tracing is left out: a WebSocket request
@@ -161,41 +163,20 @@ func Middleware(next http.Handler) http.Handler {
 		return next
 	}
 	return sentryhttp.New(sentryhttp.Options{Repanic: true}).Handle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &httpx.StatusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
-		if sw.status < http.StatusInternalServerError {
+		status := sw.Status()
+		if status < http.StatusInternalServerError {
 			return
 		}
 		hub := sentry.GetHubFromContext(r.Context())
 		hub.WithScope(func(s *sentry.Scope) {
-			s.SetTag("status", strconv.Itoa(sw.status))
+			s.SetTag("status", strconv.Itoa(status))
 			// The route, not the path: a path holds ids, and one issue per id would bury the others.
-			hub.CaptureMessage(r.Method + " " + r.Pattern + " answered " + strconv.Itoa(sw.status))
+			hub.CaptureMessage(r.Method + " " + r.Pattern + " answered " + strconv.Itoa(status))
 		})
 	}))
 }
-
-// statusWriter remembers the status. Unwrap lets the WebSocket upgrade reach the connection's Hijacker.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 var (
 	jwtPattern   = regexp.MustCompile(`eyJ[\w-]*\.[\w-]*\.[\w-]*`)

@@ -274,3 +274,14 @@ func TestCaptureTransportFailureDoesNotEscapeOrCaptureItsOwnWarning(t *testing.T
 		t.Fatalf("unexpected endpoint path %q", request.path)
 	}
 }
+
+func TestCaptureSkipsAfterCloseWithoutQueuing(t *testing.T) {
+	capturer, requests := newTestCapturer(t, "", nil)
+	closeCapturer(t, capturer)
+	capturer.Capture(errors.New("after close"), true)
+	select {
+	case req := <-requests:
+		t.Fatalf("captured event after close: %#v", req.body)
+	default:
+	}
+}

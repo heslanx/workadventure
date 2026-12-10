@@ -162,12 +162,6 @@ func run() error {
 	}
 	events.Drain(time.Until(deadline(shutdownCtx)))
 	meetings.Drain(time.Until(deadline(shutdownCtx)))
-	if err := exporter.Close(shutdownCtx); err != nil {
-		slog.Warn("OTLP telemetry queue did not flush", "error", err)
-	}
-	if err := capturer.Close(shutdownCtx); err != nil {
-		slog.Warn("PostHog exception queue did not flush", "error", err)
-	}
 	return nil
 }
 

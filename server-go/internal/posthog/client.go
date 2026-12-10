@@ -114,6 +114,12 @@ func (c *Capturer) capture(reason any, handled bool, frames []runtime.Frame) {
 	if c == nil || reason == nil {
 		return
 	}
+	c.mu.Lock()
+	unavailable := c.closed || len(c.events) >= maxQueue
+	c.mu.Unlock()
+	if unavailable {
+		return
+	}
 	value := exceptionValue(reason)
 	event, err := c.newEvent(reason, value, handled, frames)
 	if err != nil {

@@ -11,7 +11,6 @@ type handler struct {
 	capturer *Capturer
 	next     slog.Handler
 	attrs    []slog.Attr
-	prefix   string
 }
 
 // Handler forwards log records unchanged and captures only original error or panic attributes.
@@ -24,15 +23,15 @@ func (h *handler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h *handler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	all := append([]slog.Attr(nil), h.attrs...)
-	for _, attr := range attrs {
-		all = append(all, slog.Attr{Key: h.prefix + attr.Key, Value: attr.Value})
-	}
-	return &handler{capturer: h.capturer, next: h.next.WithAttrs(attrs), attrs: all, prefix: h.prefix}
+	all := append(append([]slog.Attr(nil), h.attrs...), attrs...)
+	return &handler{capturer: h.capturer, next: h.next.WithAttrs(attrs), attrs: all}
 }
 
 func (h *handler) WithGroup(name string) slog.Handler {
-	return &handler{capturer: h.capturer, next: h.next.WithGroup(name), attrs: h.attrs, prefix: h.prefix + name + "."}
+	if name == "" {
+		return h
+	}
+	return &handler{capturer: h.capturer, next: h.next.WithGroup(name), attrs: h.attrs}
 }
 
 func (h *handler) Handle(ctx context.Context, record slog.Record) error {

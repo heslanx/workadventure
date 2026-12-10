@@ -27,6 +27,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/workadventure/workadventure/server-go/internal/config"
+	"github.com/workadventure/workadventure/server-go/internal/httpx"
 )
 
 const (
@@ -359,11 +360,11 @@ func (e *Exporter) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &httpx.StatusWriter{ResponseWriter: w}
 		start := time.Now()
 		completed := false
 		defer func() {
-			status := sw.status
+			status := sw.Status()
 			switch {
 			case !completed:
 				status = http.StatusInternalServerError
@@ -404,28 +405,6 @@ func requestSpan(r *http.Request, start, end time.Time, status int) span {
 	}
 	return s
 }
-
-// statusWriter remembers the final status. Unwrap keeps http.ResponseController working through it.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *statusWriter) WriteHeader(code int) {
-	if w.status == 0 && code >= http.StatusOK {
-		w.status = code
-	}
-	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *statusWriter) Write(b []byte) (int, error) {
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.ResponseWriter.Write(b)
-}
-
-func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (e *Exporter) exportMetrics() {
 	if e.cfg.Gatherer == nil {
