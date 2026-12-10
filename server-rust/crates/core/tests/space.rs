@@ -497,13 +497,26 @@ fn slice_b_space_avatar_replaces_textures_and_emits_typed_fields() {
     assert_eq!(updates[0].0, ["availabilityStatus", "chatID", "showVoiceIndicator", "characterTextures"]);
     assert_eq!(updates[0].1.textures, textures);
 
+    let next_textures = vec![texture("hat", "/hat.png")];
     s.update_from_details(
         "a",
-        &DetailsUpdate { textures: Some(AvatarTextures::new(textures.clone()).unwrap()), ..DetailsUpdate::default() },
+        &DetailsUpdate {
+            textures: Some(AvatarTextures::new(next_textures.clone()).unwrap()),
+            ..DetailsUpdate::default()
+        },
         &mut r,
     );
-    assert_eq!(s.member("a").unwrap().textures, textures);
+    assert_eq!(s.member("a").unwrap().textures, next_textures);
     assert_eq!(r.take_user_updates()[0].0, ["characterTextures"]);
+    r.take();
+
+    s.update_from_details(
+        "a",
+        &DetailsUpdate { textures: Some(AvatarTextures::new(next_textures).unwrap()), ..DetailsUpdate::default() },
+        &mut r,
+    );
+    assert!(r.take().is_empty());
+    assert!(r.take_user_updates().is_empty());
 }
 
 #[test]

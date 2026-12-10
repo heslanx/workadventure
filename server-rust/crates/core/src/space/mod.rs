@@ -241,7 +241,9 @@ impl Space {
             user.show_voice_indicator = show;
             fields.push(SpaceUserField::ShowVoiceIndicator);
         }
-        if let Some(textures) = &update.textures {
+        if let Some(textures) = &update.textures
+            && user.textures != textures.as_slice()
+        {
             user.textures = textures.to_vec();
             fields.push(SpaceUserField::CharacterTextures);
         }

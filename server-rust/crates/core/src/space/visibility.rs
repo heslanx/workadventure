@@ -97,6 +97,4 @@ impl Space {
             emit(sink, &[r], SpaceEvent::WebRtcDisconnect(sender));
         }
     }
-
-    // ---------------------------------------------------------------- strategy (CommunicationManager)
 }

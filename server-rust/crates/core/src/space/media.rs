@@ -215,6 +215,4 @@ impl Space {
             sink.emit(&[], SpaceEvent::LivekitRoom(false));
         }
     }
-
-    // ---------------------------------------------------------------- recording (RecordingManager)
 }
