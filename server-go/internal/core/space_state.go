@@ -77,7 +77,8 @@ func (sp *Space) Query(ctx context.Context, userID string, q any, canModerate bo
 	})
 }
 
-// query runs a space state query of sender (raised hands, floor, polls, questions, kind, recording): one method each.
+// query runs a space state query of sender (raised hands, floor, polls, questions, kind, recording,
+// screen-share annotations): one method each.
 func (s *spaceState) query(sender *SpaceUser, canModerate bool, q any) error {
 	switch q := q.(type) {
 	case SetKind:
@@ -108,6 +109,14 @@ func (s *spaceState) query(sender *SpaceUser, canModerate bool, q any) error {
 		return s.deleteQuestion(sender, q)
 	case StopRecording:
 		return s.stopRecording(sender)
+	case SetScreenAnnotationOthersAllowed:
+		return s.setScreenAnnotationOthersAllowed(sender, q)
+	case UpsertScreenAnnotation:
+		return s.upsertScreenAnnotation(sender, q)
+	case RemoveScreenAnnotation:
+		return s.removeScreenAnnotation(sender, q)
+	case ClearScreenAnnotations:
+		return s.clearScreenAnnotations(sender)
 	}
 	return fmt.Errorf("unknown space state query %T", q)
 }
