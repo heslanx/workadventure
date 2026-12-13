@@ -145,6 +145,12 @@ pub fn front_env(c: &Config) -> Value {
         _ => d,
     };
     let n = |k: &str, d: f64| s(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
+    // An unset BoolAsString, so that BYPASS_APP can fall back on BYPASS_PWA.
+    let opt_b = |k: &str| match s(k).as_deref() {
+        Some("true" | "1") => Some(true),
+        Some("false" | "0") => Some(false),
+        _ => None,
+    };
     let mut env = json!({
         "DEBUG_MODE": b("DEBUG_MODE", false),
         "PUSHER_URL": c.pusher_url,
@@ -211,10 +217,11 @@ pub fn front_env(c: &Config) -> Value {
         "DEFAULT_WOKA_NAME": raw("DEFAULT_WOKA_NAME").unwrap_or_default(),
         "DEFAULT_WOKA_TEXTURE": raw("DEFAULT_WOKA_TEXTURE").unwrap_or_default(),
         "SKIP_CAMERA_PAGE": b("SKIP_CAMERA_PAGE", false),
-        "BYPASS_PWA": b("BYPASS_PWA", false),
+        "BYPASS_APP": opt_b("BYPASS_APP").or_else(|| opt_b("BYPASS_PWA")).unwrap_or(false),
         "PROVIDE_DEFAULT_WOKA_NAME": s("PROVIDE_DEFAULT_WOKA_NAME"),
         "PROVIDE_DEFAULT_WOKA_TEXTURE": s("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "ENABLE_TUTORIAL": b("ENABLE_TUTORIAL", true),
+        "ONBOARDING_START_DELAY": n("ONBOARDING_START_DELAY", 30.0),
     });
     // JSON.stringify leaves undefined keys out; integral numbers print without ".0".
     let obj = env.as_object_mut().expect("object literal");
@@ -785,7 +792,8 @@ mod tests {
     #[test]
     fn the_canonical_link_drops_the_query_string() {
         // Master 0694ac8557.
-        let tpl = Template::parse(r#"<link rel="canonical" href="{{{ canonicalUrl }}}"><meta content="{{{ url }}}">"#).unwrap();
+        let tpl = Template::parse(r#"<link rel="canonical" href="{{{ canonicalUrl }}}"><meta content="{{{ url }}}">"#)
+            .unwrap();
         let mut ctx = Context::new();
         insert_page_urls(&mut ctx, "https://play.test/_/global/maps.test/a.json?utm_source=mail#x".to_owned());
         assert_eq!(
@@ -829,6 +837,18 @@ mod tests {
         assert!(env.get("UPLOADER_URL").is_none());
         // The front no longer reads it (94fd550008): a server setting, not the front's.
         assert!(env.get("NODE_ENV").is_none());
+        // Master 90ad89600, fc1c267bb: BYPASS_APP replaces BYPASS_PWA, ONBOARDING_START_DELAY defaults to 30.
+        assert_eq!((&env["BYPASS_APP"], &env["ONBOARDING_START_DELAY"]), (&json!(false), &json!(30)));
+        assert!(env.get("BYPASS_PWA").is_none());
+        let with = |vars: &[(&str, &str)]| {
+            let all = [&[("SECRET_KEY", "s")][..], vars].concat();
+            front_env(
+                &Config::load(Env::new(all.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())).unwrap(),
+            )
+        };
+        assert_eq!(with(&[("BYPASS_PWA", "true")])["BYPASS_APP"], json!(true));
+        let set = with(&[("BYPASS_PWA", "true"), ("BYPASS_APP", "0"), ("ONBOARDING_START_DELAY", "5")]);
+        assert_eq!((&set["BYPASS_APP"], &set["ONBOARDING_START_DELAY"]), (&json!(false), &json!(5)));
         assert!(page_script(&c, None).starts_with("window.env = {"));
         // White label colours as the pusher computes them (expected values printed by chroma-js).
         let p = string_palette(Some("#ff0000"), "secondary");
