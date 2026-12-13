@@ -133,9 +133,14 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         });
     };
     let s3 = recording_configured(config);
-    let matrix = ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_ADMIN_PASSWORD", "MATRIX_DOMAIN"]
-        .iter()
-        .all(|k| env(k).is_some());
+    let matrix =
+        ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_DOMAIN"].iter().all(|k| env(k).is_some())
+            && (env("MATRIX_ADMIN_PASSWORD").is_some() || env("MATRIX_ADMIN_ACCESS_TOKEN").is_some());
+    let opt_flag = |k: &str| match env(k).as_deref() {
+        Some("true" | "1") => Some(true),
+        Some("false" | "0") => Some(false),
+        _ => None,
+    };
     let mut details = serde_json::Map::new();
     if let Some(m) = map_url {
         details.insert("mapUrl".into(), m.into());
@@ -169,19 +174,23 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         "skipCameraPage": flag("SKIP_CAMERA_PAGE", false),
         "defaultCameraPrivacySettings": flag("DEFAULT_CAMERA_PRIVACY_SETTINGS", false),
         "defaultMicrophonePrivacySettings": flag("DEFAULT_MICROPHONE_PRIVACY_SETTINGS", true),
-        "bypassPwa": flag("BYPASS_PWA", false),
+        "bypassApp": opt_flag("BYPASS_APP").or_else(|| opt_flag("BYPASS_PWA")).unwrap_or(false),
         "provideDefaultWokaName": env("PROVIDE_DEFAULT_WOKA_NAME"),
         "provideDefaultWokaTexture": env("PROVIDE_DEFAULT_WOKA_TEXTURE"),
-        "metatags": crate::front::default_meta(),
         "recording": { "buttonState": if s3 { "enabled" } else { "hidden" }, "disabledReason": null },
         "metadata": { "enableTutorial": flag("ENABLE_TUTORIAL", true) },
+        "onboardingUrl": env("ONBOARDING_URL"),
     });
     for (k, v) in rest.as_object().expect("object literal") {
         // JSON.stringify drops undefined values.
         if !(v.is_null()
             && matches!(
                 k.as_str(),
-                "defaultWokaName" | "defaultWokaTexture" | "provideDefaultWokaName" | "provideDefaultWokaTexture"
+                "defaultWokaName"
+                    | "defaultWokaTexture"
+                    | "provideDefaultWokaName"
+                    | "provideDefaultWokaTexture"
+                    | "onboardingUrl"
             ))
         {
             details.insert(k.clone(), v.clone());
@@ -310,6 +319,33 @@ mod tests {
         );
         assert_eq!(map_details(&c, "http://play.localhost/@/org/world/room")["code"], "UNSUPPORTED_URL_FORMAT");
         assert_eq!(world_of("http://play.localhost/_/global/x.json").as_deref(), Some("http://play.localhost"));
+        // Master 4e17af0bf, fc1c267bb: no default metatags, no onboarding URL unless set.
+        assert!(d.get("metatags").is_none() && d.get("onboardingUrl").is_none() && d.get("bypassPwa").is_none());
+        assert_eq!((&d["bypassApp"], &d["enableMatrixChat"]), (&json!(false), &json!(false)));
+    }
+
+    #[test]
+    fn map_details_read_bypass_app_the_onboarding_url_and_a_matrix_access_token() {
+        // Master 90ad89600 (BYPASS_APP, BYPASS_PWA as its fallback), fc1c267bb (ONBOARDING_URL), 003064ecb.
+        let url = "http://play.localhost/_/global/maps.test/m.json";
+        assert_eq!(map_details(&config(&[("BYPASS_PWA", "true")]), url)["bypassApp"], true);
+        let d = map_details(
+            &config(&[
+                ("BYPASS_PWA", "true"),
+                ("BYPASS_APP", "false"),
+                ("ONBOARDING_URL", "https://cdn.test/onboarding.json"),
+                ("MATRIX_PUBLIC_URI", "https://matrix.test"),
+                ("MATRIX_API_URI", "http://synapse.test"),
+                ("MATRIX_ADMIN_USER", "admin"),
+                ("MATRIX_ADMIN_ACCESS_TOKEN", "token"),
+                ("MATRIX_DOMAIN", "matrix.test"),
+            ]),
+            url,
+        );
+        assert_eq!(
+            (&d["bypassApp"], &d["onboardingUrl"], &d["enableMatrixChat"]),
+            (&json!(false), &json!("https://cdn.test/onboarding.json"), &json!(true))
+        );
     }
 
     #[test]
