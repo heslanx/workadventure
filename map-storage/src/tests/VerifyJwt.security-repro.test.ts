@@ -113,3 +113,61 @@ describe("map-storage verifyJWT with SECRET_KEY unset (security repro)", () => {
         expect(res.status).toBe(403);
     });
 });
+
+// Positive control: proves the harness above would serve the file if a token were accepted. Same wiring, but with a
+// real SECRET_KEY and a token legitimately signed with it. Without this, a green result above could hide a broken harness.
+describe("harness positive control (SECRET_KEY set, legitimately signed token)", () => {
+    it("serves the protected file for a correctly signed token", async () => {
+        vi.resetModules();
+        process.env.SECRET_KEY = "throwaway-control-secret-key-0123456789";
+        const { verifyJWT: verifyWithKey } = await import("../Services/VerifyJwt");
+        delete process.env.SECRET_KEY;
+
+        const app = express();
+        app.get(
+            "/private/files/{*splat}",
+            (req, res, next) => {
+                Promise.resolve(verifyWithKey(req, res, next)).catch(next);
+            },
+            (_req, res) => {
+                res.status(200).send("PROTECTED-FILE-CONTENT");
+            },
+        );
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const port = (server.address() as AddressInfo).port;
+        try {
+            const fileUrl = `http://127.0.0.1:${port}/private/files/secret.txt`;
+            wamState.wam = JSON.stringify({
+                version: "1.0.0",
+                mapUrl: "./map.tmj",
+                entities: {},
+                areas: [
+                    {
+                        id: "a1",
+                        name: "area",
+                        x: 0,
+                        y: 0,
+                        width: 10,
+                        height: 10,
+                        visible: true,
+                        properties: [{ id: "p1", type: "openFile", link: fileUrl, name: null }],
+                    },
+                ],
+                entityCollections: [],
+            });
+            const token = await new SignJWT({ wamUrl: `http://127.0.0.1:${port}/maps/map.wam` })
+                .setProtectedHeader({ alg: "HS256" })
+                .sign(new TextEncoder().encode("throwaway-control-secret-key-0123456789"));
+            const res = await fetch(`${fileUrl}?token=${token}`);
+            const body = await res.text();
+            console.log(
+                `[repro:C02a-5 control] legit token -> status=${res.status} served=${body.includes("PROTECTED-FILE-CONTENT")}`,
+            );
+            expect(res.status).toBe(200);
+            expect(body).toContain("PROTECTED-FILE-CONTENT");
+        } finally {
+            await new Promise((resolve) => server.close(resolve));
+        }
+    });
+});
