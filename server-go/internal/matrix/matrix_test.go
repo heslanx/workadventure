@@ -166,3 +166,28 @@ func TestThePodsShareOneAdminToken(t *testing.T) {
 		t.Fatalf("a revoked token is replaced for everyone: %v %d %v", err, s.logins, shared.m)
 	}
 }
+
+func TestStaticAccessTokenSkipsLoginAndDoesNotRetryOn401(t *testing.T) {
+	var sawLogin, calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.EscapedPath(), "/login") {
+			sawLogin++
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		calls++
+		if r.Header.Get("Authorization") != "Bearer static-tok" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := New(srv.URL, "admin", "", "d").WithAccessToken("static-tok")
+	err := c.Invite(context.Background(), "@u:d", "!r:d")
+	if err == nil || sawLogin != 0 || calls != 1 {
+		t.Fatalf("err=%v sawLogin=%d calls=%d, want 0 logins and 1 call", err, sawLogin, calls)
+	}
+}

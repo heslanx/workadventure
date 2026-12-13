@@ -149,3 +149,17 @@ func TestTheOnboardingSettings(t *testing.T) {
 		t.Fatal("ONBOARDING_URL is not a front variable")
 	}
 }
+
+// MATRIX_ADMIN_ACCESS_TOKEN stands in for MATRIX_ADMIN_PASSWORD: either one enables the Matrix chat.
+func TestAMatrixAdminAccessTokenEnablesTheChatWithoutAPassword(t *testing.T) {
+	matrix := map[string]string{"SECRET_KEY": "s", "MATRIX_PUBLIC_URI": "https://m.test", "MATRIX_API_URI": "http://synapse:8008",
+		"MATRIX_ADMIN_USER": "admin", "MATRIX_DOMAIN": "m.test"}
+	if c, err := parse(matrix); err != nil || c.MatrixEnabled {
+		t.Fatalf("neither a password nor a token: %v %v", err, c.MatrixEnabled)
+	}
+	matrix["MATRIX_ADMIN_ACCESS_TOKEN"] = "syt_token"
+	c, err := parse(matrix)
+	if err != nil || !c.MatrixEnabled || c.Matrix.AdminAccessToken != "syt_token" {
+		t.Fatalf("a token alone: %v %v %+v", err, c.MatrixEnabled, c.Matrix)
+	}
+}

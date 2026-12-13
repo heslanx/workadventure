@@ -112,7 +112,8 @@ func matrixClient(cfg *config.Config, vars store.Hash) *matrix.Client {
 	if !cfg.MatrixEnabled {
 		return nil
 	}
-	m := matrix.New(cfg.Matrix.APIURI, cfg.Matrix.AdminUser, cfg.Matrix.AdminPassword, cfg.Matrix.Domain)
+	m := matrix.New(cfg.Matrix.APIURI, cfg.Matrix.AdminUser, cfg.Matrix.AdminPassword, cfg.Matrix.Domain).
+		WithAccessToken(cfg.Matrix.AdminAccessToken)
 	if r, ok := vars.(*store.Redis); ok {
 		m.ShareThrough(r)
 	}
