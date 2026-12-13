@@ -127,3 +127,29 @@ func TestTheFrontGetsNoUploaderURL(t *testing.T) {
 		t.Fatalf("the front env still announces an uploader: %s", b)
 	}
 }
+
+func TestUpstreamMasterEnvVariables(t *testing.T) {
+	c, err := parse(map[string]string{
+		"SECRET_KEY":                      "s",
+		"BYPASS_APP":                      "false",
+		"BYPASS_PWA":                      "true",
+		"ONBOARDING_START_DELAY":          "45",
+		"ONBOARDING_URL":                  "https://example.test/onboarding.json",
+		"DESKTOP_APP_RECOMMENDED_VERSION": "2.0.0",
+		"MATRIX_PUBLIC_URI":               "https://matrix.test",
+		"MATRIX_API_URI":                  "http://synapse:8008",
+		"MATRIX_ADMIN_USER":               "admin",
+		"MATRIX_ADMIN_ACCESS_TOKEN":       "syt_token",
+		"MATRIX_DOMAIN":                   "matrix.test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.BypassApp || c.OnboardingStartDelay != 45 || c.OnboardingURL != "https://example.test/onboarding.json" || !c.MatrixEnabled {
+		t.Fatalf("unexpected parsed config: %+v", c)
+	}
+	cFallback, err := parse(map[string]string{"SECRET_KEY": "s", "BYPASS_PWA": "true"})
+	if err != nil || !cFallback.BypassApp {
+		t.Fatalf("BYPASS_PWA fallback failed: %+v %v", cFallback, err)
+	}
+}

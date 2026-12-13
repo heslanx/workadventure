@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,8 +24,8 @@ import (
 const folderName = "current-visited-room"
 
 type Client struct {
-	api, user, password, domain string
-	http                        *http.Client
+	api, user, password, staticToken, domain string
+	http                                     *http.Client
 
 	shared Shared // Redis: the pods share one admin token (nil: each keeps its own)
 
@@ -39,6 +40,12 @@ type Client struct {
 func New(api, user, password, domain string) *Client {
 	return &Client{api: strings.TrimRight(api, "/") + "/", user: user, password: password, domain: domain,
 		http: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// WithAccessToken configures a static MATRIX_ADMIN_ACCESS_TOKEN used directly instead of m.login.password.
+func (c *Client) WithAccessToken(token string) *Client {
+	c.staticToken = token
+	return c
 }
 
 // Shared is the Redis the admin token is shared through, as MatrixProvider keeps it.
@@ -70,8 +77,11 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("matrix: HTTP %d %s", e.Status, e.Code) }
 
-// accessToken is the admin's token: in memory, else the one the pods share, else a new login.
+// accessToken is the admin's token: static configured token, in memory, the one the pods share, else a new login.
 func (c *Client) accessToken(ctx context.Context) (string, error) {
+	if c.staticToken != "" {
+		return c.staticToken, nil
+	}
 	c.loginLock.Lock()
 	defer c.loginLock.Unlock()
 	c.mu.Lock()
@@ -155,6 +165,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		err = c.raw(ctx, t, method, path, body, out)
 		var me *Error
 		if retried || !errors.As(err, &me) || (me.Status != http.StatusUnauthorized && me.Code != "M_UNKNOWN_TOKEN") {
+			return err
+		}
+		if c.staticToken != "" {
+			slog.Error("The Matrix admin access token (MATRIX_ADMIN_ACCESS_TOKEN) was rejected: it was revoked or is invalid. Issue a new one and redeploy.")
 			return err
 		}
 		c.mu.Lock()

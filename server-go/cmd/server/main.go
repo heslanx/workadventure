@@ -26,6 +26,8 @@ import (
 	"github.com/workadventure/workadventure/server-go/internal/httpapi"
 	"github.com/workadventure/workadventure/server-go/internal/mapstorage"
 	"github.com/workadventure/workadventure/server-go/internal/metrics"
+	"github.com/workadventure/workadventure/server-go/internal/otlp"
+	"github.com/workadventure/workadventure/server-go/internal/posthog"
 	"github.com/workadventure/workadventure/server-go/internal/registry"
 	"github.com/workadventure/workadventure/server-go/internal/sentryx"
 	"github.com/workadventure/workadventure/server-go/internal/ws"
@@ -49,14 +51,45 @@ func main() {
 
 func run() error {
 	// The Sentry handler sends nothing until sentryx.Init has a DSN, so it can wrap the logs from the start.
-	slog.SetDefault(slog.New(sentryx.Handler(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()}))))
+	textHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()})
+	slog.SetDefault(slog.New(sentryx.Handler(textHandler)))
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	for _, warning := range cfg.Warnings {
+		slog.Warn("configuration warning", "warning", warning)
+	}
 	if err := sentryx.Init(cfg.Sentry.DSN, cfg.Sentry.Environment, cfg.Sentry.Release); err != nil {
 		return fmt.Errorf("sentry: %w", err)
 	}
+	capturer, err := posthog.New(posthog.Config{
+		Active: cfg.PostHog.Active, APIKey: cfg.PostHog.APIKey, URL: cfg.PostHog.URL,
+		Service: "pusher", Environment: cfg.Observability.Environment, Release: cfg.Observability.Release,
+	})
+	if err != nil {
+		slog.Warn("PostHog exception capture is inactive", "error", err)
+	}
+	var logHandler slog.Handler = textHandler
+	if capturer != nil {
+		logHandler = capturer.Handler(logHandler)
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := capturer.Close(closeCtx); err != nil {
+				slog.Warn("PostHog exception queue did not flush", "error", err)
+			}
+		}()
+	}
+	exporter, logHandler := configureOTLP(cfg, logHandler, textHandler)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := exporter.Close(closeCtx); err != nil {
+			slog.Warn("OTLP telemetry queue did not flush", "error", err)
+		}
+	}()
+	slog.SetDefault(slog.New(sentryx.Handler(logHandler)))
 	// Last of the shutdown, and on an error return too: the events still queued would otherwise die with the process.
 	defer sentry.Flush(2 * time.Second)
 	// Go follows the container's CPU limit (cgroup) for GOMAXPROCS since 1.25 (with a floor of 2), but not its
@@ -78,7 +111,14 @@ func run() error {
 		}
 	}
 	tokens := auth.New(cfg.SecretKey)
-	proximity := core.Config{MinimumDistance: cfg.MinimumDistance, GroupRadius: cfg.GroupRadius, MaxPerGroup: cfg.MaxPerGroup}
+	proximity := core.Config{
+		MinimumDistance: cfg.MinimumDistance,
+		GroupRadius:     cfg.GroupRadius,
+		MaxPerGroup:     cfg.MaxPerGroup,
+		Viewers: core.ViewerConfig{
+			Enabled: cfg.Pusher.ViewerBudgetEnabled, FullRatePeers: cfg.Pusher.ViewerFullRatePeers, MaxPeers: cfg.Pusher.ViewerMaxPeers,
+		},
+	}
 	rooms := registry.NewRefs(
 		func(url string) *core.Room { metrics.Rooms.Inc(); return core.NewRoom(url, proximity) },
 		func(r *core.Room) { r.Stop(); metrics.Rooms.Dec() },
@@ -101,14 +141,14 @@ func run() error {
 	vars := variableStore(cfg)
 	wsServer := ws.NewServer(cfg, ws.Deps{Auth: tokens, Admin: adm, Rooms: rooms, Spaces: spaces, Maps: maps, Vars: vars,
 		APIVersion: apiVersion, Analytics: events, Matrix: matrixClient(cfg, vars), Recordings: recordings})
-	srv := buildServers(cfg, sentryx.Middleware(httpapi.New(cfg, tokens, adm, front, wsServer, version)), maps,
-		buildRoomAPI(cfg, rooms, wsServer))
+	apiHandler := capturer.Recover(httpapi.New(cfg, tokens, adm, front, wsServer, version))
+	srv := buildServers(cfg, exporter.Middleware(sentryx.Middleware(apiHandler)), maps, buildRoomAPI(cfg, rooms, wsServer))
 	if err := srv.serve(ctx); err != nil {
 		return err
 	}
 
 	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.DrainTimeout)
 	defer cancel()
 	srv.shutdown(shutdownCtx) // no client may change anything after this
 	if err := wsServer.FlushVariables(shutdownCtx); err != nil {
@@ -123,6 +163,11 @@ func run() error {
 	events.Drain(time.Until(deadline(shutdownCtx)))
 	meetings.Drain(time.Until(deadline(shutdownCtx)))
 	return nil
+}
+
+func configureOTLP(cfg *config.Config, next, fallback slog.Handler) (*otlp.Exporter, slog.Handler) {
+	exporter := otlp.Start(otlp.ConfigFrom(cfg.Observability, cfg.PostHog), fallback)
+	return exporter, exporter.Handler(next)
 }
 
 func logLevel() slog.Level {
