@@ -532,4 +532,21 @@ mod tests {
         assert!(inbound["captureWidth"].is_null());
         assert!(inbound["qualitySetting"].is_null());
     }
+
+    #[test]
+    fn the_catalog_knows_the_onboarding_annotation_and_status_events_of_master() {
+        // Master 40546607b (#7085), 79c78804a (#7117), b0574e568 (#7115): front events the admin now accepts.
+        for name in [
+            "onboarding.item_started",
+            "onboarding.item_done",
+            "onboarding.item_dismissed",
+            "onboarding.opted_out",
+            "onboarding.anchor_missing",
+            "meeting.annotation.started",
+            "status.chosen",
+        ] {
+            assert_eq!(CATALOG.get(name).map(|d| d.source.as_str()), Some("front"), "{name}");
+        }
+        assert_eq!(CATALOG.len(), 185);
+    }
 }
