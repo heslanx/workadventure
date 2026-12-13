@@ -89,3 +89,11 @@ func TestTheOnboardingURLIsGivenOnlyWhenSet(t *testing.T) {
 		t.Fatalf("got %v", d.Raw["onboardingUrl"])
 	}
 }
+
+// The local map details carry no metatags (468cf34f8): every self-hosted world would send the stock icon.
+func TestTheLocalMapDetailsCarryNoMetatags(t *testing.T) {
+	d, _ := local(t).MapDetails(context.Background(), MapQuery{PlayURI: "http://play.test/_/global/maps.test/tests/E2E/empty.json"})
+	if _, ok := d.Raw["metatags"]; ok || d.Metatags != nil {
+		t.Fatalf("got %v", d.Raw["metatags"])
+	}
+}
