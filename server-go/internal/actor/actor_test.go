@@ -46,6 +46,174 @@ func TestPostBlocksWhenFullAndHonoursContext(t *testing.T) {
 	<-a.Done()
 }
 
+func TestZeroCapacityPostWaitsForTheActor(t *testing.T) {
+	a := Start("t", 0, nil, nil)
+	actorEntered, releaseActor := make(chan struct{}), make(chan struct{})
+	released, stopped := false, false
+	defer func() {
+		if !released {
+			close(releaseActor)
+		}
+		if !stopped {
+			a.Stop()
+		}
+		<-a.Done()
+	}()
+
+	firstPosted := make(chan error, 1)
+	go func() {
+		firstPosted <- a.Post(context.Background(), func() {
+			close(actorEntered)
+			<-releaseActor
+		})
+	}()
+	select {
+	case <-actorEntered:
+	case <-time.After(time.Second):
+		t.Fatal("the first closure did not reach the actor")
+	}
+	if err := <-firstPosted; err != nil {
+		t.Fatal(err)
+	}
+
+	secondRan, secondPosted := make(chan struct{}), make(chan error, 1)
+	go func() { secondPosted <- a.Post(context.Background(), func() { close(secondRan) }) }()
+	select {
+	case err := <-secondPosted:
+		t.Fatalf("the second Post returned while the actor was busy: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(releaseActor)
+	released = true
+	if err := <-secondPosted; err != nil {
+		t.Fatal(err)
+	}
+	<-secondRan
+	a.Stop()
+	stopped = true
+}
+
+func TestLaterBreaksAFullCallQueueCycle(t *testing.T) {
+	a := Start("t", 1, nil, nil)
+	calls := make(chan func(), 1)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		for f := range calls {
+			f()
+		}
+	}()
+	releaseCall := make(chan struct{})
+	released, completed := false, false
+	defer func() {
+		if !released {
+			close(releaseCall)
+		}
+		if !completed {
+			select {
+			case <-calls:
+			default:
+			}
+		}
+		a.Stop()
+		<-a.Done()
+		close(calls)
+		<-workerDone
+	}()
+
+	callStarted, laterReturned, laterRan := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	calls <- func() {
+		close(callStarted)
+		<-releaseCall
+		a.Later(func() { close(laterRan) })
+		close(laterReturned)
+	}
+	<-callStarted
+	calls <- func() {}
+
+	actorEntered := make(chan struct{})
+	if err := a.Post(context.Background(), func() {
+		close(actorEntered)
+		calls <- func() {}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-actorEntered
+	if err := a.Post(context.Background(), func() {}); err != nil {
+		t.Fatal(err)
+	}
+
+	close(releaseCall)
+	released = true
+	probe := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := a.Post(ctx, func() { close(probe) }); err != nil {
+		t.Fatalf("the actor and call worker deadlocked while posting a callback: %v", err)
+	}
+	for _, wait := range []struct {
+		name string
+		ch   <-chan struct{}
+	}{{"Later return", laterReturned}, {"Later callback", laterRan}, {"subsequent work", probe}} {
+		select {
+		case <-wait.ch:
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not finish", wait.name)
+		}
+	}
+	completed = true
+}
+
+func TestLaterPreservesOrderWithNormalPosts(t *testing.T) {
+	a := Start("t", 1, nil, nil)
+	actorEntered, releaseActor := make(chan struct{}), make(chan struct{})
+	released, stopped := false, false
+	defer func() {
+		if !released {
+			close(releaseActor)
+		}
+		if !stopped {
+			a.Stop()
+		}
+		<-a.Done()
+	}()
+
+	var got []string
+	if err := a.Post(context.Background(), func() {
+		close(actorEntered)
+		<-releaseActor
+		got = append(got, "running")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-actorEntered
+	if err := a.Post(context.Background(), func() { got = append(got, "before") }); err != nil {
+		t.Fatal(err)
+	}
+	a.Later(func() { got = append(got, "later") })
+
+	close(releaseActor)
+	released = true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := a.Post(ctx, func() { got = append(got, "after") }); err != nil {
+		t.Fatal(err)
+	}
+	a.Stop()
+	stopped = true
+	<-a.Done()
+
+	want := []string{"running", "before", "later", "after"}
+	if len(got) != len(want) {
+		t.Fatalf("got order %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got order %v, want %v", got, want)
+		}
+	}
+}
+
 func TestPanicDoesNotKillTheActor(t *testing.T) {
 	a := Start("t", 2, nil, nil)
 	var wg sync.WaitGroup

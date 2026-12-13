@@ -72,7 +72,7 @@ func recordingSpace(t *testing.T) (*Space, *fakeEgress) {
 func ask(t *testing.T, sp *Space, id string, q any) error {
 	t.Helper()
 	got := make(chan error, 1)
-	if err := sp.Query(ctx, id, q, func(err error) { got <- err }); err != nil {
+	if err := sp.Query(ctx, id, q, false, func(err error) { got <- err }); err != nil {
 		t.Fatal(err)
 	}
 	var err error

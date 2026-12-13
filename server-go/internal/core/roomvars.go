@@ -46,16 +46,23 @@ type (
 // A map read longer ago than this may have changed: a variable it does not declare makes the room read it again.
 const redeclareAfter = 10 * time.Second
 
-// InitVariables loads the room variables, once per room. load runs on the caller's goroutine before the join it
-// precedes is posted, so the join sees the variables.
+// InitVariables loads room variables once its first post succeeds. load runs on the caller's goroutine before the
+// join it precedes is posted, so the join sees the variables.
 func (r *Room) InitVariables(ctx context.Context, load func() RoomVariables) {
-	r.varsOnce.Do(func() {
-		v := load()
-		_ = r.a.Post(ctx, func() { r.s.roomVars, r.s.varsAt = &v, time.Now() })
-		if v.Reload != nil {
-			go r.reloadVariables(v.Reload)
-		}
-	})
+	r.varsMu.Lock()
+	defer r.varsMu.Unlock()
+	if r.varsInitialized {
+		return
+	}
+
+	v := load()
+	if err := r.a.Post(ctx, func() { r.s.roomVars, r.s.varsAt = &v, time.Now() }); err != nil {
+		return
+	}
+	r.varsInitialized = true
+	if v.Reload != nil {
+		go r.reloadVariables(v.Reload)
+	}
 }
 
 func (r *Room) reloadVariables(reload func() (map[string]string, bool)) {
@@ -71,7 +78,7 @@ func (r *Room) reloadVariables(reload func() (map[string]string, bool)) {
 		if !ok {
 			continue
 		}
-		_ = r.a.Post(context.Background(), func() { r.s.takeStored(stored) })
+		r.a.Later(func() { r.s.takeStored(stored) })
 		return
 	}
 }

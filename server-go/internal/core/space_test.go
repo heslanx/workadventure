@@ -185,3 +185,86 @@ func TestAMemberTellsTheOthersWhichDevicesTheirStatusHoldsOff(t *testing.T) {
 		t.Fatalf("the watcher is told the hold is lifted: %#v", ev)
 	}
 }
+
+func TestVoiceIndicatorRequiresAVideoSpaceProperty(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		props []string
+		want  bool
+	}{
+		{name: "without video properties"},
+		{name: "explicit voice indicator", props: []string{"showVoiceIndicator"}, want: true},
+		{name: "camera", props: []string{"cameraState"}, want: true},
+		{name: "microphone", props: []string{"microphoneState"}, want: true},
+		{name: "screen sharing", props: []string{"screenSharingState"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := NewSpace(SpaceKey{"http://play.test", tc.name})
+			t.Cleanup(sp.Stop)
+			watcher, target := &recorder{}, &recorder{}
+			joinSpace(t, sp, target, "target", tc.props...)
+			joinSpace(t, sp, watcher, "watcher", tc.props...)
+			_ = sp.Watch(ctx, "watcher", nil)
+			syncSpace(t, sp)
+			watcher.take()
+
+			_ = sp.UpdatePlayerDetails(ctx, "target", SpaceUser{ShowVoiceIndicator: true}, []string{"showVoiceIndicator"})
+			syncSpace(t, sp)
+			var updated *SpaceUserUpdated
+			for _, event := range watcher.take() {
+				if value, ok := event.(SpaceUserUpdated); ok && value.User.ID == "target" {
+					updated = &value
+				}
+			}
+			if !tc.want {
+				if updated != nil {
+					t.Fatalf("non-video space emitted a voice-indicator update: %+v", *updated)
+				}
+				return
+			}
+			if updated == nil || !updated.User.ShowVoiceIndicator || !slices.Equal(updated.Mask, []string{"showVoiceIndicator"}) {
+				t.Fatalf("video space should emit only the changed voice-indicator field, got %+v", updated)
+			}
+		})
+	}
+}
+
+func TestCharacterTexturesReplaceAndPropagateAsOneMaskedField(t *testing.T) {
+	sp := NewSpace(SpaceKey{"http://play.test", "textures"})
+	t.Cleanup(sp.Stop)
+	watcher, target := &recorder{}, &recorder{}
+	initial := []Texture{{ID: "old", URL: "https://textures.test/old.png"}}
+	for _, member := range []struct {
+		peer *recorder
+		user SpaceUser
+	}{{target, SpaceUser{ID: "target", Textures: initial}}, {watcher, SpaceUser{ID: "watcher"}}} {
+		if err := sp.Join(ctx, member.peer, SpaceJoin{User: member.user, Filter: FilterAllUsers}, func(error) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = sp.Watch(ctx, "watcher", nil)
+	syncSpace(t, sp)
+	watcher.take()
+
+	replacement := []Texture{{ID: "body", URL: "https://textures.test/body.png"}, {ID: "eyes", URL: "https://textures.test/eyes.png"}}
+	_ = sp.UpdatePlayerDetails(ctx, "target", SpaceUser{Textures: replacement}, []string{"characterTextures"})
+	syncSpace(t, sp)
+	replacement[0].ID = "mutated-after-update"
+	var updated *SpaceUserUpdated
+	for _, event := range watcher.take() {
+		if value, ok := event.(SpaceUserUpdated); ok && value.User.ID == "target" {
+			updated = &value
+		}
+	}
+	if updated == nil || !slices.Equal(updated.Mask, []string{"characterTextures"}) || !slices.Equal(updated.User.Textures, []Texture{
+		{ID: "body", URL: "https://textures.test/body.png"}, {ID: "eyes", URL: "https://textures.test/eyes.png"},
+	}) {
+		t.Fatalf("the watcher should get an ordered replacement texture array and its field mask, got %+v", updated)
+	}
+
+	_ = sp.UpdateUser(ctx, "target", SpaceUser{Textures: []Texture{{ID: "forged", URL: "https://attacker.test/texture.png"}}}, []string{"characterTextures"})
+	syncSpace(t, sp)
+	if events := watcher.take(); len(events) != 0 {
+		t.Fatalf("a client must not update server-owned character textures: %#v", events)
+	}
+}

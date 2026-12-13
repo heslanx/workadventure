@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/workadventure/workadventure/server-go/internal/actor"
+	"github.com/workadventure/workadventure/server-go/internal/metrics"
 )
 
 // Config holds the proximity settings of the back (MINIMUM_DISTANCE, GROUP_RADIUS, MAX_PER_GROUP).
@@ -13,6 +14,8 @@ type Config struct {
 	MinimumDistance int
 	GroupRadius     int
 	MaxPerGroup     int
+	Viewers         ViewerConfig
+	Clock           Clock
 }
 
 // inboxSize bounds the messages waiting for a room. When it is full, the connections posting to it block, so a
@@ -22,15 +25,22 @@ const inboxSize = 1024
 // Room is a map instance (GameRoom in the back, PusherRoom in the pusher). It is an actor: its state lives on one
 // goroutine and every method below only posts a closure to it. Different rooms run in parallel.
 type Room struct {
-	URL      string
-	a        *actor.Actor
-	s        *state
-	varsOnce sync.Once
+	URL             string
+	a               *actor.Actor
+	s               *state
+	stopOnce        sync.Once
+	varsMu          sync.Mutex
+	varsInitialized bool
 }
 
 func NewRoom(url string, cfg Config) *Room {
+	if cfg.Clock == nil {
+		cfg.Clock = RealClock{}
+	}
 	r := &Room{URL: url, s: newState(url, cfg)}
-	r.a = actor.Start("room "+url, inboxSize, nil, r.s.breakDown)
+	r.s.groupGauge = metrics.OpenGroupGauge(url)
+	r.a = actor.Start("room "+url, inboxSize, cfg.Clock, r.s.breakDown)
+	r.s.after = r.a.After
 	return r
 }
 
@@ -54,7 +64,12 @@ func (s *state) breakDown() {
 }
 
 // Stop ends the room once its pending messages are processed. Nothing may be posted after Stop.
-func (r *Room) Stop()                 { r.a.Stop() }
+func (r *Room) Stop() {
+	r.stopOnce.Do(func() {
+		r.a.Stop()
+		r.s.groupGauge.Clear()
+	})
+}
 func (r *Room) Done() <-chan struct{} { return r.a.Done() }
 
 // Join adds the player behind p. Before anything else, p receives RoomJoined with its id in the room.
@@ -87,6 +102,15 @@ func (r *Room) SetViewport(ctx context.Context, p Peer, vp Viewport) error {
 	return r.a.Post(ctx, func() {
 		if u := r.s.byPeer[p]; u != nil {
 			r.s.setViewport(u, vp)
+		}
+	})
+}
+
+func (r *Room) SetViewerOrigin(ctx context.Context, p Peer, pos Position) error {
+	return r.a.Post(ctx, func() {
+		if u := r.s.byPeer[p]; u != nil && u.budget != nil {
+			u.budget.origin = pos
+			u.budget.hasOrigin = true
 		}
 	})
 }
@@ -151,7 +175,7 @@ func (r *Room) MapEdited(ctx context.Context, announce MapEdit, areas []Area, lo
 	})
 }
 
-// Stats is a consistent snapshot of a room, for metrics and tests.
+// Stats is a consistent snapshot of a live room for metrics and room listings. It errors after Stop.
 type Stats struct {
 	Users, Groups, Zones int
 }
@@ -175,6 +199,8 @@ func (r *Room) Stats(ctx context.Context) (Stats, error) {
 type state struct {
 	url         string
 	cfg         Config
+	groupGauge  metrics.GroupGauge
+	after       func(time.Duration, func()) func()
 	users       map[int32]*user
 	byPeer      map[Peer]*user
 	countUUID   map[string]int
@@ -226,27 +252,31 @@ func newState(url string, cfg Config) *state {
 }
 
 type user struct {
-	id           int32
-	peer         Peer
-	uuid, tabID  string
-	name         string
-	ip           string
-	textures     []Texture
-	companion    *Texture
-	visitCardURL string
-	chatID       *string
-	status       AvailabilityStatus
-	pos          Position
-	outline      *uint32
-	say          *Say
-	vars         map[string]string // public variables, copy-on-write: a UserView may share it
-	group        *group
-	zone         *zone
-	listened     map[zoneKey]*zone
-	areas        []string // the counted areas it is in
-	tags         []string
-	following    *user
-	followers    map[*user]struct{}
+	id              int32
+	peer            Peer
+	uuid, tabID     string
+	name            string
+	ip              string
+	textures        []Texture
+	companion       *Texture
+	visitCardURL    string
+	chatID          *string
+	status          AvailabilityStatus
+	pos             Position
+	moveVersion     uint64
+	budget          *viewerBudgetState
+	outline         *uint32
+	say             *Say
+	vars            map[string]string // public variables, copy-on-write: a UserView may share it
+	group           *group
+	zone            *zone
+	listened        map[zoneKey]*zone
+	viewportRect    zoneRect
+	hasViewportRect bool
+	areas           []string // the counted areas it is in
+	tags            []string
+	following       *user
+	followers       map[*user]struct{}
 }
 
 func (u *user) view() UserView {
@@ -286,6 +316,9 @@ func (s *state) join(p Peer, req JoinRequest) {
 		companion: req.Companion, visitCardURL: req.VisitCardURL, chatID: req.ChatID, status: req.Status,
 		pos: req.Position, listened: map[zoneKey]*zone{},
 	}
+	if s.cfg.Viewers.Enabled {
+		u.budget = newViewerBudgetState()
+	}
 	u.tags = req.Tags
 	stored := make([]Variable, 0, len(req.PlayerVariables))
 	for _, v := range req.PlayerVariables {
@@ -320,6 +353,7 @@ func (s *state) join(p Peer, req JoinRequest) {
 }
 
 func (s *state) leave(u *user) {
+	s.closeViewerBudget(u)
 	s.stopFollowing(u)
 	if u.group != nil {
 		s.leaveGroup(u)
@@ -350,6 +384,8 @@ func (s *state) leave(u *user) {
 		s.gcZone(l)
 	}
 	u.listened = nil
+	u.viewportRect = zoneRect{}
+	u.hasViewportRect = false
 	s.untrack(u)
 	s.toWatchers(MemberLeft{UUID: u.uuid})
 }
@@ -357,6 +393,11 @@ func (s *state) leave(u *user) {
 func (s *state) move(u *user, pos Position) {
 	old := u.zone
 	u.pos = pos
+	u.moveVersion++
+	if u.budget != nil {
+		u.budget.origin = pos
+		u.budget.hasOrigin = true
+	}
 	s.userIndex.set(u, float64(pos.X), float64(pos.Y))
 	if k := userZoneKey(pos); k != old.key {
 		nz := s.zone(k)

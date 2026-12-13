@@ -71,6 +71,36 @@ func (r *Room) SetAreaVariable(ctx context.Context, p Peer, v AreaVariable, tags
 	})
 }
 
+// UserInAnyArea reports whether p's current position lies inside any of areaIDs.
+func (r *Room) UserInAnyArea(ctx context.Context, p Peer, areaIDs []string) (bool, error) {
+	if len(areaIDs) == 0 {
+		return false, nil
+	}
+	ch := make(chan bool, 1)
+	if err := r.a.Post(ctx, func() {
+		u := r.s.byPeer[p]
+		if u == nil {
+			ch <- false
+			return
+		}
+		for _, id := range areaIDs {
+			if a := r.s.area(id); a != nil && a.contains(u.pos) {
+				ch <- true
+				return
+			}
+		}
+		ch <- false
+	}); err != nil {
+		return false, err
+	}
+	select {
+	case inside := <-ch:
+		return inside, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 // MapChanged tells the connections that the map file was replaced (they must reload) or deleted (they leave).
 func (r *Room) MapChanged(ctx context.Context, deleted bool) error {
 	return r.a.Post(ctx, func() {
