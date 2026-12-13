@@ -127,3 +127,25 @@ func TestTheFrontGetsNoUploaderURL(t *testing.T) {
 		t.Fatalf("the front env still announces an uploader: %s", b)
 	}
 }
+
+// ONBOARDING_START_DELAY is in window.env, 30 s unless set; ONBOARDING_URL is not (it goes in the map details).
+func TestTheOnboardingSettings(t *testing.T) {
+	c, err := parse(map[string]string{"SECRET_KEY": "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := envMap(t, c.FrontEnv); env["ONBOARDING_START_DELAY"] != float64(30) || c.OnboardingURL != "" {
+		t.Fatalf("defaults: %v %q", env["ONBOARDING_START_DELAY"], c.OnboardingURL)
+	}
+	c, err = parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_START_DELAY": "5", "ONBOARDING_URL": "/onboarding.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := envMap(t, c.FrontEnv)
+	if env["ONBOARDING_START_DELAY"] != float64(5) || c.OnboardingURL != "/onboarding.json" {
+		t.Fatalf("set: %v %q", env["ONBOARDING_START_DELAY"], c.OnboardingURL)
+	}
+	if _, ok := env["ONBOARDING_URL"]; ok {
+		t.Fatal("ONBOARDING_URL is not a front variable")
+	}
+}

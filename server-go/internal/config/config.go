@@ -112,6 +112,8 @@ type Config struct {
 	EnableSay                        bool
 	EnableIssueReport                bool
 	EnableTutorial                   bool
+	OnboardingStartDelay             int    // ONBOARDING_START_DELAY, in seconds
+	OnboardingURL                    string // ONBOARDING_URL: the onboarding JSON of a self-hosted install
 	MatrixEnabled                    bool
 	GoogleDrivePickerClientID        string
 	RecordingConfigured              bool
@@ -275,6 +277,8 @@ type vars struct {
 	OPIDTagsClaim                    string  `env:"OPID_TAGS_CLAIM"`
 	OPIDUsernameClaim                string  `env:"OPID_USERNAME_CLAIM"`
 	OPIDWokaNamePolicy               string  `env:"OPID_WOKA_NAME_POLICY"`
+	OnboardingStartDelay             int     `env:"ONBOARDING_START_DELAY" envDefault:"30"`
+	OnboardingURL                    string  `env:"ONBOARDING_URL"`
 	PathPrefix                       string  `env:"PATH_PREFIX"`
 	PlayerVariablesMaxTTL            string  `env:"PLAYER_VARIABLES_MAX_TTL"`
 	PlayURL                          string  `env:"PLAY_URL"`
@@ -497,6 +501,8 @@ func parse(environ map[string]string) (*Config, error) {
 		EnableSay:                        v.EnableSay,
 		EnableIssueReport:                v.EnableIssueReport,
 		EnableTutorial:                   v.EnableTutorial,
+		OnboardingStartDelay:             v.OnboardingStartDelay,
+		OnboardingURL:                    v.OnboardingURL,
 		GoogleDrivePickerClientID:        v.GoogleDrivePickerClientID,
 		ServerName:                       v.ServerName,
 		ServerMotd:                       v.ServerMotd,
@@ -667,6 +673,7 @@ func frontEnv(v *vars, c *Config, environ map[string]string) FrontEnv {
 		ProvideDefaultWokaName:         optional(c.ProvideDefaultWokaName),
 		ProvideDefaultWokaTexture:      optional(c.ProvideDefaultWokaTexture),
 		EnableTutorial:                 c.EnableTutorial,
+		OnboardingStartDelay:           c.OnboardingStartDelay,
 	}
 	return env
 }
@@ -749,6 +756,7 @@ type FrontEnv struct {
 	ProvideDefaultWokaName         *string  `json:"PROVIDE_DEFAULT_WOKA_NAME,omitempty"`
 	ProvideDefaultWokaTexture      *string  `json:"PROVIDE_DEFAULT_WOKA_TEXTURE,omitempty"`
 	EnableTutorial                 bool     `json:"ENABLE_TUTORIAL"`
+	OnboardingStartDelay           int      `json:"ONBOARDING_START_DELAY"`
 }
 
 // bypassApp is BYPASS_APP, else its former name BYPASS_PWA.

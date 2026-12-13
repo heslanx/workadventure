@@ -74,3 +74,18 @@ func TestTheRecordButtonFollowsTheRecordingSetup(t *testing.T) {
 		t.Fatalf("a logged user records once S3 and LiveKit are set: %v %v %v", d.Raw["recording"], anonymous.CanRecord, logged.CanRecord)
 	}
 }
+
+// ONBOARDING_URL reaches the front as the world's onboardingUrl, and is left out when unset (LocalAdmin).
+func TestTheOnboardingURLIsGivenOnlyWhenSet(t *testing.T) {
+	l := local(t)
+	const playURI = "http://play.test/_/global/maps.test/tests/E2E/empty.json"
+	d, _ := l.MapDetails(context.Background(), MapQuery{PlayURI: playURI})
+	if _, ok := d.Raw["onboardingUrl"]; ok {
+		t.Fatalf("no ONBOARDING_URL: no onboardingUrl, got %v", d.Raw["onboardingUrl"])
+	}
+	l.cfg.OnboardingURL = "https://example.com/onboarding.json"
+	d, _ = l.MapDetails(context.Background(), MapQuery{PlayURI: playURI})
+	if d.Raw["onboardingUrl"] != "https://example.com/onboarding.json" {
+		t.Fatalf("got %v", d.Raw["onboardingUrl"])
+	}
+}
