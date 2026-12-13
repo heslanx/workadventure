@@ -1,10 +1,11 @@
-//! Synapse, as the pusher's MatrixProvider uses it: an admin session (MATRIX_ADMIN_USER / MATRIX_ADMIN_PASSWORD on
-//! MATRIX_API_URI) that creates the chat rooms of the map's areas, invites players into them, makes the admins of
-//! the world their moderators, and kicks those who leave.
+//! Synapse, as the pusher's MatrixProvider uses it: an admin session (MATRIX_ADMIN_ACCESS_TOKEN as is, or a login
+//! with MATRIX_ADMIN_USER / MATRIX_ADMIN_PASSWORD on MATRIX_API_URI) that creates the chat rooms of the map's areas,
+//! invites players into them, makes the admins of the world their moderators, and kicks those who leave.
 //!
-//! The admin's access token is shared by every server through Redis (`matrix-admin-access-token:<domain>:<user>`,
+//! A logged-in admin's access token is shared by every server through Redis (`matrix-admin-access-token:<domain>:<user>`,
 //! no expiry), behind a lock (`…-lock:…`, 30 s) so that only one of them logs in; a 401 or `M_UNKNOWN_TOKEN` drops
-//! it and the request is tried once more with a new one.
+//! it and the request is tried once more with a new one. A configured MATRIX_ADMIN_ACCESS_TOKEN is never renewed:
+//! a refusal is an error.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +23,9 @@ pub struct Matrix {
     api: String,
     domain: String,
     user: String,
-    password: String,
+    password: Option<String>,
+    /// MATRIX_ADMIN_ACCESS_TOKEN: takes precedence over the password, sent without logging in, never renewed.
+    configured_token: Option<String>,
     http: reqwest::Client,
     redis: Option<ConnectionManager>,
     token: tokio::sync::Mutex<Option<String>>,
@@ -35,14 +38,21 @@ fn redis_key(domain: &str, user: &str) -> String {
 }
 
 impl Matrix {
-    /// None unless MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_ADMIN_PASSWORD and MATRIX_DOMAIN are set.
+    /// None unless MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_DOMAIN and MATRIX_ADMIN_PASSWORD or
+    /// MATRIX_ADMIN_ACCESS_TOKEN are set.
     pub fn from_config(config: &Config, http: reqwest::Client) -> Option<Arc<Self>> {
         let get = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
+        let password = get("MATRIX_ADMIN_PASSWORD");
+        let configured_token = get("MATRIX_ADMIN_ACCESS_TOKEN");
+        if password.is_none() && configured_token.is_none() {
+            return None;
+        }
         Some(Arc::new(Self {
             api: format!("{}/", get("MATRIX_API_URI")?.trim_end_matches('/')),
             domain: get("MATRIX_DOMAIN")?,
             user: get("MATRIX_ADMIN_USER")?,
-            password: get("MATRIX_ADMIN_PASSWORD")?,
+            password,
+            configured_token,
             http,
             redis: crate::redis_store::connect(config, None),
             token: Default::default(),
@@ -57,7 +67,8 @@ impl Matrix {
     }
 
     async fn login(&self) -> Result<String, String> {
-        let body = json!({"type": "m.login.password", "user": self.user, "password": self.password});
+        let password = self.password.as_deref().ok_or("MATRIX_ADMIN_PASSWORD is not set")?;
+        let body = json!({"type": "m.login.password", "user": self.user, "password": password});
         let r = self.http.post(format!("{}_matrix/client/r0/login", self.api)).json(&body).send().await;
         let v: Value = r.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
         match v["access_token"].as_str() {
@@ -66,8 +77,11 @@ impl Matrix {
         }
     }
 
-    /// The admin's token: this process's, Redis's, or a new login under the lock.
+    /// The admin's token: the configured one, this process's, Redis's, or a new login under the lock.
     async fn access_token(&self) -> Result<String, String> {
+        if let Some(t) = &self.configured_token {
+            return Ok(t.clone());
+        }
         let mut mine = self.token.lock().await;
         if let Some(t) = mine.as_ref() {
             return Ok(t.clone());
@@ -130,7 +144,7 @@ impl Matrix {
         }
     }
 
-    /// An authenticated call; a refused token is replaced once. The answer's body, or an error with its status.
+    /// An authenticated call; a refused token is replaced once, unless it is the configured one. The answer's body, or an error with its status.
     async fn call(
         &self,
         method: reqwest::Method,
@@ -147,7 +161,12 @@ impl Matrix {
             let r = request.timeout(Duration::from_secs(30)).send().await.map_err(|e| (None, e.to_string()))?;
             let status = r.status().as_u16();
             let v: Value = r.json().await.unwrap_or(Value::Null);
-            if (status == 401 || v["errcode"] == "M_UNKNOWN_TOKEN") && !retried {
+            let refused = status == 401 || v["errcode"] == "M_UNKNOWN_TOKEN";
+            if refused && self.configured_token.is_some() {
+                tracing::error!(
+                    "The Matrix admin access token (MATRIX_ADMIN_ACCESS_TOKEN) was rejected: it was revoked or is invalid. Issue a new one and redeploy."
+                );
+            } else if refused && !retried {
                 retried = true;
                 self.invalidate(&token).await;
                 continue;
@@ -407,5 +426,76 @@ mod tests {
                 .is_none()
         );
         assert!(room_property(&json!({"id": "p1", "type": "matrixRoomPropertyData", "displayName": ""})).is_none());
+    }
+
+    /// A fake Synapse answering every call (401 `M_UNKNOWN_TOKEN` when `refuse`), and the log of (path, Authorization).
+    async fn fake_synapse(refuse: bool) -> (String, Arc<parking_lot::Mutex<Vec<(String, Option<String>)>>>) {
+        use axum::http::StatusCode;
+        let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let log = log.clone();
+            async move {
+                let auth = req.headers().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let path = req.uri().path().to_owned();
+                log.lock().push((path.clone(), auth));
+                if path == "/_matrix/client/r0/login" {
+                    (StatusCode::OK, axum::Json(json!({"access_token": "pw-token"})))
+                } else if refuse {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({"errcode": "M_UNKNOWN_TOKEN", "error": "Invalid token"})),
+                    )
+                } else {
+                    (StatusCode::OK, axum::Json(json!({})))
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}"), calls)
+    }
+
+    fn matrix(vars: &[(&str, &str)]) -> Option<Arc<Matrix>> {
+        let mut map: std::collections::HashMap<String, String> =
+            vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        map.insert("SECRET_KEY".into(), "s".into());
+        Matrix::from_config(&Config::load(crate::config::Env::new(map)).unwrap(), reqwest::Client::new())
+    }
+
+    #[tokio::test]
+    async fn an_admin_access_token_is_used_as_is_and_never_renewed() {
+        let (uri, calls) = fake_synapse(false).await;
+        let base = [("MATRIX_API_URI", uri.as_str()), ("MATRIX_DOMAIN", "d"), ("MATRIX_ADMIN_USER", "admin")];
+        assert!(matrix(&base).is_none(), "neither a password nor a token");
+
+        let with_both =
+            matrix(&[&base[..], &[("MATRIX_ADMIN_PASSWORD", "pw"), ("MATRIX_ADMIN_ACCESS_TOKEN", "tok")]].concat());
+        with_both.unwrap().kick("@u:d", "!room:d").await.unwrap();
+        let seen = calls.lock().clone();
+        assert!(
+            !seen.is_empty()
+                && seen.iter().all(|(p, a)| p != "/_matrix/client/r0/login" && a.as_deref() == Some("Bearer tok")),
+            "{seen:?}"
+        );
+
+        let (uri, calls) = fake_synapse(true).await;
+        let base = [("MATRIX_API_URI", uri.as_str()), ("MATRIX_DOMAIN", "d"), ("MATRIX_ADMIN_USER", "admin")];
+        let revoked = matrix(&[&base[..], &[("MATRIX_ADMIN_ACCESS_TOKEN", "revoked")]].concat()).unwrap();
+        let err = revoked.kick("@u:d", "!room:d").await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        assert_eq!(calls.lock().len(), 1, "no login, no second try: {:?}", calls.lock());
+
+        let (uri, calls) = fake_synapse(false).await;
+        let base = [("MATRIX_API_URI", uri.as_str()), ("MATRIX_DOMAIN", "d"), ("MATRIX_ADMIN_USER", "admin")];
+        matrix(&[&base[..], &[("MATRIX_ADMIN_PASSWORD", "pw")]].concat())
+            .unwrap()
+            .kick("@u:d", "!room:d")
+            .await
+            .unwrap();
+        let seen = calls.lock().clone();
+        assert_eq!(seen[0].0, "/_matrix/client/r0/login", "{seen:?}");
+        assert!(seen[1..].iter().all(|(_, a)| a.as_deref() == Some("Bearer pw-token")), "{seen:?}");
     }
 }
