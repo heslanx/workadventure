@@ -320,6 +320,21 @@ func TestWrongVersionGetsTheRefreshScreen(t *testing.T) {
 	}
 }
 
+// A resumed connection that is refused (a new pod of another version) numbers its error after the client's last
+// frame: with nonce 1, the client would drop it as a duplicate and stay on a dead connection.
+func TestARefusedResumeNumbersItsErrorAfterTheClientsLastFrame(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial("alice", "never-seen", url.Values{"version": {"old"}, "lastReceivedNonce": {"41"}})
+	c.lastReceived = 41 // recv checks that the error comes as nonce 42
+	direct, _, err := c.recv(2 * time.Second)
+	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "NEW_VERSION" {
+		t.Fatalf("got %v %v", direct, err)
+	}
+	if _, _, err := c.recv(2 * time.Second); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("expected a normal close after the error, got %v", err)
+	}
+}
+
 func TestClosingTheTabFreesTheRoom(t *testing.T) {
 	h := newHarness(t)
 	alice := h.dial("alice", "c-alice", nil)
