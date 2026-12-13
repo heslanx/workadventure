@@ -8,23 +8,65 @@ use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint};
 use wa_core::geometry::{Direction, Position, Viewport};
 use wa_core::room::{Group, User};
-use wa_core::space::SpaceUser;
+use wa_core::space::{ClientField, ClientPatch, SpaceUser, SpaceUserField};
+use wa_core::space_state::StateQuery;
 use wa_core::user::{Availability, DetailsChange, PlayerVariable, Say, Texture};
 use wa_proto::messages as pb;
 
-use crate::outbox::Frame;
+use crate::outbox::{Frame, Sub, SubCue};
 
 // ------------------------------------------------------------------ frames
 
-/// A `SubMessage` as a `BatchMessage.payload` entry (field 2): tag, length, body.
-pub fn sub(message: pb::sub_message::Message) -> Frame {
+/// Writes a `BatchMessage.payload` entry: field 2's tag, length, and `SubMessage` body.
+pub(crate) fn sub_entry(message: pb::sub_message::Message) -> Sub {
+    let (kind, cue) = sub_metadata(&message);
     let sub = pb::SubMessage { message: Some(message) };
     let len = sub.encoded_len();
     let mut buf = BytesMut::with_capacity(1 + encoded_len_varint(len as u64) + len);
     encode_key(2, WireType::LengthDelimited, &mut buf);
     encode_varint(len as u64, &mut buf);
     sub.encode_raw(&mut buf);
-    Frame::Sub(buf.freeze())
+    Sub::new(buf.freeze(), kind, cue)
+}
+
+pub fn sub(message: pb::sub_message::Message) -> Frame {
+    Frame::Sub(sub_entry(message))
+}
+
+fn sub_metadata(message: &pb::sub_message::Message) -> (&'static str, SubCue) {
+    use pb::sub_message::Message as M;
+    match message {
+        M::UserMovedMessage(m) => (
+            "userMovedMessage",
+            if m.position.as_ref().is_some_and(|position| !position.moving) { SubCue::Urgent } else { SubCue::Plain },
+        ),
+        M::GroupUpdateMessage(m) => ("groupUpdateMessage", SubCue::GroupUpdate(m.group_id)),
+        M::GroupDeleteMessage(m) => ("groupDeleteMessage", SubCue::GroupBoundary(m.group_id)),
+        M::UserJoinedMessage(_) => ("userJoinedMessage", SubCue::Plain),
+        M::UserLeftMessage(_) => ("userLeftMessage", SubCue::Urgent),
+        M::ItemEventMessage(_) => ("itemEventMessage", SubCue::Plain),
+        M::EmoteEventMessage(_) => ("emoteEventMessage", SubCue::Plain),
+        M::VariableMessage(_) => ("variableMessage", SubCue::Plain),
+        M::ErrorMessage(_) => ("errorMessage", SubCue::Plain),
+        M::PlayerDetailsUpdatedMessage(_) => ("playerDetailsUpdatedMessage", SubCue::Plain),
+        M::PingMessage(_) => ("pingMessage", SubCue::Plain),
+        M::EditMapCommandMessage(_) => ("editMapCommandMessage", SubCue::Plain),
+        M::AddSpaceUserMessage(_) => ("addSpaceUserMessage", SubCue::Plain),
+        M::UpdateSpaceUserMessage(_) => ("updateSpaceUserMessage", SubCue::Plain),
+        M::RemoveSpaceUserMessage(_) => ("removeSpaceUserMessage", SubCue::Plain),
+        M::ReceivedEventMessage(_) => ("receivedEventMessage", SubCue::Plain),
+        M::UpdateSpaceMetadataMessage(_) => ("updateSpaceMetadataMessage", SubCue::Plain),
+        M::GroupUsersUpdateMessage(m) => ("groupUsersUpdateMessage", SubCue::GroupBoundary(m.group_id)),
+        M::KickOffMessage(_) => ("kickOffMessage", SubCue::Plain),
+        M::PublicEvent(_) => ("publicEvent", SubCue::Plain),
+        M::PrivateEvent(_) => ("privateEvent", SubCue::Plain),
+        M::SpaceDestroyedMessage(_) => ("spaceDestroyedMessage", SubCue::Plain),
+        M::InitSpaceUsersMessage(_) => ("initSpaceUsersMessage", SubCue::Plain),
+        M::AreaPropertyVariableMessage(_) => ("areaPropertyVariableMessage", SubCue::Plain),
+        M::DuplicateUserConnectedMessage(_) => ("duplicateUserConnectedMessage", SubCue::Plain),
+        M::EntityMessage(_) => ("entityMessage", SubCue::Plain),
+        M::SpaceStatePatchMessage(_) => ("spaceStatePatchMessage", SubCue::Plain),
+    }
 }
 
 /// A top-level `ServerToClientMessage`.
@@ -42,8 +84,8 @@ pub fn answer_error(id: i32, message: impl Into<String>) -> Frame {
 
 /// `PusherToFrontWebSocketMessage{nonce, message: ServerToClientMessage{batchMessage{event: "", payload}}}` from
 /// pre-encoded payload entries, written straight into the frame: the entries are copied once per recipient.
-pub fn batch_envelope(nonce: u32, entries: &[Bytes]) -> Bytes {
-    let batch_len: usize = entries.iter().map(Bytes::len).sum();
+pub fn batch_envelope(nonce: u32, entries: &[Sub]) -> Bytes {
+    let batch_len: usize = entries.iter().map(|entry| entry.bytes.len()).sum();
     let body_len = 1 + encoded_len_varint(batch_len as u64) + batch_len;
     let mut buf = BytesMut::with_capacity(body_len + 12);
     encode_key(1, WireType::Varint, &mut buf);
@@ -52,8 +94,8 @@ pub fn batch_envelope(nonce: u32, entries: &[Bytes]) -> Bytes {
     encode_varint(body_len as u64, &mut buf);
     encode_key(1, WireType::LengthDelimited, &mut buf);
     encode_varint(batch_len as u64, &mut buf);
-    for e in entries {
-        buf.put_slice(e);
+    for entry in entries {
+        buf.put_slice(&entry.bytes);
     }
     buf.freeze()
 }
@@ -69,11 +111,8 @@ pub fn envelope(nonce: u32, server_to_client: &[u8]) -> Bytes {
     buf.freeze()
 }
 
-pub fn ping_entry() -> Bytes {
-    match sub(pb::sub_message::Message::PingMessage(pb::PingMessage {})) {
-        Frame::Sub(b) => b,
-        Frame::Direct(_) => unreachable!("sub() builds a Sub"),
-    }
+pub fn ping_entry() -> Sub {
+    sub_entry(pb::sub_message::Message::PingMessage(pb::PingMessage {}))
 }
 
 // ------------------------------------------------------------------ core <-> protobuf
@@ -224,18 +263,59 @@ pub fn space_user_to(u: &SpaceUser) -> pb::SpaceUser {
     }
 }
 
-/// The client-updatable fields of a SpaceUser sent by a client.
-pub fn space_user_update_from(u: &pb::SpaceUser) -> SpaceUser {
-    SpaceUser {
-        camera_state: u.camera_state,
-        microphone_state: u.microphone_state,
-        screen_sharing_state: u.screen_sharing_state,
-        megaphone_state: u.megaphone_state,
-        attendees_state: u.attendees_state,
-        cpu_limited: u.cpu_limited,
-        camera_held: u.camera_held,
-        microphone_held: u.microphone_held,
-        ..SpaceUser::default()
+pub fn client_update_from(user: &pb::SpaceUser, paths: &[String]) -> (ClientPatch, Vec<String>) {
+    let mut fields = Vec::new();
+    let mut rejected = Vec::new();
+    for path in paths {
+        let Some(field) = ClientField::from_path(path) else {
+            rejected.push(path.clone());
+            continue;
+        };
+        let value = match field {
+            ClientField::MicrophoneState => user.microphone_state,
+            ClientField::CameraState => user.camera_state,
+            ClientField::ScreenSharingState => user.screen_sharing_state,
+            ClientField::MegaphoneState => user.megaphone_state,
+            ClientField::AttendeesState => user.attendees_state,
+            ClientField::CpuLimited => user.cpu_limited,
+            ClientField::CameraHeld => user.camera_held,
+            ClientField::MicrophoneHeld => user.microphone_held,
+        };
+        fields.push((field, value));
+    }
+    (ClientPatch::new(fields), rejected)
+}
+
+pub fn space_user_update(
+    space_name: String,
+    user: &SpaceUser,
+    fields: &[SpaceUserField],
+) -> pb::UpdateSpaceUserPusherToFrontMessage {
+    let mut masked = pb::SpaceUser { space_user_id: user.space_user_id.clone(), ..Default::default() };
+    for field in fields {
+        match field {
+            SpaceUserField::Availability => masked.availability_status = user.availability.0,
+            SpaceUserField::ChatId => masked.chat_id.clone_from(&user.chat_id),
+            SpaceUserField::ShowVoiceIndicator => masked.show_voice_indicator = user.show_voice_indicator,
+            SpaceUserField::CharacterTextures => masked.character_textures = textures_to(&user.textures),
+            SpaceUserField::Client(ClientField::MicrophoneState) => masked.microphone_state = user.microphone_state,
+            SpaceUserField::Client(ClientField::CameraState) => masked.camera_state = user.camera_state,
+            SpaceUserField::Client(ClientField::ScreenSharingState) => {
+                masked.screen_sharing_state = user.screen_sharing_state;
+            }
+            SpaceUserField::Client(ClientField::MegaphoneState) => masked.megaphone_state = user.megaphone_state,
+            SpaceUserField::Client(ClientField::AttendeesState) => masked.attendees_state = user.attendees_state,
+            SpaceUserField::Client(ClientField::CpuLimited) => masked.cpu_limited = user.cpu_limited,
+            SpaceUserField::Client(ClientField::CameraHeld) => masked.camera_held = user.camera_held,
+            SpaceUserField::Client(ClientField::MicrophoneHeld) => masked.microphone_held = user.microphone_held,
+        }
+    }
+    pb::UpdateSpaceUserPusherToFrontMessage {
+        space_name,
+        user: Some(masked),
+        update_mask: Some(prost_types::FieldMask {
+            paths: fields.iter().map(|field| field.path().to_owned()).collect(),
+        }),
     }
 }
 
@@ -378,18 +458,47 @@ pub fn edit_from(m: &pb::edit_map_message::Message) -> Option<wa_core::wam::Edit
     })
 }
 
+/// The protobuf query, in core terms. Recording needs a configured recorder, which this server does not have:
+/// the pusher refuses it before the back (canRecord).
+pub(crate) fn state_query(query: Option<pb::space_state_query::Query>) -> Result<StateQuery, &'static str> {
+    use pb::space_state_query::Query as Q;
+    Ok(match query.ok_or("SpaceStateQuery has no query")? {
+        Q::RaiseHand(q) => StateQuery::RaiseHand(q.raised),
+        Q::LowerHand(q) => StateQuery::LowerHand(q.target_space_user_id),
+        Q::GiveFloor(q) => StateQuery::GiveFloor(q.target_space_user_id),
+        Q::RevokeFloor(q) => StateQuery::RevokeFloor(q.target_space_user_id),
+        Q::StartRecording(_) | Q::StopRecording(_) => return Err("You are not allowed to record"),
+        Q::CreatePoll(q) => StateQuery::CreatePoll {
+            question: q.question,
+            kind: q.kind,
+            answers: q.answers,
+            max_selections: q.max_selections,
+        },
+        Q::VotePoll(q) => StateQuery::VotePoll { poll_id: q.poll_id, answer_ids: q.answer_ids },
+        Q::ClosePoll(q) => StateQuery::ClosePoll { poll_id: q.poll_id, closing_message: q.closing_message },
+        Q::DeletePoll(q) => StateQuery::DeletePoll(q.poll_id),
+        Q::AskQuestion(q) => StateQuery::AskQuestion(q.body),
+        Q::UpvoteQuestion(q) => StateQuery::UpvoteQuestion { question_id: q.question_id, upvoted: q.upvoted },
+        Q::AnswerQuestion(q) => StateQuery::AnswerQuestion(q.question_id),
+        Q::DeleteQuestion(q) => StateQuery::DeleteQuestion(q.question_id),
+        Q::SetKind(q) => StateQuery::SetKind(q.kind),
+        // Screen annotations (master efb70df99d): not ported yet, refused explicitly rather than half-applied.
+        Q::SetScreenAnnotationOthersAllowed(_)
+        | Q::UpsertScreenAnnotation(_)
+        | Q::RemoveScreenAnnotation(_)
+        | Q::ClearScreenAnnotations(_) => return Err("Screen annotations are not supported by this server yet"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_hand_built_batch_decodes_like_a_prost_one() {
-        let entries: Vec<Bytes> = [1, 2]
+        let entries: Vec<Sub> = [1, 2]
             .into_iter()
-            .map(|id| match sub(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })) {
-                Frame::Sub(b) => b,
-                Frame::Direct(_) => unreachable!(),
-            })
+            .map(|id| sub_entry(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })))
             .collect();
         let frame = batch_envelope(7, &entries);
         let decoded = pb::PusherToFrontWebSocketMessage::decode(frame).unwrap();
@@ -406,12 +515,149 @@ mod tests {
     }
 
     #[test]
+    fn sub_metadata_marks_urgent_moves_and_group_state_boundaries() {
+        let moving = sub_entry(pb::sub_message::Message::UserMovedMessage(pb::UserMovedMessage {
+            user_id: 1,
+            position: Some(pb::PositionMessage { moving: true, ..Default::default() }),
+        }));
+        assert_eq!(moving.kind, "userMovedMessage");
+        assert_eq!(moving.cue, SubCue::Plain);
+
+        let stopped = sub_entry(pb::sub_message::Message::UserMovedMessage(pb::UserMovedMessage {
+            user_id: 1,
+            position: Some(pb::PositionMessage { moving: false, ..Default::default() }),
+        }));
+        assert_eq!(stopped.kind, "userMovedMessage");
+        assert_eq!(stopped.cue, SubCue::Urgent);
+
+        let left = sub_entry(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: 1 }));
+        assert_eq!(left.cue, SubCue::Urgent);
+
+        let update = sub_entry(pb::sub_message::Message::GroupUpdateMessage(pb::GroupUpdateMessage {
+            group_id: 42,
+            ..Default::default()
+        }));
+        assert_eq!(update.kind, "groupUpdateMessage");
+        assert_eq!(update.cue, SubCue::GroupUpdate(42));
+
+        let deleted = sub_entry(pb::sub_message::Message::GroupDeleteMessage(pb::GroupDeleteMessage { group_id: 42 }));
+        let members = sub_entry(pb::sub_message::Message::GroupUsersUpdateMessage(pb::GroupUsersUpdateMessage {
+            group_id: 42,
+            user_ids: Vec::new(),
+        }));
+        assert_eq!(deleted.cue, SubCue::GroupBoundary(42));
+        assert_eq!(members.cue, SubCue::GroupBoundary(42));
+    }
+
+    #[test]
+    fn space_user_update_projects_only_masked_fields_and_always_keeps_the_id() {
+        let user = SpaceUser {
+            space_user_id: "room_7".into(),
+            name: "Alice".into(),
+            play_uri: "https://play/room".into(),
+            color: "#123456".into(),
+            textures: vec![Texture { id: "hat".into(), url: "/hat.png".into() }],
+            is_logged: true,
+            availability: Availability::ONLINE,
+            room_name: Some("room".into()),
+            visit_card_url: Some("/card".into()),
+            tags: vec!["admin".into()],
+            camera_state: true,
+            microphone_state: true,
+            screen_sharing_state: true,
+            megaphone_state: true,
+            uuid: "uuid".into(),
+            chat_id: Some("chat".into()),
+            show_voice_indicator: true,
+            attendees_state: true,
+            cpu_limited: true,
+            camera_held: true,
+            microphone_held: true,
+        };
+
+        for field in SpaceUserField::ALL {
+            let update = space_user_update("meeting".into(), &user, &[field]);
+            assert_eq!(update.space_name, "meeting");
+            assert_eq!(update.update_mask.unwrap().paths, [field.path()]);
+            let actual = update.user.unwrap();
+            let mut expected = pb::SpaceUser { space_user_id: user.space_user_id.clone(), ..Default::default() };
+            match field {
+                SpaceUserField::Availability => expected.availability_status = user.availability.0,
+                SpaceUserField::ChatId => expected.chat_id.clone_from(&user.chat_id),
+                SpaceUserField::ShowVoiceIndicator => expected.show_voice_indicator = user.show_voice_indicator,
+                SpaceUserField::CharacterTextures => expected.character_textures = textures_to(&user.textures),
+                SpaceUserField::Client(ClientField::MicrophoneState) => {
+                    expected.microphone_state = user.microphone_state
+                }
+                SpaceUserField::Client(ClientField::CameraState) => expected.camera_state = user.camera_state,
+                SpaceUserField::Client(ClientField::ScreenSharingState) => {
+                    expected.screen_sharing_state = user.screen_sharing_state;
+                }
+                SpaceUserField::Client(ClientField::MegaphoneState) => expected.megaphone_state = user.megaphone_state,
+                SpaceUserField::Client(ClientField::AttendeesState) => expected.attendees_state = user.attendees_state,
+                SpaceUserField::Client(ClientField::CpuLimited) => expected.cpu_limited = user.cpu_limited,
+                SpaceUserField::Client(ClientField::CameraHeld) => expected.camera_held = user.camera_held,
+                SpaceUserField::Client(ClientField::MicrophoneHeld) => expected.microphone_held = user.microphone_held,
+            }
+            assert_eq!(actual, expected, "only {} should be projected", field.path());
+        }
+
+        let empty = space_user_update("meeting".into(), &user, &[]);
+        assert_eq!(empty.update_mask.unwrap().paths, Vec::<String>::new());
+        assert_eq!(empty.user.unwrap(), pb::SpaceUser { space_user_id: user.space_user_id, ..Default::default() });
+    }
+
+    #[test]
+    fn client_space_updates_apply_all_writable_fields_and_report_rejected_paths() {
+        let sent = pb::SpaceUser {
+            camera_state: true,
+            microphone_state: true,
+            screen_sharing_state: true,
+            megaphone_state: true,
+            attendees_state: true,
+            cpu_limited: true,
+            camera_held: true,
+            microphone_held: true,
+            name: "forged name".into(),
+            availability_status: Availability::BUSY.0,
+            ..Default::default()
+        };
+        let paths = [
+            "microphoneState",
+            "cameraState",
+            "screenSharingState",
+            "megaphoneState",
+            "attendeesState",
+            "cpuLimited",
+            "cameraHeld",
+            "microphoneHeld",
+            "availabilityStatus",
+            "name",
+            "unknownField",
+        ]
+        .map(str::to_owned);
+        let (patch, rejected) = client_update_from(&sent, &paths);
+
+        assert_eq!(
+            patch.iter().collect::<Vec<_>>(),
+            [
+                (ClientField::MicrophoneState, true),
+                (ClientField::CameraState, true),
+                (ClientField::ScreenSharingState, true),
+                (ClientField::MegaphoneState, true),
+                (ClientField::AttendeesState, true),
+                (ClientField::CpuLimited, true),
+                (ClientField::CameraHeld, true),
+                (ClientField::MicrophoneHeld, true),
+            ]
+        );
+        assert_eq!(rejected, ["availabilityStatus", "name", "unknownField"]);
+    }
+
+    #[test]
     fn a_batch_written_into_its_envelope_is_the_envelope_of_the_batch() {
-        let entries: Vec<Bytes> = (0..200)
-            .map(|id| match sub(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })) {
-                Frame::Sub(b) => b,
-                Frame::Direct(_) => unreachable!(),
-            })
+        let entries: Vec<Sub> = (0..200)
+            .map(|id| sub_entry(pb::sub_message::Message::UserLeftMessage(pb::UserLeftMessage { user_id: id })))
             .collect();
         let body = pb::ServerToClientMessage {
             message: Some(pb::server_to_client_message::Message::BatchMessage(pb::BatchMessage {
@@ -430,7 +676,36 @@ mod tests {
     #[test]
     fn the_devices_a_status_holds_off_cross_the_wire_both_ways() {
         let sent = pb::SpaceUser { camera_held: true, microphone_held: true, ..Default::default() };
-        let user = space_user_update_from(&sent);
+        let (patch, rejected) = client_update_from(&sent, &["cameraHeld".into(), "microphoneHeld".into()]);
+        assert!(rejected.is_empty());
+        let mut user = SpaceUser {
+            space_user_id: "r_1".into(),
+            name: "Alice".into(),
+            play_uri: "https://play/room".into(),
+            color: "#123456".into(),
+            textures: Vec::new(),
+            is_logged: true,
+            availability: Availability::ONLINE,
+            room_name: None,
+            visit_card_url: None,
+            tags: Vec::new(),
+            camera_state: false,
+            microphone_state: false,
+            screen_sharing_state: false,
+            megaphone_state: false,
+            uuid: "u".into(),
+            chat_id: None,
+            show_voice_indicator: false,
+            attendees_state: false,
+            cpu_limited: false,
+            camera_held: false,
+            microphone_held: false,
+        };
+        let applied = user.apply_client_update(&patch);
+        assert_eq!(
+            applied,
+            [SpaceUserField::Client(ClientField::CameraHeld), SpaceUserField::Client(ClientField::MicrophoneHeld)]
+        );
         assert!(user.camera_held && user.microphone_held);
         let back = space_user_to(&user);
         assert!(back.camera_held && back.microphone_held);

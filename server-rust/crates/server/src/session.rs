@@ -2,7 +2,7 @@
 //! CLIENT_DISCONNECTION_RETENTION_MS and be resumed by a new transport (`connectionId` + `lastReceivedNonce`).
 //!
 //! Tasks of a session:
-//! - one **writer** per session: drains the outbox, groups SubMessages into 100 ms batches, numbers frames
+//! - one **writer** per session: drains the outbox, groups SubMessages into batches, numbers frames
 //!   (nonces), keeps them in the bounded resume store and writes them to the current transport;
 //! - one **logic** task per session (`logic.rs`): handles client messages one at a time, in order;
 //! - one **reader** per transport: decodes envelopes, drops replayed nonces, feeds the logic task.
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use bytes::Bytes;
-use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -24,20 +24,31 @@ use wa_proto::messages as pb;
 
 use crate::budget::Budget;
 use crate::metrics::METRICS;
-use crate::outbox::{CloseReason, Frame, Limits, Outbox};
+use crate::outbox::{BatchTiming, CloseReason, Frame, Limits, Outbox, Sub};
 use crate::resume::{ResumeLimits, ResumeStore};
 use crate::wire;
 
 /// Close code after which the front opens a fresh connection (WS_CLOSE_CODE_SESSION_DESTROYED).
 pub const CLOSE_SESSION_DESTROYED: u16 = 4000;
-const BATCH_WINDOW: Duration = Duration::from_millis(100);
 const WS_PING_EVERY: Duration = Duration::from_secs(25);
 /// The front reloads the scene when it gets no batched ping for 100 s.
 const APP_PING_EVERY: Duration = Duration::from_secs(80);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const INBOX_CAPACITY: usize = 256;
 
-pub type WsSink = SplitSink<WebSocket, Message>;
+#[derive(Clone, Copy)]
+struct WriterTiming {
+    send_timeout: Duration,
+    ws_ping_every: Duration,
+    app_ping_every: Duration,
+}
+
+impl WriterTiming {
+    const PRODUCTION: Self =
+        Self { send_timeout: SEND_TIMEOUT, ws_ping_every: WS_PING_EVERY, app_ping_every: APP_PING_EVERY };
+}
+
+pub type WsSink = Box<dyn futures_util::Sink<Message, Error = std::io::Error> + Send + Unpin>;
 pub type WsStream = SplitStream<WebSocket>;
 
 /// Who the client is, fixed at upgrade.
@@ -51,7 +62,7 @@ pub struct SessionInfo {
     pub is_logged: bool,
     pub ip_address: String,
     pub tags: Vec<String>,
-    pub textures: Vec<Texture>,
+    pub initial_textures: Vec<Texture>,
     pub companion: Option<Texture>,
     pub visit_card_url: Option<String>,
     pub can_edit: bool,
@@ -72,7 +83,7 @@ pub struct SessionInfo {
 }
 
 enum WriterCmd {
-    Attach { sink: WsSink, last_received: u32, reply: oneshot::Sender<bool> },
+    Attach { sink: WsSink, last_received: u32, reply: oneshot::Sender<Option<u64>> },
     Detach { generation: u64 },
 }
 
@@ -87,7 +98,7 @@ pub struct Session {
     writer: mpsc::Sender<WriterCmd>,
     inbox: mpsc::Sender<pb::ClientToServerMessage>,
     ended: watch::Sender<bool>,
-    retention: Duration,
+    resume_limits: ResumeLimits,
     resume_budget: Arc<Budget>,
 }
 
@@ -107,14 +118,21 @@ pub struct SessionParts {
 impl Session {
     /// Creates a session on its first transport and starts its writer and reader. The caller starts the
     /// logic task with the returned parts.
-    pub fn start(info: SessionInfo, socket: WebSocket, retention: Duration, budgets: &Budgets) -> SessionParts {
+    pub fn start(
+        info: SessionInfo,
+        socket: WebSocket,
+        resume_limits: ResumeLimits,
+        timing: BatchTiming,
+        budgets: &Budgets,
+    ) -> SessionParts {
         let (sink, stream) = socket.split();
+        let sink: WsSink = Box::new(sink.sink_map_err(std::io::Error::other));
         let (writer_tx, writer_rx) = mpsc::channel(4);
         let (inbox_tx, inbox_rx) = mpsc::channel(INBOX_CAPACITY);
         let (ended_tx, ended_rx) = watch::channel(false);
         let session = Arc::new(Session {
             info,
-            outbox: Outbox::new(Limits::default(), budgets.outboxes.clone()),
+            outbox: Outbox::new(Limits::default(), budgets.outboxes.clone(), timing),
             user_id: OnceLock::new(),
             joined_at: OnceLock::new(),
             last_client_nonce: AtomicU32::new(0),
@@ -122,11 +140,10 @@ impl Session {
             writer: writer_tx,
             inbox: inbox_tx,
             ended: ended_tx,
-            retention,
+            resume_limits,
             resume_budget: budgets.resume.clone(),
         });
-        METRICS.nb_sockets.inc();
-        tokio::spawn(writer(session.clone(), sink, writer_rx));
+        tokio::spawn(writer(session.clone(), sink, writer_rx, WriterTiming::PRODUCTION));
         tokio::spawn(reader(session.clone(), stream, 0));
         SessionParts { session, inbox: inbox_rx, ended: ended_rx }
     }
@@ -155,8 +172,8 @@ impl Session {
         let _ = self.outbox.push(frame);
     }
 
-    pub fn push_move(&self, mover: i32, bytes: Bytes) {
-        let _ = self.outbox.push_move(mover, bytes);
+    pub fn push_move(&self, mover: i32, sub: Sub) {
+        let _ = self.outbox.push_move(mover, sub);
     }
 
     /// Ends the session from the server side: the client is told to start over.
@@ -177,14 +194,12 @@ impl Session {
     /// transport is then closed with 1008 and the front opens a fresh connection.
     pub async fn resume(self: &Arc<Self>, socket: WebSocket, last_received: u32) -> bool {
         let (sink, stream) = socket.split();
+        let sink: WsSink = Box::new(sink.sink_map_err(std::io::Error::other));
         let (reply, answer) = oneshot::channel();
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         if self.writer.send(WriterCmd::Attach { sink, last_received, reply }).await.is_err() {
             return false;
         }
-        if answer.await != Ok(true) {
-            return false;
-        }
+        let Ok(Some(generation)) = answer.await else { return false };
         tokio::spawn(reader(self.clone(), stream, generation));
         true
     }
@@ -194,14 +209,14 @@ impl Session {
             return; // An old transport, already replaced.
         }
         let final_close = matches!(code, Some(1000 | 1001 | CLOSE_SESSION_DESTROYED));
-        if final_close || self.info.connection_id.is_none() || self.retention.is_zero() {
+        if final_close || self.info.connection_id.is_none() || self.resume_limits.retention.is_zero() {
             self.end();
             return;
         }
         let _ = self.writer.try_send(WriterCmd::Detach { generation });
         let session = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(session.retention).await;
+            tokio::time::sleep(session.resume_limits.retention).await;
             if session.generation.load(Ordering::SeqCst) == generation {
                 session.end();
             }
@@ -209,77 +224,117 @@ impl Session {
     }
 }
 
-async fn send_frame(sink: &mut Option<WsSink>, frame: Bytes) {
-    let Some(s) = sink else { return };
-    match timeout(SEND_TIMEOUT, s.send(Message::Binary(frame))).await {
-        Ok(Ok(())) => METRICS.ws_frames_sent.inc(),
-        // The transport is gone or stuck: the reader (or the retention timer) decides what happens next.
-        _ => *sink = None,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendOutcome {
+    Sent,
+    Failed,
+    TimedOut,
+}
+
+async fn bounded_send(sink: &mut Option<WsSink>, message: Message, send_timeout: Duration) -> SendOutcome {
+    let Some(s) = sink else { return SendOutcome::Failed };
+    match timeout(send_timeout, s.send(message)).await {
+        Ok(Ok(())) => SendOutcome::Sent,
+        Ok(Err(_)) => {
+            *sink = None;
+            SendOutcome::Failed
+        }
+        Err(_) => {
+            *sink = None;
+            SendOutcome::TimedOut
+        }
     }
 }
 
-async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiver<WriterCmd>) {
+async fn send_frame(session: &Session, sink: &mut Option<WsSink>, frame: Bytes, send_timeout: Duration) {
+    match bounded_send(sink, Message::Binary(frame), send_timeout).await {
+        SendOutcome::Sent => METRICS.ws_frames_sent.inc(),
+        SendOutcome::Failed => {}
+        SendOutcome::TimedOut => session.end(),
+    }
+}
+
+fn spawn_close(sink: WsSink, code: u16, reason: &'static str, send_timeout: Duration) {
+    tokio::spawn(async move {
+        let mut sink = Some(sink);
+        let _ = bounded_send(&mut sink, close(code, reason), send_timeout).await;
+    });
+}
+
+async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiver<WriterCmd>, timing: WriterTiming) {
     let mut sink = Some(first);
     let mut nonce: u32 = 0;
-    let mut store = ResumeStore::new(
-        ResumeLimits { retention: session.retention, max_frames: 2000, max_bytes: 4 * 1024 * 1024 },
-        session.resume_budget.clone(),
-    );
-    let mut ws_ping = tokio::time::interval_at(Instant::now() + WS_PING_EVERY, WS_PING_EVERY);
-    let mut app_ping = tokio::time::interval_at(Instant::now() + APP_PING_EVERY, APP_PING_EVERY);
-    let mut subs: Vec<Bytes> = Vec::new();
+    let mut store = ResumeStore::new(session.resume_limits, session.resume_budget.clone());
+    let mut ws_ping = tokio::time::interval_at(Instant::now() + timing.ws_ping_every, timing.ws_ping_every);
+    let mut app_ping = tokio::time::interval_at(Instant::now() + timing.app_ping_every, timing.app_ping_every);
+    let mut subs: Vec<Sub> = Vec::new();
 
     let closed = loop {
-        tokio::select! {
-            biased;
-            Some(cmd) = commands.recv() => {
-                match cmd {
-                    WriterCmd::Attach { sink: new, last_received, reply } => {
-                        if !store.can_resume_after(last_received, std::time::Instant::now()) {
-                            let mut new = new;
-                            let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
-                            let _ = reply.send(false);
-                            continue;
-                        }
-                        if let Some(mut old) = sink.replace(new) {
-                            let _ = old.send(close(1008, "Replaced by a reconnected socket")).await;
-                        }
-                        let _ = reply.send(true);
-                        let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
-                        for frame in missed {
-                            send_frame(&mut sink, frame).await;
-                        }
-                    }
-                    WriterCmd::Detach { generation } => {
-                        if session.generation.load(Ordering::SeqCst) == generation {
-                            sink = None;
-                        }
-                    }
+        if !session.outbox.has_direct() && !session.outbox.is_closed() {
+            let deadline = session.outbox.deadline().map(Instant::from_std);
+            let wait_deadline = async {
+                match deadline {
+                    Some(deadline) => sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
                 }
-                continue;
-            }
-            _ = ws_ping.tick() => {
-                if let Some(s) = &mut sink && s.send(Message::Ping(Bytes::new())).await.is_err() {
-                    sink = None;
-                }
-                continue;
-            }
-            _ = app_ping.tick() => {
-                subs.push(wire::ping_entry());
-            }
-            _ = session.outbox.wait() => {
-                // Batch window: wait for more SubMessages unless something must go out now.
-                if !session.outbox.has_direct() && !session.outbox.is_closed() {
-                    let deadline = Instant::now() + BATCH_WINDOW;
-                    loop {
-                        tokio::select! {
-                            _ = sleep_until(deadline) => break,
-                            _ = session.outbox.wait() => {
-                                if session.outbox.has_direct() || session.outbox.is_closed() { break; }
+            };
+            tokio::pin!(wait_deadline);
+            tokio::select! {
+                biased;
+                Some(cmd) = commands.recv() => {
+                    match cmd {
+                        WriterCmd::Attach { sink: new, last_received, reply } => {
+                            if !store.can_resume_after(last_received, std::time::Instant::now()) {
+                                spawn_close(
+                                    new,
+                                    1008,
+                                    "Cannot replace socket: server is missing messages to replay",
+                                    timing.send_timeout,
+                                );
+                                let _ = reply.send(None);
+                                continue;
+                            }
+                            let generation = session.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                            if let Some(previous) = sink.replace(new) {
+                                spawn_close(
+                                    previous,
+                                    1008,
+                                    "Replaced by a reconnected socket",
+                                    timing.send_timeout,
+                                );
+                            }
+                            let _ = reply.send(Some(generation));
+                            let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
+                            for frame in missed {
+                                send_frame(&session, &mut sink, frame, timing.send_timeout).await;
+                            }
+                        }
+                        WriterCmd::Detach { generation } => {
+                            if session.generation.load(Ordering::SeqCst) == generation {
+                                sink = None;
                             }
                         }
                     }
+                    continue;
                 }
+                _ = ws_ping.tick() => {
+                    if bounded_send(&mut sink, Message::Ping(Bytes::new()), timing.send_timeout).await
+                        == SendOutcome::TimedOut
+                    {
+                        session.end();
+                    }
+                    continue;
+                }
+                _ = app_ping.tick() => {
+                    let _ = session.outbox.push(Frame::Sub(wire::ping_entry()));
+                    continue;
+                }
+                _ = session.outbox.wait() => {
+                    if !session.outbox.has_direct() && !session.outbox.is_closed() {
+                        continue;
+                    }
+                }
+                _ = wait_deadline => {}
             }
         }
 
@@ -289,23 +344,27 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                 Frame::Sub(entry) => subs.push(entry),
                 Frame::Direct(body) => {
                     if !subs.is_empty() {
+                        let entries = std::mem::take(&mut subs);
+                        METRICS.record_sub_messages(&entries);
                         nonce += 1;
-                        let env = wire::batch_envelope(nonce, &std::mem::take(&mut subs));
+                        let env = wire::batch_envelope(nonce, &entries);
                         store.add(nonce, env.clone(), std::time::Instant::now());
-                        send_frame(&mut sink, env).await;
+                        send_frame(&session, &mut sink, env, timing.send_timeout).await;
                     }
                     nonce += 1;
                     let env = wire::envelope(nonce, &body);
                     store.add(nonce, env.clone(), std::time::Instant::now());
-                    send_frame(&mut sink, env).await;
+                    send_frame(&session, &mut sink, env, timing.send_timeout).await;
                 }
             }
         }
         if !subs.is_empty() {
+            let entries = std::mem::take(&mut subs);
+            METRICS.record_sub_messages(&entries);
             nonce += 1;
-            let env = wire::batch_envelope(nonce, &std::mem::take(&mut subs));
+            let env = wire::batch_envelope(nonce, &entries);
             store.add(nonce, env.clone(), std::time::Instant::now());
-            send_frame(&mut sink, env).await;
+            send_frame(&session, &mut sink, env, timing.send_timeout).await;
         }
         if let Some(reason) = drained.closed {
             break reason;
@@ -316,10 +375,10 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
         METRICS.slow_consumers.inc();
         tracing::warn!(user = %session.info.user_uuid, "closing a slow consumer");
     }
-    if let Some(mut s) = sink {
-        let _ = timeout(SEND_TIMEOUT, s.send(close(CLOSE_SESSION_DESTROYED, "Session ended"))).await;
+    if let Some(s) = sink {
+        let mut closing = Some(s);
+        let _ = bounded_send(&mut closing, close(CLOSE_SESSION_DESTROYED, "Session ended"), timing.send_timeout).await;
     }
-    METRICS.nb_sockets.dec();
     let _ = session.ended.send(true);
 }
 
@@ -374,11 +433,12 @@ fn session_idle_timer() -> Duration {
 }
 
 /// Upgrades that are refused still get a WebSocket: one message, then a normal close (the front reads the
-/// reason from the message).
-pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Message) {
+/// reason from the message). Resumed connections carry `(lastReceivedNonce ?? 0) + 1` so the client does
+/// not drop the error frame as a duplicate.
+pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Message, nonce: u32) {
     let mut socket = socket;
     let body = pb::ServerToClientMessage { message: Some(message) }.encode_to_vec();
-    let _ = socket.send(Message::Binary(wire::envelope(1, &body))).await;
+    let _ = socket.send(Message::Binary(wire::envelope(nonce, &body))).await;
     let _ = socket.send(close(1000, "Error message sent")).await;
 }
 
@@ -386,4 +446,271 @@ pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Me
 pub async fn refuse(socket: WebSocket, code: u16, reason: &'static str) {
     let mut socket = socket;
     let _ = socket.send(close(code, reason)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct StuckSink;
+
+    impl futures_util::Sink<Message> for StuckSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stuck_frame_send_ends_the_session() {
+        let outboxes = Arc::new(Budget::new(usize::MAX));
+        let resume_budget = Arc::new(Budget::new(usize::MAX));
+        let (writer, _) = mpsc::channel(1);
+        let (inbox, _) = mpsc::channel(1);
+        let (ended, _) = watch::channel(false);
+        let session = Session {
+            info: SessionInfo::default(),
+            outbox: Outbox::new(Limits::default(), outboxes, BatchTiming::DEFAULT),
+            user_id: OnceLock::new(),
+            joined_at: OnceLock::new(),
+            last_client_nonce: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+            writer,
+            inbox,
+            ended,
+            resume_limits: ResumeLimits { retention: Duration::ZERO, max_frames: None, max_bytes: None },
+            resume_budget,
+        };
+        let mut sink = Some(Box::new(StuckSink) as WsSink);
+        send_frame(&session, &mut sink, Bytes::from_static(b"frame"), Duration::from_millis(5)).await;
+        assert!(sink.is_none());
+        assert!(session.outbox.is_closed());
+    }
+
+    struct RecordingSink {
+        messages: mpsc::UnboundedSender<Message>,
+    }
+
+    impl futures_util::Sink<Message> for RecordingSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            self.messages.send(item).map_err(std::io::Error::other)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct BlockingCloseSink {
+        started: Option<oneshot::Sender<()>>,
+    }
+
+    impl futures_util::Sink<Message> for BlockingCloseSink {
+        type Error = std::io::Error;
+
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if matches!(item, Message::Close(_))
+                && let Some(started) = self.get_mut().started.take()
+            {
+                let _ = started.send(());
+            }
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    fn test_session(batch_timing: BatchTiming) -> (Arc<Session>, mpsc::Receiver<WriterCmd>, watch::Receiver<bool>) {
+        let outboxes = Arc::new(Budget::new(usize::MAX));
+        let resume_budget = Arc::new(Budget::new(usize::MAX));
+        let (writer_tx, writer_rx) = mpsc::channel(4);
+        let (inbox, _) = mpsc::channel(1);
+        let (ended, ended_rx) = watch::channel(false);
+        let session = Arc::new(Session {
+            info: SessionInfo::default(),
+            outbox: Outbox::new(Limits::default(), outboxes, batch_timing),
+            user_id: OnceLock::new(),
+            joined_at: OnceLock::new(),
+            last_client_nonce: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+            writer: writer_tx,
+            inbox,
+            ended,
+            resume_limits: ResumeLimits { retention: Duration::from_secs(30), max_frames: None, max_bytes: None },
+            resume_budget,
+        });
+        (session, writer_rx, ended_rx)
+    }
+
+    fn recording_sink() -> (WsSink, mpsc::UnboundedReceiver<Message>) {
+        let (messages, received) = mpsc::unbounded_channel();
+        (Box::new(RecordingSink { messages }), received)
+    }
+
+    fn short_timing() -> WriterTiming {
+        WriterTiming {
+            send_timeout: Duration::from_millis(5),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_secs(3600),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stuck_replacement_close_is_bounded_and_stale_detach_keeps_the_new_sink() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (close_started, started) = oneshot::channel();
+        let old_sink: WsSink = Box::new(BlockingCloseSink { started: Some(close_started) });
+        let (new_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), old_sink, commands, short_timing()));
+
+        let (reply, attached) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: new_sink, last_received: 0, reply }).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(100), started).await.unwrap().unwrap();
+        session.writer.send(WriterCmd::Detach { generation: 0 }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(100), attached).await.unwrap().unwrap(), Some(1));
+        assert_eq!(session.generation.load(Ordering::SeqCst), 1);
+
+        session.push(Frame::Direct(Bytes::from_static(b"after-attach")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(100), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stuck_resume_refusal_close_does_not_end_the_existing_session() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (initial_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), initial_sink, commands, short_timing()));
+
+        let (reply, refused) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: Box::new(StuckSink), last_received: 1, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(100), refused).await.unwrap().unwrap(), None);
+        assert!(!session.is_ended());
+
+        session.push(Frame::Direct(Bytes::from_static(b"existing-socket")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(100), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stuck_websocket_ping_ends_the_session() {
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let timing = WriterTiming {
+            send_timeout: Duration::from_millis(5),
+            ws_ping_every: Duration::from_millis(5),
+            app_ping_every: Duration::from_secs(3600),
+        };
+        tokio::spawn(writer(session.clone(), Box::new(StuckSink), commands, timing));
+
+        tokio::time::timeout(Duration::from_millis(200), ended.changed()).await.unwrap().unwrap();
+        assert!(session.is_ended());
+    }
+
+    #[tokio::test]
+    async fn app_ping_does_not_flush_an_open_batch_before_its_deadline() {
+        let batch_timing = BatchTiming::new(100, 0);
+        let (session, commands, mut ended) = test_session(batch_timing);
+        let (sink, mut writes) = recording_sink();
+        session.push(Frame::Sub(wire::ping_entry()));
+        let timing = WriterTiming {
+            send_timeout: Duration::from_millis(50),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_millis(5),
+        };
+        tokio::spawn(writer(session.clone(), sink, commands, timing));
+
+        assert!(tokio::time::timeout(Duration::from_millis(30), writes.recv()).await.is_err());
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(200), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stuck_replacement_and_refusal_closes_do_not_block_writer_loop() {
+        let long_timing = WriterTiming {
+            send_timeout: Duration::from_secs(10),
+            ws_ping_every: Duration::from_secs(3600),
+            app_ping_every: Duration::from_secs(3600),
+        };
+
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (close_started, started) = oneshot::channel();
+        let old_sink: WsSink = Box::new(BlockingCloseSink { started: Some(close_started) });
+        let (new_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), old_sink, commands, long_timing));
+
+        let (reply, attached) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: new_sink, last_received: 0, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(50), attached).await.unwrap().unwrap(), Some(1));
+        tokio::time::timeout(Duration::from_millis(50), started).await.unwrap().unwrap();
+
+        session.push(Frame::Direct(Bytes::from_static(b"after-attach")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(50), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+
+        let (session, commands, mut ended) = test_session(BatchTiming::DEFAULT);
+        let (initial_sink, mut writes) = recording_sink();
+        tokio::spawn(writer(session.clone(), initial_sink, commands, long_timing));
+
+        let (reply, refused) = oneshot::channel();
+        session.writer.send(WriterCmd::Attach { sink: Box::new(StuckSink), last_received: 1, reply }).await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(50), refused).await.unwrap().unwrap(), None);
+
+        session.push(Frame::Direct(Bytes::from_static(b"existing-socket")));
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_millis(50), writes.recv()).await.unwrap().unwrap(),
+            Message::Binary(_)
+        ));
+        session.end();
+        tokio::time::timeout(Duration::from_millis(100), ended.changed()).await.unwrap().unwrap();
+    }
 }

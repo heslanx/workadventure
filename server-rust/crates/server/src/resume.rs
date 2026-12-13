@@ -17,8 +17,8 @@ use crate::budget::Budget;
 #[derive(Debug, Clone, Copy)]
 pub struct ResumeLimits {
     pub retention: Duration,
-    pub max_frames: usize,
-    pub max_bytes: usize,
+    pub max_frames: Option<usize>,
+    pub max_bytes: Option<usize>,
 }
 
 pub struct ResumeStore {
@@ -46,8 +46,9 @@ impl ResumeStore {
     fn prune(&mut self, now: Instant) {
         while let Some((_, frame, at)) = self.frames.front() {
             let too_old = now.duration_since(*at) > self.limits.retention;
-            let too_big = self.frames.len() > self.limits.max_frames || self.bytes > self.limits.max_bytes;
-            if !too_old && !too_big && !self.budget.exceeded() {
+            let too_many_frames = self.limits.max_frames.is_some_and(|limit| self.frames.len() > limit);
+            let too_many_bytes = self.limits.max_bytes.is_some_and(|limit| self.bytes > limit);
+            if !too_old && !too_many_frames && !too_many_bytes && !self.budget.exceeded() {
                 break;
             }
             self.bytes -= frame.len();
@@ -88,7 +89,7 @@ mod tests {
     use super::*;
 
     fn limits() -> ResumeLimits {
-        ResumeLimits { retention: Duration::from_secs(30), max_frames: 3, max_bytes: 100 }
+        ResumeLimits { retention: Duration::from_secs(30), max_frames: Some(3), max_bytes: Some(100) }
     }
 
     fn store() -> ResumeStore {
@@ -99,7 +100,7 @@ mod tests {
     fn the_shared_budget_evicts_the_busy_store_and_is_given_back() {
         let now = Instant::now();
         let budget = Arc::new(Budget::new(50));
-        let big = ResumeLimits { max_bytes: 1000, max_frames: 1000, ..limits() };
+        let big = ResumeLimits { max_bytes: Some(1000), max_frames: Some(1000), ..limits() };
         let mut quiet = ResumeStore::new(big, budget.clone());
         quiet.add(1, Bytes::from(vec![0; 20]), now);
         let mut busy = ResumeStore::new(big, budget.clone());
@@ -122,6 +123,31 @@ mod tests {
         }
         assert!(s.can_resume_after(1, now));
         assert_eq!(s.after(1).map(|b| b[0]).collect::<Vec<_>>(), vec![2, 3]);
+    }
+
+    #[test]
+    fn an_unlimited_frame_cap_keeps_all_frames() {
+        let now = Instant::now();
+        let unlimited_frames = ResumeLimits { max_frames: None, max_bytes: Some(100), ..limits() };
+        let mut store = ResumeStore::new(unlimited_frames, Arc::new(Budget::new(usize::MAX)));
+        for nonce in 1..=5 {
+            store.add(nonce, Bytes::from_static(b"x"), now);
+        }
+
+        assert_eq!(store.bytes(), 5);
+        assert!(store.can_resume_after(0, now));
+    }
+
+    #[test]
+    fn an_unlimited_byte_cap_keeps_all_frames() {
+        let now = Instant::now();
+        let unlimited_bytes = ResumeLimits { max_frames: Some(100), max_bytes: None, ..limits() };
+        let mut store = ResumeStore::new(unlimited_bytes, Arc::new(Budget::new(usize::MAX)));
+        store.add(1, Bytes::from(vec![0; 60]), now);
+        store.add(2, Bytes::from(vec![0; 60]), now);
+
+        assert_eq!(store.bytes(), 120);
+        assert!(store.can_resume_after(0, now));
     }
 
     #[test]
