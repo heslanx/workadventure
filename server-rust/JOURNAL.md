@@ -764,3 +764,22 @@ train de s'arrêter. Une fois sur deux : arrêt du TS, pas un défaut Rust. Ni r
 | avant | 54,5 | 261,6 | 37,7 | 193,7 |
 | après | 48,0 | 236,2 | 34,2 | 171,4 |
 | écart | −12 % | −10 % | −9 % | −12 % |
+
+## 13/12 — parité avec master après la fusion (`689660be9`)
+
+**Périmètre :** les changements TS de master depuis `88682525d` dans le pusher, le back, map-storage et `libs/messages`,
+portés là où ils changent le comportement du serveur. Le reste est front (Svelte/Phaser, calendrier, schéma
+d'onboarding) ou déjà garanti : voir §11 de PARITY.md.
+
+- **Matrix (`003064ecb`) :** `MATRIX_ADMIN_ACCESS_TOKEN` est envoyé tel quel, sans login ni jeton partagé en Redis ; un
+  refus est journalisé et n'est pas réessayé. Test contre un faux Synapse : le jeton seul, le jeton refusé (un appel, pas
+  de login), le mot de passe seul.
+- **Reprise refusée (`38b4ad27e`) :** une reprise sur une session non retenue passe maintenant les contrôles (version,
+  jeton, accès) avant le 1008. Une erreur part avec le nonce `lastReceivedNonce + 1` ; avant, le client reprenant
+  l'aurait jetée comme doublon. Test WebSocket réel : nonce 1 sans reprise, 14 après `lastReceivedNonce=13`.
+- **Onboarding et app (`90ad89600`, `fc1c267bb`) :** `BYPASS_APP` (repli sur `BYPASS_PWA`) et
+  `ONBOARDING_START_DELAY` dans `window.env` ; `bypassApp` et `onboardingUrl` dans le `/map` local, sans `metatags`.
+- **Catalogue analytics :** 7 événements front ajoutés (185 noms). Le générateur demande les `node_modules` du dépôt,
+  absents de ce worktree : le JSON est vérifié contre `AnalyticsEventCatalog.ts` (noms, ordre, sources).
+- **Sans code :** `684321def` (jamais porté), `f3e1909ac` (textures jamais fusionnées, pas de pushers), `7d42675e7`
+  (rendu seul).
