@@ -163,3 +163,22 @@ func TestAMatrixAdminAccessTokenEnablesTheChatWithoutAPassword(t *testing.T) {
 		t.Fatalf("a token alone: %v %v %+v", err, c.MatrixEnabled, c.Matrix)
 	}
 }
+
+// BYPASS_APP, when set, wins over its former name BYPASS_PWA, which is still read alone.
+func TestBypassAppFallsBackToBypassPWA(t *testing.T) {
+	for _, tc := range []struct {
+		environ map[string]string
+		want    bool
+	}{
+		{map[string]string{}, false},
+		{map[string]string{"BYPASS_PWA": "true"}, true},
+		{map[string]string{"BYPASS_APP": "true"}, true},
+		{map[string]string{"BYPASS_APP": "false", "BYPASS_PWA": "true"}, false},
+	} {
+		tc.environ["SECRET_KEY"] = "s"
+		c, err := parse(tc.environ)
+		if err != nil || c.BypassApp != tc.want || envMap(t, c.FrontEnv)["BYPASS_APP"] != tc.want {
+			t.Fatalf("%v: %v %v", tc.environ, err, c.BypassApp)
+		}
+	}
+}
