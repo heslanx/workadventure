@@ -58,6 +58,9 @@ pub struct Options {
     pub availability: i32,
     /// A token to present instead of an anonymous one (tests sign their own, with tags).
     pub token: Option<String>,
+    /// Stable WebSocket identities for lifecycle tests; omitted values are generated per connection.
+    pub tab_id: Option<String>,
+    pub connection_id: Option<String>,
 }
 
 /// `POST /anonymLogin`, without an HTTP client crate: one request on a raw socket.
@@ -123,6 +126,8 @@ impl Bot {
             Some(t) => t.clone(),
             None => anonymous_token(&o.server).await?,
         };
+        let tab_id = o.tab_id.unwrap_or_else(uuid);
+        let connection_id = o.connection_id.unwrap_or_else(uuid);
         let query = {
             let mut q = form_urlencoded::Serializer::new(String::new());
             q.append_pair("roomId", &o.room_url)
@@ -132,8 +137,8 @@ impl Bot {
                 .append_pair("roomName", "")
                 .append_pair("cameraState", "false")
                 .append_pair("microphoneState", "false")
-                .append_pair("tabId", &uuid())
-                .append_pair("connectionId", &uuid());
+                .append_pair("tabId", &tab_id)
+                .append_pair("connectionId", &connection_id);
             q.finish()
         };
         let url = format!("{}/ws/room?{query}", o.server.replacen("http", "ws", 1));

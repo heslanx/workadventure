@@ -1,13 +1,28 @@
 //! Behaviour of a room, ported from back/tests (GameRoom, PositionNotifier) and the pusher's Zone rules.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use wa_core::geometry::{Position, Viewport};
-use wa_core::room::{Clock, Event, JoinRequest, Room, RoomConfig, Sink, UserId};
-use wa_core::user::{Availability, DetailsChange, Profile};
+use wa_core::room::{Clock, Event, GroupId, JoinRequest, Room, RoomConfig, Sink, UserId};
+use wa_core::user::{AVATAR_VARIABLE, Availability, AvatarTextures, DetailsChange, PlayerVariable, Profile, Texture};
+use wa_core::viewer_budget::ViewerLimits;
 
 struct FixedClock;
 impl Clock for FixedClock {
     fn now_ms(&self) -> u64 {
         1000
+    }
+}
+
+struct MutableClock(Arc<AtomicU64>);
+impl Clock for MutableClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -45,12 +60,93 @@ impl Log {
     }
 }
 
+struct AvatarJoined {
+    recipients: Vec<UserId>,
+    user_id: UserId,
+    textures: Vec<Texture>,
+    variables: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct AvatarLog {
+    details: Vec<(Vec<UserId>, UserId, Option<PlayerVariable>)>,
+    joined: Vec<AvatarJoined>,
+}
+
+impl Sink for AvatarLog {
+    fn emit(&mut self, recipients: &[UserId], event: Event<'_>) {
+        let mut recipients = recipients.to_vec();
+        recipients.sort_unstable();
+        match event {
+            Event::DetailsUpdated(id, change) => self.details.push((recipients, id, change.variable.clone())),
+            Event::UserJoined(user) => self.joined.push(AvatarJoined {
+                recipients,
+                user_id: user.id,
+                textures: user.profile.textures.clone(),
+                variables: user.appearance.variables.clone(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct GroupUpdateRecord {
+    id: GroupId,
+    users: Vec<UserId>,
+    x: f64,
+    y: f64,
+    locked: bool,
+}
+
+#[derive(Default)]
+struct GroupUpdateLog(Vec<(Vec<UserId>, GroupUpdateRecord)>);
+
+impl Sink for GroupUpdateLog {
+    fn emit(&mut self, recipients: &[UserId], event: Event<'_>) {
+        let Event::GroupUpdated(group) = event else { return };
+        let mut recipients = recipients.to_vec();
+        recipients.sort_unstable();
+        self.0.push((
+            recipients,
+            GroupUpdateRecord {
+                id: group.id,
+                users: group.users.clone(),
+                x: group.x,
+                y: group.y,
+                locked: group.locked,
+            },
+        ));
+    }
+}
+
+fn join_request(uuid: &str, position: Position, availability: Availability, viewport: Viewport) -> JoinRequest {
+    JoinRequest {
+        profile: Profile { uuid: uuid.into(), name: uuid.into(), ..Profile::default() },
+        position,
+        availability,
+        viewport,
+        variables: Default::default(),
+    }
+}
+
 fn room() -> Room {
     Room::new("http://play/_/global/maps/map.json", RoomConfig::default(), Box::new(FixedClock))
 }
 
+fn room_with_budget(full: u64, scene: u64) -> (Room, Arc<AtomicU64>) {
+    let now = Arc::new(AtomicU64::new(5000));
+    let config = RoomConfig { viewer_budget: Some(ViewerLimits::new(full, scene)), ..RoomConfig::default() };
+    let room = Room::new("http://play/_/global/maps/map.json", config, Box::new(MutableClock(now.clone())));
+    (room, now)
+}
+
 fn at(x: i32, y: i32) -> Position {
     Position { x, y, ..Position::default() }
+}
+
+fn moving_at(x: i32, y: i32, moving: bool) -> Position {
+    Position { x, y, moving, ..Position::default() }
 }
 
 fn screen() -> Viewport {
@@ -73,6 +169,190 @@ fn join_with(room: &mut Room, log: &mut Log, uuid: &str, pos: Position, a: Avail
         log,
     )
     .user_id
+}
+
+#[test]
+fn viewer_budget_admits_nearest_peers_after_zone_enumeration() {
+    let (mut room, _) = room_with_budget(1, 1);
+    let mut log = Log::default();
+    let viewer = join(&mut room, &mut log, "viewer", at(1000, 500));
+    log.take();
+
+    let left = join(&mut room, &mut log, "left", at(350, 500));
+    let center = join(&mut room, &mut log, "center", at(500, 500));
+    let right = join(&mut room, &mut log, "right", at(650, 500));
+    assert!(!log.for_user(viewer).iter().any(|event| event.starts_with("userJoined")));
+
+    log.take();
+    room.set_viewer_origin(viewer, (350, 500));
+    room.tick_viewer_budgets(&mut log);
+    let seen = log.for_user(viewer);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0], format!("userJoined {left}"), "the explicit origin outranks viewport center");
+    assert!(!seen.contains(&format!("userJoined {center}").as_str()));
+
+    log.take();
+    room.leave(right, &mut log);
+    assert!(!log.for_user(viewer).contains(&format!("userLeft {right}").as_str()));
+}
+
+#[test]
+fn viewer_budget_filters_moves_flushes_the_latest_position_and_sends_stops_and_leaves() {
+    let (mut room, now) = room_with_budget(1, 2);
+    let mut log = Log::default();
+    let viewer = join(&mut room, &mut log, "viewer", at(1000, 500));
+    let full = join(&mut room, &mut log, "full", at(500, 500));
+    let reduced = join(&mut room, &mut log, "reduced", moving_at(650, 500, true));
+    log.take();
+
+    room.tick_viewer_budgets(&mut log);
+    assert_eq!(
+        log.for_user(viewer),
+        vec![format!("userJoined {full}"), format!("userJoined {reduced}"), format!("userMoved {reduced} 650,500")]
+    );
+
+    log.take();
+    room.move_user(full, moving_at(510, 500, true), &mut log);
+    assert_eq!(log.for_user(viewer), vec![format!("userMoved {full} 510,500")]);
+
+    log.take();
+    room.move_user(reduced, moving_at(660, 500, true), &mut log);
+    room.move_user(reduced, moving_at(670, 500, true), &mut log);
+    assert!(!log.for_user(viewer).iter().any(|event| event.starts_with(&format!("userMoved {reduced}"))));
+
+    let latest = format!("userMoved {reduced} 670,500");
+    let mut flushed = false;
+    for _ in 0..32 {
+        let Some(deadline) = room.viewer_budget_deadline_ms() else { break };
+        now.store(deadline.max(now.load(Ordering::SeqCst)), Ordering::SeqCst);
+        room.tick_viewer_budgets(&mut log);
+        if log.for_user(viewer).contains(&latest.as_str()) {
+            flushed = true;
+            break;
+        }
+    }
+    assert!(flushed, "the second periodic rank tick flushes the latest reduced move");
+    assert_eq!(log.for_user(viewer).iter().filter(|event| **event == latest).count(), 1);
+
+    log.take();
+    room.move_user(reduced, moving_at(680, 500, true), &mut log);
+    room.move_user(reduced, moving_at(680, 500, false), &mut log);
+    assert_eq!(log.for_user(viewer), vec![format!("userMoved {reduced} 680,500")]);
+    log.take();
+    for _ in 0..32 {
+        let Some(deadline) = room.viewer_budget_deadline_ms() else { break };
+        now.store(deadline.max(now.load(Ordering::SeqCst)), Ordering::SeqCst);
+        room.tick_viewer_budgets(&mut log);
+    }
+    assert!(!log.for_user(viewer).contains(&format!("userMoved {reduced} 680,500").as_str()));
+
+    log.take();
+    room.leave(reduced, &mut log);
+    assert_eq!(log.for_user(viewer), vec![format!("userLeft {reduced}")]);
+}
+
+#[test]
+fn avatar_updates_store_the_public_variable_and_refresh_snapshots_at_the_utf16_limit() {
+    let mut room = room();
+    let mut log = AvatarLog::default();
+    let target = join(&mut room, &mut Log::default(), "target", at(100, 100));
+    let viewer = join(&mut room, &mut Log::default(), "viewer", at(130, 100));
+
+    let empty = AvatarTextures::new(vec![Texture { id: "x".into(), url: String::new() }]).unwrap();
+    let empty_length = empty.to_json().encode_utf16().count();
+    let url = "x".repeat(16_384 - empty_length);
+    let at_limit = AvatarTextures::new(vec![Texture { id: "x".into(), url }]).unwrap();
+    let value = at_limit.to_json();
+    assert_eq!(value.encode_utf16().count(), 16_384);
+    let expected_textures = at_limit.as_slice().to_vec();
+
+    room.update_avatar(target, at_limit, &mut log);
+
+    assert_eq!(room.user(target).unwrap().appearance.variables[AVATAR_VARIABLE], value);
+    assert_eq!(room.user(target).unwrap().profile.textures, expected_textures);
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [viewer]);
+    assert_eq!(log.details[0].1, target);
+    let variable = log.details[0].2.as_ref().unwrap();
+    assert_eq!(variable.name, AVATAR_VARIABLE);
+    assert_eq!(variable.value, value);
+    assert!(variable.public);
+    assert!(!variable.persist);
+    assert_eq!(variable.ttl, None);
+    assert_eq!(variable.scope, 0);
+    assert_eq!(log.joined.len(), 1);
+    assert_eq!(log.joined[0].recipients, [viewer]);
+    assert_eq!(log.joined[0].user_id, target);
+    assert_eq!(log.joined[0].textures, expected_textures);
+    assert_eq!(log.joined[0].variables.get(AVATAR_VARIABLE), Some(&value));
+
+    log = AvatarLog::default();
+    let too_long =
+        AvatarTextures::new(vec![Texture { id: "x".into(), url: "x".repeat(16_384 - empty_length + 1) }]).unwrap();
+    let too_long_value = too_long.to_json();
+    assert_eq!(too_long_value.encode_utf16().count(), 16_385);
+
+    room.update_avatar(target, too_long, &mut log);
+
+    assert_eq!(room.user(target).unwrap().appearance.variables[AVATAR_VARIABLE], too_long_value);
+    assert_eq!(room.user(target).unwrap().profile.textures, expected_textures);
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [viewer]);
+    assert_eq!(log.details[0].2.as_ref().unwrap().value, too_long_value);
+    assert!(log.joined.is_empty());
+}
+
+#[test]
+fn avatar_updates_only_reach_viewer_budget_peers_who_already_know_the_user() {
+    let (mut room, _) = room_with_budget(1, 1);
+    let mut log = AvatarLog::default();
+    let target = join(&mut room, &mut Log::default(), "target", at(100, 500));
+    let nearby = join(&mut room, &mut Log::default(), "nearby", at(120, 500));
+    let far = join(&mut room, &mut Log::default(), "far", at(900, 500));
+    let far_peer = join(&mut room, &mut Log::default(), "far-peer", at(880, 500));
+    room.set_viewer_origin(nearby, (120, 500));
+    room.set_viewer_origin(far, (900, 500));
+    room.set_viewer_origin(far_peer, (880, 500));
+    room.tick_viewer_budgets(&mut Log::default());
+
+    room.update_avatar(
+        target,
+        AvatarTextures::new(vec![Texture { id: "hat".into(), url: "/hat.png".into() }]).unwrap(),
+        &mut log,
+    );
+
+    assert_eq!(log.details.len(), 1);
+    assert_eq!(log.details[0].0, [nearby]);
+    assert_eq!(log.details[0].1, target);
+    assert_eq!(log.joined.len(), 1);
+    assert_eq!(log.joined[0].recipients, [nearby]);
+    assert_eq!(log.joined[0].user_id, target);
+    assert!(!log.details[0].0.contains(&far));
+}
+
+#[test]
+fn details_and_emote_updates_only_reach_viewer_budget_peers_who_already_know_the_user() {
+    let (mut room, _) = room_with_budget(1, 1);
+    let mut log = Log::default();
+    let target = join(&mut room, &mut log, "target", at(100, 500));
+    let nearby = join(&mut room, &mut log, "nearby", at(120, 500));
+    let far = join(&mut room, &mut log, "far", at(900, 500));
+    let _far_peer = join(&mut room, &mut log, "far-peer", at(880, 500));
+    room.set_viewer_origin(nearby, (120, 500));
+    room.set_viewer_origin(far, (900, 500));
+    room.set_viewer_origin(_far_peer, (880, 500));
+    room.tick_viewer_budgets(&mut log);
+    log.take();
+
+    room.update_details(
+        target,
+        DetailsChange { availability: Availability::BUSY, ..DetailsChange::default() },
+        &mut log,
+    );
+    assert_eq!(log.take(), vec![(vec![nearby], format!("details {target}"))]);
+
+    room.emote(target, "👋", &mut log);
+    assert_eq!(log.take(), vec![(vec![nearby], format!("emote {target} 👋"))]);
 }
 
 #[test]
@@ -101,6 +381,86 @@ fn two_players_close_to_each_other_form_a_bubble() {
     assert!(log.0.contains(&(vec![b], format!("joinSpace {space}"))));
     assert!(log.0.contains(&(vec![a, b], format!("groupUpdated 1 [{b}, {a}]"))));
     assert_eq!(room.group_count(), 1);
+}
+
+#[test]
+fn position_only_group_changes_are_suppressed_and_late_watchers_get_current_position() {
+    let mut room = room();
+    let mut log = Log::default();
+    let a = join(&mut room, &mut log, "a", at(100, 100));
+    let b = join(&mut room, &mut log, "b", at(130, 100));
+    let group_id = room.user(a).unwrap().group.unwrap();
+    let mut updates = GroupUpdateLog::default();
+
+    room.move_user(b, at(140, 100), &mut updates);
+
+    assert!(updates.0.is_empty(), "current watchers do not receive a position-only group update");
+    assert_eq!((room.group(group_id).unwrap().x, room.group(group_id).unwrap().y), (120.0, 100.0));
+
+    let late = room.join(join_request("late", at(900, 900), Availability::ONLINE, screen()), &mut updates).user_id;
+    assert_eq!(updates.0.len(), 1);
+    assert_eq!(updates.0[0].0, vec![late]);
+    assert_eq!(
+        updates.0[0].1,
+        GroupUpdateRecord { id: group_id, users: vec![b, a], x: 120.0, y: 100.0, locked: false }
+    );
+}
+
+#[test]
+fn group_size_and_lock_changes_notify_but_repeated_lock_is_suppressed() {
+    let mut room = room();
+    let mut log = Log::default();
+    let a = join(&mut room, &mut log, "a", at(100, 100));
+    let b = join(&mut room, &mut log, "b", at(130, 100));
+    let group_id = room.user(a).unwrap().group.unwrap();
+    let mut updates = GroupUpdateLog::default();
+
+    room.lock_group(b, true, &mut updates);
+    assert_eq!(updates.0.len(), 1);
+    assert!(updates.0[0].1.locked);
+
+    updates.0.clear();
+    room.lock_group(b, true, &mut updates);
+    assert!(updates.0.is_empty(), "re-locking an already locked group is a no-op");
+
+    room.lock_group(a, false, &mut updates);
+    assert_eq!(updates.0.len(), 1);
+    assert!(!updates.0[0].1.locked);
+    updates.0.clear();
+
+    let c = room.join(join_request("c", at(115, 120), Availability::ONLINE, screen()), &mut updates).user_id;
+    assert_eq!(room.user(c).unwrap().group, Some(group_id));
+    assert_eq!(updates.0.iter().map(|(_, group)| group.users.len()).collect::<Vec<_>>(), vec![2, 3]);
+    assert_eq!(updates.0[1].1.users, vec![b, a, c]);
+}
+
+#[test]
+fn a_group_zone_change_still_emits_an_update_to_new_zone_watchers() {
+    let mut room = room();
+    let mut log = Log::default();
+    let a = join(&mut room, &mut log, "a", at(300, 100));
+    let b = join(&mut room, &mut log, "b", at(310, 100));
+    let group_id = room.user(a).unwrap().group.unwrap();
+    let right_watcher = room
+        .join(
+            join_request(
+                "right",
+                at(1000, 1000),
+                Availability::ONLINE,
+                Viewport { left: 320, top: 0, right: 639, bottom: 319 },
+            ),
+            &mut log,
+        )
+        .user_id;
+    log.take();
+
+    let mut updates = GroupUpdateLog::default();
+    room.move_user(b, at(340, 100), &mut updates);
+
+    assert_eq!(updates.0.len(), 1);
+    assert!(updates.0[0].0.contains(&right_watcher));
+    assert_eq!(updates.0[0].1.id, group_id);
+    assert_eq!((updates.0[0].1.x, updates.0[0].1.y), (320.0, 100.0));
 }
 
 #[test]
