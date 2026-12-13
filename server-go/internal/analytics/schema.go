@@ -43,7 +43,8 @@ var schemas = func() map[string]eventSchemas {
 	}
 	out := make(map[string]eventSchemas, len(raw))
 	for name, s := range raw {
-		out[name] = eventSchemas{compile(name+".json", s.Properties), compile(name+".open.json", s.OpenProperties)}
+		const base = "https://workadventu.re/schemas/analytics/"
+		out[name] = eventSchemas{compile(base+name+".json", s.Properties), compile(base+name+".open.json", s.OpenProperties)}
 	}
 	return out
 }()
