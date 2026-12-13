@@ -101,7 +101,7 @@ type Config struct {
 	SkipCameraPage                   bool
 	DefaultCameraPrivacySettings     bool
 	DefaultMicrophonePrivacySettings bool
-	BypassPWA                        bool
+	BypassApp                        bool
 	ProvideDefaultWokaName           string
 	ProvideDefaultWokaTexture        string
 	OpidWokaNamePolicy               string
@@ -179,6 +179,7 @@ type vars struct {
 	AutologinURL                     string  `env:"AUTOLOGIN_URL"`
 	BBBSecret                        string  `env:"BBB_SECRET"`
 	BBBURL                           string  `env:"BBB_URL"`
+	BypassApp                        bool    `env:"BYPASS_APP"`
 	BypassPWA                        bool    `env:"BYPASS_PWA"`
 	CacheControl                     string  `env:"CACHE_CONTROL" envDefault:"public, s-max-age=10"`
 	CardsEnabled                     bool    `env:"CARDS_ENABLED"`
@@ -486,7 +487,7 @@ func parse(environ map[string]string) (*Config, error) {
 		SkipCameraPage:                   v.SkipCameraPage,
 		DefaultCameraPrivacySettings:     v.DefaultCameraPrivacySettings,
 		DefaultMicrophonePrivacySettings: v.DefaultMicrophonePrivacySettings,
-		BypassPWA:                        v.BypassPWA,
+		BypassApp:                        bypassApp(v, environ),
 		ProvideDefaultWokaName:           oneOf(&errs, "PROVIDE_DEFAULT_WOKA_NAME", v.ProvideDefaultWokaName, "no", "random", "fix", "fix-plus-random-numbers"),
 		ProvideDefaultWokaTexture:        oneOf(&errs, "PROVIDE_DEFAULT_WOKA_TEXTURE", v.ProvideDefaultWokaTexture, "no", "random", "fix"),
 		EnableChat:                       v.EnableChat,
@@ -662,7 +663,7 @@ func frontEnv(v *vars, c *Config, environ map[string]string) FrontEnv {
 		DefaultWokaName:                c.DefaultWokaName,
 		DefaultWokaTexture:             c.DefaultWokaTexture,
 		SkipCameraPage:                 c.SkipCameraPage,
-		BypassPWA:                      c.BypassPWA,
+		BypassApp:                      c.BypassApp,
 		ProvideDefaultWokaName:         optional(c.ProvideDefaultWokaName),
 		ProvideDefaultWokaTexture:      optional(c.ProvideDefaultWokaTexture),
 		EnableTutorial:                 c.EnableTutorial,
@@ -744,10 +745,18 @@ type FrontEnv struct {
 	DefaultWokaName                string   `json:"DEFAULT_WOKA_NAME"`
 	DefaultWokaTexture             string   `json:"DEFAULT_WOKA_TEXTURE"`
 	SkipCameraPage                 bool     `json:"SKIP_CAMERA_PAGE"`
-	BypassPWA                      bool     `json:"BYPASS_PWA"`
+	BypassApp                      bool     `json:"BYPASS_APP"`
 	ProvideDefaultWokaName         *string  `json:"PROVIDE_DEFAULT_WOKA_NAME,omitempty"`
 	ProvideDefaultWokaTexture      *string  `json:"PROVIDE_DEFAULT_WOKA_TEXTURE,omitempty"`
 	EnableTutorial                 bool     `json:"ENABLE_TUTORIAL"`
+}
+
+// bypassApp is BYPASS_APP, else its former name BYPASS_PWA.
+func bypassApp(v *vars, environ map[string]string) bool {
+	if _, set := environ["BYPASS_APP"]; set {
+		return v.BypassApp
+	}
+	return v.BypassPWA
 }
 
 // sentryDSN is SENTRY_DSN_FRONT as the pusher gives it: set but empty is "", which the front tells apart from unset
