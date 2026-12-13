@@ -15,7 +15,7 @@ const ADMIN: &str = include_str!("../openapi/admin.json");
 const UI: &str = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.32.6";
 
 pub fn routes(state: &AppState) -> Router<AppState> {
-    if !matches!(state.config.raw.get("ENABLE_OPENAPI_ENDPOINT").map(String::as_str), Some("true" | "1")) {
+    if !state.config.enable_openapi_endpoint {
         return Router::new();
     }
     Router::new()
@@ -30,7 +30,7 @@ fn json(body: String) -> Response {
 
 /// With ADMIN_URL, the document names the host the admin reaches the pusher at.
 async fn admin(State(state): State<AppState>) -> Response {
-    let Some(admin_url) = state.config.raw.get("ADMIN_URL").filter(|v| !v.is_empty()) else {
+    let Some(admin_url) = state.config.admin_url.as_deref() else {
         return json(ADMIN.to_owned());
     };
     let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(ADMIN) else { return json(ADMIN.to_owned()) };

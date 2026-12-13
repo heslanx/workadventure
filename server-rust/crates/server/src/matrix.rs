@@ -1,10 +1,12 @@
-//! Synapse, as the pusher's MatrixProvider uses it: an admin session (MATRIX_ADMIN_USER / MATRIX_ADMIN_PASSWORD on
-//! MATRIX_API_URI) that creates the chat rooms of the map's areas, invites players into them, makes the admins of
-//! the world their moderators, and kicks those who leave.
+//! Synapse, as the pusher's MatrixProvider uses it: an admin session (configured directly with
+//! MATRIX_ADMIN_ACCESS_TOKEN, or logged in with MATRIX_ADMIN_USER / MATRIX_ADMIN_PASSWORD on
+//! MATRIX_API_URI) that creates the chat rooms of the map's areas, invites players into them, makes the
+//! admins of the world their moderators, and kicks those who leave.
 //!
-//! The admin's access token is shared by every server through Redis (`matrix-admin-access-token:<domain>:<user>`,
-//! no expiry), behind a lock (`…-lock:…`, 30 s) so that only one of them logs in; a 401 or `M_UNKNOWN_TOKEN` drops
-//! it and the request is tried once more with a new one.
+//! When using password login, the admin's access token is shared by every server through Redis
+//! (`matrix-admin-access-token:<domain>:<user>`, no expiry), behind a lock (`…-lock:…`, 30 s) so that only
+//! one of them logs in; a 401 or `M_UNKNOWN_TOKEN` drops it and the request is tried once more with a new one.
+//! When `MATRIX_ADMIN_ACCESS_TOKEN` is set, it is sent as-is without logging in or retrying on 401.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,7 +24,9 @@ pub struct Matrix {
     api: String,
     domain: String,
     user: String,
-    password: String,
+    password: Option<String>,
+    /// Configured MATRIX_ADMIN_ACCESS_TOKEN: takes precedence over password login and is never refreshed.
+    configured_token: Option<String>,
     http: reqwest::Client,
     redis: Option<ConnectionManager>,
     token: tokio::sync::Mutex<Option<String>>,
@@ -35,14 +39,21 @@ fn redis_key(domain: &str, user: &str) -> String {
 }
 
 impl Matrix {
-    /// None unless MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_ADMIN_PASSWORD and MATRIX_DOMAIN are set.
+    /// None unless MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_DOMAIN and either
+    /// MATRIX_ADMIN_ACCESS_TOKEN or MATRIX_ADMIN_PASSWORD are set.
     pub fn from_config(config: &Config, http: reqwest::Client) -> Option<Arc<Self>> {
         let get = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
+        let password = get("MATRIX_ADMIN_PASSWORD");
+        let configured_token = get("MATRIX_ADMIN_ACCESS_TOKEN");
+        if password.is_none() && configured_token.is_none() {
+            return None;
+        }
         Some(Arc::new(Self {
             api: format!("{}/", get("MATRIX_API_URI")?.trim_end_matches('/')),
             domain: get("MATRIX_DOMAIN")?,
             user: get("MATRIX_ADMIN_USER")?,
-            password: get("MATRIX_ADMIN_PASSWORD")?,
+            password,
+            configured_token,
             http,
             redis: crate::redis_store::connect(config, None),
             token: Default::default(),
@@ -57,7 +68,8 @@ impl Matrix {
     }
 
     async fn login(&self) -> Result<String, String> {
-        let body = json!({"type": "m.login.password", "user": self.user, "password": self.password});
+        let password = self.password.as_deref().ok_or_else(|| "MATRIX_ADMIN_PASSWORD is not configured".to_owned())?;
+        let body = json!({"type": "m.login.password", "user": self.user, "password": password});
         let r = self.http.post(format!("{}_matrix/client/r0/login", self.api)).json(&body).send().await;
         let v: Value = r.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
         match v["access_token"].as_str() {
@@ -66,8 +78,11 @@ impl Matrix {
         }
     }
 
-    /// The admin's token: this process's, Redis's, or a new login under the lock.
+    /// The admin's token: configured token, this process's, Redis's, or a new login under the lock.
     async fn access_token(&self) -> Result<String, String> {
+        if let Some(token) = &self.configured_token {
+            return Ok(token.clone());
+        }
         let mut mine = self.token.lock().await;
         if let Some(t) = mine.as_ref() {
             return Ok(t.clone());
@@ -86,16 +101,7 @@ impl Matrix {
                 *mine = Some(t.clone());
                 return Ok(t);
             }
-            let taken: Option<String> = redis::cmd("SET")
-                .arg(&lock)
-                .arg(&me)
-                .arg("NX")
-                .arg("EX")
-                .arg(30)
-                .query_async(&mut redis)
-                .await
-                .map_err(|e| e.to_string())?;
-            if taken.is_some() {
+            if crate::redis_store::try_acquire_lease(&mut redis, &lock, &me, 30).await? {
                 let found = redis.get::<_, Option<String>>(&key).await.ok().flatten();
                 let result = match found {
                     Some(t) => Ok(t),
@@ -104,9 +110,7 @@ impl Matrix {
                         Err(e) => Err(e),
                     },
                 };
-                if redis.get::<_, Option<String>>(&lock).await.ok().flatten().as_deref() == Some(me.as_str()) {
-                    let _: Result<(), _> = redis.del(&lock).await;
-                }
+                crate::redis_store::release_lease(&mut redis, &lock, &me).await;
                 let t = result?;
                 *mine = Some(t.clone());
                 return Ok(t);
@@ -147,10 +151,21 @@ impl Matrix {
             let r = request.timeout(Duration::from_secs(30)).send().await.map_err(|e| (None, e.to_string()))?;
             let status = r.status().as_u16();
             let v: Value = r.json().await.unwrap_or(Value::Null);
-            if (status == 401 || v["errcode"] == "M_UNKNOWN_TOKEN") && !retried {
-                retried = true;
-                self.invalidate(&token).await;
-                continue;
+            if status == 401 || v["errcode"] == "M_UNKNOWN_TOKEN" {
+                if self.configured_token.is_some() {
+                    tracing::error!(
+                        "The Matrix admin access token (MATRIX_ADMIN_ACCESS_TOKEN) was rejected: it was revoked or is invalid. Issue a new one and redeploy."
+                    );
+                    return Err((
+                        Some(status),
+                        format!("{path}: {status} {}", v["error"].as_str().unwrap_or_default()),
+                    ));
+                }
+                if !retried {
+                    retried = true;
+                    self.invalidate(&token).await;
+                    continue;
+                }
             }
             if status == 200 {
                 return Ok(v);
@@ -407,5 +422,87 @@ mod tests {
                 .is_none()
         );
         assert!(room_property(&json!({"id": "p1", "type": "matrixRoomPropertyData", "displayName": ""})).is_none());
+    }
+
+    #[tokio::test]
+    async fn admin_access_token_skips_login_and_does_not_retry_when_rejected() {
+        use axum::extract::{OriginalUri, Request};
+        use parking_lot::Mutex;
+
+        async fn spawn_matrix(reject_calls: bool) -> (String, std::sync::Arc<Mutex<Vec<(String, Option<String>)>>>) {
+            let calls = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let log = calls.clone();
+            let app = axum::Router::new().fallback(move |OriginalUri(uri): OriginalUri, req: Request| {
+                let log = log.clone();
+                async move {
+                    let auth = req
+                        .headers()
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let path = uri.path().to_owned();
+                    log.lock().push((path.clone(), auth));
+                    if path == "/_matrix/client/r0/login" {
+                        return (axum::http::StatusCode::OK, axum::Json(json!({"access_token": "pw-token"})));
+                    }
+                    if reject_calls {
+                        return (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({"errcode": "M_UNKNOWN_TOKEN", "error": "Invalid token"})),
+                        );
+                    }
+                    (axum::http::StatusCode::OK, axum::Json(json!({})))
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (format!("http://{address}"), calls)
+        }
+
+        let matrix_from = |vars: &[(&str, &str)]| {
+            let mut map: std::collections::HashMap<String, String> =
+                vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            map.insert("SECRET_KEY".into(), "s".into());
+            let config = Config::load(crate::config::Env::new(map)).unwrap();
+            Matrix::from_config(&config, reqwest::Client::new()).unwrap()
+        };
+
+        let (uri, calls) = spawn_matrix(false).await;
+        let matrix = matrix_from(&[
+            ("MATRIX_API_URI", &uri),
+            ("MATRIX_DOMAIN", "d"),
+            ("MATRIX_ADMIN_USER", "admin"),
+            ("MATRIX_ADMIN_PASSWORD", "pw"),
+            ("MATRIX_ADMIN_ACCESS_TOKEN", "configured-token"),
+        ]);
+        matrix.kick("@u:d", "!room:d").await.unwrap();
+        let seen = calls.lock().clone();
+        assert!(!seen.iter().any(|(path, _)| path == "/_matrix/client/r0/login"), "{seen:?}");
+        assert!(seen.iter().all(|(_, auth)| auth.as_deref() == Some("Bearer configured-token")), "{seen:?}");
+
+        let (reject_uri, reject_calls) = spawn_matrix(true).await;
+        let rejected = matrix_from(&[
+            ("MATRIX_API_URI", &reject_uri),
+            ("MATRIX_DOMAIN", "d"),
+            ("MATRIX_ADMIN_USER", "admin"),
+            ("MATRIX_ADMIN_ACCESS_TOKEN", "revoked-token"),
+        ]);
+        let err = rejected.kick("@u:d", "!room:d").await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        let seen = reject_calls.lock().clone();
+        assert_eq!(seen.len(), 1, "must not retry or log in on rejected static token: {seen:?}");
+
+        let (pw_uri, pw_calls) = spawn_matrix(false).await;
+        let by_password = matrix_from(&[
+            ("MATRIX_API_URI", &pw_uri),
+            ("MATRIX_DOMAIN", "d"),
+            ("MATRIX_ADMIN_USER", "admin"),
+            ("MATRIX_ADMIN_PASSWORD", "pw"),
+        ]);
+        by_password.kick("@u:d", "!room:d").await.unwrap();
+        let seen = pw_calls.lock().clone();
+        assert!(seen.iter().any(|(path, _)| path == "/_matrix/client/r0/login"), "{seen:?}");
+        assert!(seen.iter().any(|(_, auth)| auth.as_deref() == Some("Bearer pw-token")), "{seen:?}");
     }
 }

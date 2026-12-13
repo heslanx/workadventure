@@ -100,21 +100,7 @@ pub fn verify(secret: &str, token: &str) -> Result<Claims, InvalidToken> {
 
 /// The payload of a token signed with `secret`, which may carry no `exp` (the admin socket's).
 pub fn open_unexpiring(secret: &str, token: &str) -> Result<serde_json::Value, InvalidToken> {
-    let (signing_input, signature) = token.rsplit_once('.').ok_or(InvalidToken)?;
-    let (header, payload) = signing_input.split_once('.').ok_or(InvalidToken)?;
-    let decode = |part: &str| URL_SAFE_NO_PAD.decode(part).map_err(|_| InvalidToken);
-    let header: serde_json::Value = serde_json::from_slice(&decode(header)?).map_err(|_| InvalidToken)?;
-    if header["alg"] != "HS256" {
-        return Err(InvalidToken);
-    }
-    let mut m = mac(secret);
-    m.update(signing_input.as_bytes());
-    m.verify_slice(&decode(signature)?).map_err(|_| InvalidToken)?;
-    let payload: serde_json::Value = serde_json::from_slice(&decode(payload)?).map_err(|_| InvalidToken)?;
-    if payload["exp"].as_u64().is_some_and(|exp| exp <= now()) {
-        return Err(InvalidToken);
-    }
-    Ok(payload)
+    open_with_expiry(secret, token, now(), false)
 }
 
 /// The claims of a token signed with `secret`, expired or not (GET /map reads the user from it either way).
@@ -127,6 +113,10 @@ fn verify_at(secret: &str, token: &str, now: u64) -> Result<Claims, InvalidToken
 }
 
 fn open_at(secret: &str, token: &str, now: u64) -> Result<serde_json::Value, InvalidToken> {
+    open_with_expiry(secret, token, now, true)
+}
+
+fn open_with_expiry(secret: &str, token: &str, now: u64, require_exp: bool) -> Result<serde_json::Value, InvalidToken> {
     let (signing_input, signature) = token.rsplit_once('.').ok_or(InvalidToken)?;
     let (header, payload) = signing_input.split_once('.').ok_or(InvalidToken)?;
     let decode = |part: &str| URL_SAFE_NO_PAD.decode(part).map_err(|_| InvalidToken);
@@ -138,7 +128,11 @@ fn open_at(secret: &str, token: &str, now: u64) -> Result<serde_json::Value, Inv
     m.update(signing_input.as_bytes());
     m.verify_slice(&decode(signature)?).map_err(|_| InvalidToken)?;
     let payload: serde_json::Value = serde_json::from_slice(&decode(payload)?).map_err(|_| InvalidToken)?;
-    if payload["exp"].as_u64().is_none_or(|exp| exp <= now) {
+    let expired = match payload["exp"].as_u64() {
+        Some(exp) => exp <= now,
+        None => require_exp,
+    };
+    if expired {
         return Err(InvalidToken);
     }
     Ok(payload)
@@ -157,6 +151,20 @@ mod tests {
         let t = create("secret", anonymous());
         assert_eq!(verify("secret", &t), Ok(anonymous()));
         assert!(t.starts_with("eyJhbGciOiJIUzI1NiJ9."), "header is exactly {{\"alg\":\"HS256\"}}");
+    }
+
+    #[test]
+    fn open_with_expiry_distinguishes_expiring_and_unexpiring_tokens() {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"admin"}"#);
+        let signing_input = format!("{header}.{payload}");
+        let mut m = mac("secret");
+        m.update(signing_input.as_bytes());
+        let sig = URL_SAFE_NO_PAD.encode(m.finalize().into_bytes());
+        let no_exp_token = format!("{signing_input}.{sig}");
+
+        assert!(open_unexpiring("secret", &no_exp_token).is_ok());
+        assert_eq!(open("secret", &no_exp_token), Err(InvalidToken));
     }
 
     #[test]

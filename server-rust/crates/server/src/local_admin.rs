@@ -1,6 +1,7 @@
 //! The OSS mode, when ADMIN_API_URL is empty (the pusher's LocalAdmin, LocalWokaService, IceServersService).
 //! The SaaS admin API will be a second implementation of the same calls.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use base64::Engine;
@@ -12,6 +13,43 @@ use wa_proto::messages as pb;
 
 use crate::config::Config;
 
+#[derive(Debug, Clone, Default)]
+pub struct LocalAdminRoomMetadata(HashMap<String, Value>);
+
+impl LocalAdminRoomMetadata {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let root: Value =
+            serde_json::from_str(raw).map_err(|_| "LOCAL_ADMIN_ROOM_METADATA: expected valid JSON".to_owned())?;
+        let rooms = root
+            .as_object()
+            .ok_or_else(|| "LOCAL_ADMIN_ROOM_METADATA: expected an object keyed by room path".to_owned())?;
+        let mut parsed = HashMap::with_capacity(rooms.len());
+        for (path, metadata) in rooms {
+            if !path.starts_with('/') || path.contains('?') || path.contains('#') {
+                return Err(
+                    "LOCAL_ADMIN_ROOM_METADATA: room paths must begin with '/' and omit query or fragment".into()
+                );
+            }
+            if !metadata.is_object() {
+                return Err("LOCAL_ADMIN_ROOM_METADATA: each room value must be a metadata object".into());
+            }
+            parsed.insert(path.clone(), metadata.clone());
+        }
+        Ok(Self(parsed))
+    }
+
+    pub fn get(&self, path: &str) -> Option<&Value> {
+        self.0.get(path)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 pub static WOKA_JSON: &str = include_str!(concat!(env!("WA_PUSHER_DATA_DIR"), "/woka.json"));
 pub static COMPANIONS_JSON: &str = include_str!(concat!(env!("WA_PUSHER_DATA_DIR"), "/companions.json"));
 
@@ -19,7 +57,11 @@ static WOKA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(WOKA_JSON).
 static COMPANIONS: LazyLock<Value> =
     LazyLock::new(|| serde_json::from_str(COMPANIONS_JSON).expect("companions.json is valid"));
 
-const WOKA_PARTS: [&str; 7] = ["woka", "body", "eyes", "hair", "clothes", "hat", "accessory"];
+pub(crate) const WOKA_PARTS: [&str; 7] = ["woka", "body", "eyes", "hair", "clothes", "hat", "accessory"];
+
+pub(crate) fn woka_catalog() -> &'static Value {
+    &WOKA
+}
 
 fn texture(t: &Value) -> Option<Texture> {
     Some(Texture { id: t["id"].as_str()?.to_owned(), url: t["url"].as_str()?.to_owned() })
@@ -70,8 +112,24 @@ pub fn world_of(room_url: &str) -> Option<String> {
 
 fn path_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let path = rest.find('/').map_or("/", |i| &rest[i..]);
-    path.split(['?', '#']).next().unwrap_or("/")
+    let without_qf = rest.split(['?', '#']).next().unwrap_or("");
+    without_qf.find('/').map_or("/", |i| &without_qf[i..])
+}
+
+fn config_env<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
+    config.raw.get(key).map(String::as_str).filter(|v| !v.is_empty())
+}
+
+fn config_opt_flag(config: &Config, key: &str) -> Option<bool> {
+    match config_env(config, key) {
+        Some("true" | "1") => Some(true),
+        Some("false" | "0") => Some(false),
+        _ => None,
+    }
+}
+
+fn config_flag(config: &Config, key: &str, default: bool) -> bool {
+    config_opt_flag(config, key).unwrap_or(default)
 }
 
 /// The map-storage path of a room's WAM file (`/~/maps/a.wam` -> `maps/a.wam`), for a map-storage room.
@@ -105,21 +163,26 @@ pub fn can_record(config: &Config, is_logged: bool) -> bool {
 }
 
 pub fn map_details(config: &Config, play_uri: &str) -> Value {
-    let env = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
-    let flag = |k: &str, default: bool| match env(k).as_deref() {
-        Some("true" | "1") => true,
-        Some("false" | "0") => false,
-        _ => default,
+    let mut details = match build_base_details(config, play_uri) {
+        Ok(details) => details,
+        Err(early) => return early,
     };
+    apply_metadata_override(config, play_uri, &mut details);
+    Value::Object(details)
+}
+
+fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map<String, Value>, Value> {
+    let env = |k: &str| config_env(config, k).map(str::to_owned);
+    let flag = |k: &str, default: bool| config_flag(config, k, default);
     let path = path_of(play_uri);
     if path == "/" {
         let origin = world_of(play_uri).unwrap_or_default();
-        return json!({ "redirectUrl": format!("{origin}{}", config.start_room_url) });
+        return Err(json!({ "redirectUrl": format!("{origin}{}", config.start_room_url) }));
     }
     let (map_url, wam_url, group) = if let Some(i) = path.find("/~/") {
         let rest = &path[i + 3..];
         if rest.ends_with(".tmj") {
-            return json!({ "redirectUrl": play_uri.replacen(".tmj", ".wam", 1) });
+            return Err(json!({ "redirectUrl": play_uri.replacen(".tmj", ".wam", 1) }));
         }
         let base = env("PUBLIC_MAP_STORAGE_URL").unwrap_or_default();
         (None, Some(format!("{base}/{rest}")), json!("default"))
@@ -127,15 +190,17 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         let scheme = play_uri.split_once("://").map_or("http", |(s, _)| s);
         (Some(format!("{scheme}://{rest}")), None, Value::Null)
     } else {
-        return json!({
+        return Err(json!({
             "status": "error", "type": "error", "code": "UNSUPPORTED_URL_FORMAT",
             "title": "Unsupported URL format", "details": format!("Unsupported path: {path}"), "subtitle": "",
-        });
+        }));
     };
     let s3 = recording_configured(config);
-    let matrix = ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_ADMIN_PASSWORD", "MATRIX_DOMAIN"]
-        .iter()
-        .all(|k| env(k).is_some());
+    let matrix =
+        ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_DOMAIN"].iter().all(|k| env(k).is_some())
+            && (env("MATRIX_ADMIN_PASSWORD").is_some() || env("MATRIX_ADMIN_ACCESS_TOKEN").is_some());
+    let bypass_app =
+        config_opt_flag(config, "BYPASS_APP").or_else(|| config_opt_flag(config, "BYPASS_PWA")).unwrap_or(false);
     let mut details = serde_json::Map::new();
     if let Some(m) = map_url {
         details.insert("mapUrl".into(), m.into());
@@ -169,25 +234,40 @@ pub fn map_details(config: &Config, play_uri: &str) -> Value {
         "skipCameraPage": flag("SKIP_CAMERA_PAGE", false),
         "defaultCameraPrivacySettings": flag("DEFAULT_CAMERA_PRIVACY_SETTINGS", false),
         "defaultMicrophonePrivacySettings": flag("DEFAULT_MICROPHONE_PRIVACY_SETTINGS", true),
-        "bypassPwa": flag("BYPASS_PWA", false),
+        "bypassApp": bypass_app,
         "provideDefaultWokaName": env("PROVIDE_DEFAULT_WOKA_NAME"),
         "provideDefaultWokaTexture": env("PROVIDE_DEFAULT_WOKA_TEXTURE"),
-        "metatags": crate::front::default_meta(),
         "recording": { "buttonState": if s3 { "enabled" } else { "hidden" }, "disabledReason": null },
-        "metadata": { "enableTutorial": flag("ENABLE_TUTORIAL", true) },
+        "onboardingUrl": env("ONBOARDING_URL"),
     });
     for (k, v) in rest.as_object().expect("object literal") {
         // JSON.stringify drops undefined values.
         if !(v.is_null()
             && matches!(
                 k.as_str(),
-                "defaultWokaName" | "defaultWokaTexture" | "provideDefaultWokaName" | "provideDefaultWokaTexture"
+                "defaultWokaName"
+                    | "defaultWokaTexture"
+                    | "provideDefaultWokaName"
+                    | "provideDefaultWokaTexture"
+                    | "onboardingUrl"
             ))
         {
             details.insert(k.clone(), v.clone());
         }
     }
-    Value::Object(details)
+    Ok(details)
+}
+
+fn apply_metadata_override(config: &Config, play_uri: &str, details: &mut serde_json::Map<String, Value>) {
+    let enable_tutorial = config_flag(config, "ENABLE_TUTORIAL", true);
+    let metadata_path = path_of(play_uri);
+    let mut metadata = serde_json::Map::from_iter([("enableTutorial".into(), enable_tutorial.into())]);
+    if let Some(overrides) = config.local_admin_room_metadata.get(metadata_path).and_then(Value::as_object) {
+        for (key, value) in overrides {
+            metadata.insert(key.clone(), value.clone());
+        }
+    }
+    details.insert("metadata".into(), Value::Object(metadata));
 }
 
 /// The third-party applications the editor offers (LocalAdmin.fetchMemberDataByUuid), from the *_ENABLED
@@ -310,6 +390,54 @@ mod tests {
         );
         assert_eq!(map_details(&c, "http://play.localhost/@/org/world/room")["code"], "UNSUPPORTED_URL_FORMAT");
         assert_eq!(world_of("http://play.localhost/_/global/x.json").as_deref(), Some("http://play.localhost"));
+        assert!(d.get("metatags").is_none(), "LocalAdmin must not emit default metatags");
+        assert!(d.get("onboardingUrl").is_none());
+        assert_eq!(d["bypassApp"], false);
+    }
+
+    #[test]
+    fn map_details_reflects_bypass_app_onboarding_url_and_matrix_access_token() {
+        let legacy = config(&[("BYPASS_PWA", "true")]);
+        let d_legacy = map_details(&legacy, "http://play.localhost/_/global/maps.test/m.json");
+        assert_eq!(d_legacy["bypassApp"], true);
+        assert!(d_legacy.get("bypassPwa").is_none());
+
+        let override_cfg = config(&[
+            ("BYPASS_PWA", "true"),
+            ("BYPASS_APP", "false"),
+            ("ONBOARDING_URL", "https://cdn.test/onboarding.json"),
+            ("MATRIX_PUBLIC_URI", "https://matrix.test"),
+            ("MATRIX_API_URI", "http://synapse.test"),
+            ("MATRIX_ADMIN_USER", "admin"),
+            ("MATRIX_ADMIN_ACCESS_TOKEN", "secret-token"),
+            ("MATRIX_DOMAIN", "matrix.test"),
+        ]);
+        let d = map_details(&override_cfg, "http://play.localhost/_/global/maps.test/m.json");
+        assert_eq!(d["bypassApp"], false);
+        assert_eq!(d["onboardingUrl"], "https://cdn.test/onboarding.json");
+        assert_eq!(d["enableMatrixChat"], true);
+    }
+
+    #[test]
+    fn local_room_metadata_is_a_shallow_path_keyed_override() {
+        let config = config(&[
+            ("ENABLE_TUTORIAL", "true"),
+            (
+                "LOCAL_ADMIN_ROOM_METADATA",
+                r#"{"/_/global/maps.test/room.json":{"enableTutorial":false,"custom":{"nested":[1,true]}}}"#,
+            ),
+        ]);
+        let matched = map_details(&config, "https://play.test/_/global/maps.test/room.json?token=ignored#fragment");
+        assert_eq!(
+            matched["metadata"],
+            json!({
+                "enableTutorial": false,
+                "custom": {"nested": [1, true]}
+            })
+        );
+
+        let unmatched = map_details(&config, "https://play.test/_/global/maps.test/other.json");
+        assert_eq!(unmatched["metadata"], json!({"enableTutorial": true}));
     }
 
     #[test]

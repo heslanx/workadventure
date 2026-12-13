@@ -5,6 +5,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use wa_core::viewer_budget::ViewerLimits;
+
+use crate::local_admin::LocalAdminRoomMetadata;
+use crate::outbox::BatchTiming;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     // --- HTTP ---
@@ -13,6 +18,11 @@ pub struct Config {
     /// PROMETHEUS_PORT: a separate port for /metrics, or 0 to serve it on the main port.
     pub prometheus_port: u16,
     pub prometheus_token: Option<String>,
+    pub room_api_port: u16,
+    pub drain_timeout_ms: u64,
+    pub allowed_cors_origin: String,
+    pub enable_openapi_endpoint: bool,
+    pub admin_url: Option<String>,
 
     // --- Security ---
     pub secret_key: String,
@@ -21,10 +31,14 @@ pub struct Config {
     // --- WebSocket ---
     pub socket_idle_timer: Duration,
     pub client_disconnection_retention: Duration,
+    pub batch: BatchTiming,
+    pub viewer_budget: Option<ViewerLimits>,
     /// SERVER_OUTBOX_BUDGET_MB: what all the outbound queues may hold together (new, default 256).
     pub outbox_budget: usize,
     /// SERVER_RESUME_BUDGET_MB: what all the resume buffers may hold together (new, default 256).
     pub resume_budget: usize,
+    pub resume_store_max_messages: Option<usize>,
+    pub resume_store_max_bytes: Option<usize>,
 
     // --- Proximity (back) ---
     pub minimum_distance: f64,
@@ -57,6 +71,9 @@ pub struct Config {
     pub assets_url: Option<String>,
     pub assets_internal_url: Option<String>,
     pub start_room_url: String,
+    pub local_admin_room_metadata: LocalAdminRoomMetadata,
+    pub posthog_replay_enabled: bool,
+    pub posthog_replay_sample_rate: f64,
 
     /// Every variable, for the parts that pass values through untouched (the front configuration).
     pub raw: HashMap<String, String>,
@@ -98,6 +115,17 @@ impl Env {
         }
     }
 
+    pub fn saturating_digits(&mut self, name: &str, default: u64) -> u64 {
+        match self.str(name) {
+            None => default,
+            Some(v) if v.bytes().all(|byte| byte.is_ascii_digit()) => v.parse::<u64>().unwrap_or(u64::MAX),
+            Some(_) => {
+                self.errors.push(format!("{name}: expected ASCII digits"));
+                default
+            }
+        }
+    }
+
     /// Like `BoolAsString`: "true"/"1" and "false"/"0".
     pub fn bool(&mut self, name: &str, default: bool) -> bool {
         match self.str(name).as_deref() {
@@ -112,6 +140,28 @@ impl Env {
     }
 }
 
+fn optional_limit(env: &mut Env, name: &str) -> Option<usize> {
+    let value = env.saturating_digits(name, 0);
+    (value > 0).then(|| usize::try_from(value).unwrap_or(usize::MAX))
+}
+
+pub(crate) fn js_number(value: &str) -> f64 {
+    let value = value.trim();
+    if value.is_empty() {
+        return 0.0;
+    }
+    let radix_value = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .map(|digits| (16, digits))
+        .or_else(|| value.strip_prefix("0b").or_else(|| value.strip_prefix("0B")).map(|digits| (2, digits)))
+        .or_else(|| value.strip_prefix("0o").or_else(|| value.strip_prefix("0O")).map(|digits| (8, digits)));
+    if let Some((radix, digits)) = radix_value {
+        return u64::from_str_radix(digits, radix).map_or(f64::NAN, |number| number as f64);
+    }
+    value.parse::<f64>().unwrap_or(f64::NAN)
+}
+
 impl Config {
     pub fn load(mut env: Env) -> Result<Self, Vec<String>> {
         // SERVER_HTTP_PORT is the socle's name for it (dev/stack.yaml).
@@ -122,18 +172,53 @@ impl Config {
         let prometheus_port = env.number("PROMETHEUS_PORT", 0);
         let pusher_url = env.str("PUSHER_URL").unwrap_or_default();
         let assets_url = env.str("ASSETS_URL").map(|u| u.trim_end_matches('/').to_owned());
+        let viewer_budget_enabled = env.bool("PUSHER_VIEWER_BUDGET_ENABLED", false);
+        let full_rate_peers = env.saturating_digits("PUSHER_VIEWER_FULL_RATE_PEERS", 150);
+        let max_peers = env.saturating_digits("PUSHER_VIEWER_MAX_PEERS", 400);
+        let viewer_budget = viewer_budget_enabled.then(|| ViewerLimits::new(full_rate_peers, max_peers));
+        let posthog_replay_enabled = env.bool("POSTHOG_REPLAY_ENABLED", false);
+        let posthog_replay_sample_rate = env
+            .str("POSTHOG_REPLAY_SAMPLE_RATE")
+            .map(|value| js_number(&value))
+            .filter(|rate| rate.is_finite() && (0.0..=1.0).contains(rate))
+            .unwrap_or(0.1);
+        let batch = BatchTiming::new(
+            env.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100),
+            env.saturating_digits("PUSHER_BATCH_EARLY_FLUSH_MS", 0),
+        );
+        let resume_store_max_messages = optional_limit(&mut env, "PUSHER_RESUME_STORE_MAX_MESSAGES");
+        let resume_store_max_bytes = optional_limit(&mut env, "PUSHER_RESUME_STORE_MAX_BYTES");
+        let local_admin_room_metadata = match env.str("LOCAL_ADMIN_ROOM_METADATA") {
+            Some(raw) => match LocalAdminRoomMetadata::parse(&raw) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    env.errors.push(error);
+                    LocalAdminRoomMetadata::default()
+                }
+            },
+            None => LocalAdminRoomMetadata::default(),
+        };
         let config = Config {
             http_port,
             prometheus_port: if prometheus_port == http_port { 0 } else { prometheus_port },
             prometheus_token: env.str("PROMETHEUS_AUTHORIZATION_TOKEN"),
+            room_api_port: env.number("ROOM_API_PORT", 50051),
+            drain_timeout_ms: env.number("DRAIN_TIMEOUT_MS", 20_000),
+            allowed_cors_origin: env.str("ALLOWED_CORS_ORIGIN").unwrap_or_default(),
+            enable_openapi_endpoint: env.bool("ENABLE_OPENAPI_ENDPOINT", false),
+            admin_url: env.str("ADMIN_URL"),
             secret_key: env.required("SECRET_KEY"),
             disable_anonymous: env.bool("DISABLE_ANONYMOUS", false),
             socket_idle_timer: Duration::from_secs(env.number("SOCKET_IDLE_TIMER", 120)),
             client_disconnection_retention: Duration::from_millis(
                 env.number("CLIENT_DISCONNECTION_RETENTION_MS", 30_000),
             ),
+            batch,
+            viewer_budget,
             outbox_budget: env.number::<usize>("SERVER_OUTBOX_BUDGET_MB", 256) * 1024 * 1024,
             resume_budget: env.number::<usize>("SERVER_RESUME_BUDGET_MB", 256) * 1024 * 1024,
+            resume_store_max_messages,
+            resume_store_max_bytes,
             minimum_distance: env.number("MINIMUM_DISTANCE", 64.0),
             group_radius: env.number("GROUP_RADIUS", 48.0),
             max_per_group: env.number("MAX_PER_GROUP", 4),
@@ -156,6 +241,9 @@ impl Config {
             start_room_url: env
                 .str("START_ROOM_URL")
                 .unwrap_or_else(|| "/_/global/maps.workadventu.re/starter/map.json".to_owned()),
+            local_admin_room_metadata,
+            posthog_replay_enabled,
+            posthog_replay_sample_rate,
             raw: env.vars.clone(),
         };
         if env.errors.is_empty() { Ok(config) } else { Err(env.errors) }
@@ -179,6 +267,97 @@ mod tests {
         assert_eq!(c.max_per_group, 4);
         assert_eq!(c.socket_idle_timer, Duration::from_secs(120));
         assert_eq!(c.client_disconnection_retention, Duration::from_secs(30));
+        assert_eq!(c.batch, BatchTiming::DEFAULT);
+        assert_eq!(c.viewer_budget, None);
+    }
+
+    #[test]
+    fn resume_store_limits_default_to_unlimited_and_parse_configured_values() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.resume_store_max_messages, None);
+        assert_eq!(defaults.resume_store_max_bytes, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_RESUME_STORE_MAX_MESSAGES", "75"),
+            ("PUSHER_RESUME_STORE_MAX_BYTES", "2048"),
+        ]))
+        .unwrap();
+        assert_eq!(configured.resume_store_max_messages, Some(75));
+        assert_eq!(configured.resume_store_max_bytes, Some(2048));
+
+        let zeros = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_RESUME_STORE_MAX_MESSAGES", "0"),
+            ("PUSHER_RESUME_STORE_MAX_BYTES", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(zeros.resume_store_max_messages, None);
+        assert_eq!(zeros.resume_store_max_bytes, None);
+    }
+
+    #[test]
+    fn digit_settings_accept_digits_and_saturate_overflow() {
+        let mut empty = env(&[("LIMIT", "")]);
+        assert_eq!(empty.saturating_digits("LIMIT", 42), 42);
+        assert!(empty.errors.is_empty());
+
+        for (value, expected) in [
+            ("0", 0),
+            ("007", 7),
+            ("18446744073709551615", u64::MAX),
+            ("18446744073709551616", u64::MAX),
+            ("999999999999999999999999999999", u64::MAX),
+        ] {
+            let mut input = env(&[("LIMIT", value)]);
+            assert_eq!(input.saturating_digits("LIMIT", 42), expected, "input {value}");
+            assert!(input.errors.is_empty(), "input {value}: {:?}", input.errors);
+        }
+    }
+
+    #[test]
+    fn digit_settings_reject_non_ascii_digit_strings() {
+        for value in [" 5", "+5", "-1", "1.5", "1e3", "abc", "５"] {
+            let mut input = env(&[("PUSHER_BATCH_INTERVAL_MS", value)]);
+            assert_eq!(input.saturating_digits("PUSHER_BATCH_INTERVAL_MS", 100), 100);
+            assert_eq!(input.errors, ["PUSHER_BATCH_INTERVAL_MS: expected ASCII digits"], "input {value}");
+        }
+    }
+
+    #[test]
+    fn slice_a_settings_use_defaults_and_apply_typed_bounds() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.batch, BatchTiming::DEFAULT);
+        assert_eq!(defaults.viewer_budget, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_VIEWER_BUDGET_ENABLED", "1"),
+            ("PUSHER_VIEWER_FULL_RATE_PEERS", "500"),
+            ("PUSHER_VIEWER_MAX_PEERS", "400"),
+            ("PUSHER_BATCH_INTERVAL_MS", "100"),
+            ("PUSHER_BATCH_EARLY_FLUSH_MS", "500"),
+        ]))
+        .unwrap();
+        let limits = configured.viewer_budget.unwrap();
+        assert_eq!(limits.full_rate_peers(), 400);
+        assert_eq!(limits.max_peers(), 400);
+        assert_eq!(configured.batch.interval_ms(), 100);
+        assert_eq!(configured.batch.early_flush_ms(), 100);
+    }
+
+    #[test]
+    fn slice_a_limits_are_validated_when_viewer_budget_is_disabled() {
+        let errors = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("PUSHER_VIEWER_BUDGET_ENABLED", "false"),
+            ("PUSHER_VIEWER_MAX_PEERS", " 5"),
+            ("PUSHER_BATCH_INTERVAL_MS", "+5"),
+        ]))
+        .unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|error| error.starts_with("PUSHER_VIEWER_MAX_PEERS:")));
+        assert!(errors.iter().any(|error| error.starts_with("PUSHER_BATCH_INTERVAL_MS:")));
     }
 
     #[test]
@@ -188,8 +367,78 @@ mod tests {
     }
 
     #[test]
+    fn local_admin_room_metadata_defaults_to_empty_and_rejects_invalid_schemas() {
+        let empty = Config::load(env(&[("SECRET_KEY", "s"), ("LOCAL_ADMIN_ROOM_METADATA", "  ")])).unwrap();
+        assert!(empty.local_admin_room_metadata.is_empty());
+
+        let valid = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("LOCAL_ADMIN_ROOM_METADATA", r#"{"/room.json":{"arbitrary":[1,{"nested":true}]}}"#),
+        ]))
+        .unwrap();
+        assert_eq!(
+            valid.local_admin_room_metadata.get("/room.json"),
+            Some(&serde_json::json!({"arbitrary":[1,{"nested":true}]}))
+        );
+
+        for value in
+            ["{", "[]", r#"{"/room.json":[]}"#, r#"{"/room.json?token=x":{"x":true}}"#, r#"{"room.json":{"x":true}}"#]
+        {
+            let errors = Config::load(env(&[("SECRET_KEY", "s"), ("LOCAL_ADMIN_ROOM_METADATA", value)])).unwrap_err();
+            assert!(errors.iter().any(|error| error.starts_with("LOCAL_ADMIN_ROOM_METADATA:")), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn posthog_replay_settings_validate_boolean_and_fall_back_for_invalid_rates() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert!(!defaults.posthog_replay_enabled);
+        assert_eq!(defaults.posthog_replay_sample_rate, 0.1);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("POSTHOG_REPLAY_ENABLED", "1"),
+            ("POSTHOG_REPLAY_SAMPLE_RATE", "0.75"),
+        ]))
+        .unwrap();
+        assert!(configured.posthog_replay_enabled);
+        assert_eq!(configured.posthog_replay_sample_rate, 0.75);
+
+        let zero = Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_SAMPLE_RATE", " ")])).unwrap();
+        assert_eq!(zero.posthog_replay_sample_rate, 0.0);
+        let invalid = Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_SAMPLE_RATE", "1.1")])).unwrap();
+        assert_eq!(invalid.posthog_replay_sample_rate, 0.1);
+        assert!(Config::load(env(&[("SECRET_KEY", "s"), ("POSTHOG_REPLAY_ENABLED", "yes")])).is_err());
+    }
+
+    #[test]
     fn prometheus_on_the_http_port_means_the_main_listener() {
         let c = Config::load(env(&[("SECRET_KEY", "s"), ("PROMETHEUS_PORT", "3000")])).unwrap();
         assert_eq!(c.prometheus_port, 0);
+    }
+
+    #[test]
+    fn typed_server_http_and_openapi_settings_parse_and_default() {
+        let defaults = Config::load(env(&[("SECRET_KEY", "s")])).unwrap();
+        assert_eq!(defaults.room_api_port, 50051);
+        assert_eq!(defaults.drain_timeout_ms, 20_000);
+        assert_eq!(defaults.allowed_cors_origin, "");
+        assert!(!defaults.enable_openapi_endpoint);
+        assert_eq!(defaults.admin_url, None);
+
+        let configured = Config::load(env(&[
+            ("SECRET_KEY", "s"),
+            ("ROOM_API_PORT", "50052"),
+            ("DRAIN_TIMEOUT_MS", "5000"),
+            ("ALLOWED_CORS_ORIGIN", "https://play.example.com"),
+            ("ENABLE_OPENAPI_ENDPOINT", "true"),
+            ("ADMIN_URL", "https://admin.example.com"),
+        ]))
+        .unwrap();
+        assert_eq!(configured.room_api_port, 50052);
+        assert_eq!(configured.drain_timeout_ms, 5000);
+        assert_eq!(configured.allowed_cors_origin, "https://play.example.com");
+        assert!(configured.enable_openapi_endpoint);
+        assert_eq!(configured.admin_url.as_deref(), Some("https://admin.example.com"));
     }
 }

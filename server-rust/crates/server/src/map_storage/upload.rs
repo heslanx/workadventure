@@ -59,21 +59,29 @@ pub(super) async fn upload(State(state): State<AppState>, headers: HeaderMap, mu
         },
         None => None,
     };
+    let prepared = tokio::task::spawn_blocking(move || prepare(&zip)).await;
+    let PreparedUpload { files, errors } = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err((status, message))) => return (status, message).into_response(),
+        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    };
+    if !errors.is_empty() {
+        return (StatusCode::BAD_REQUEST, axum::Json(errors)).into_response();
+    }
     let dir = directory.clone();
     let result = state
         .storage
         .change(&[directory.as_str()], move |root| {
             let target = super::resolve(root, &dir).ok_or((StatusCode::BAD_REQUEST, "Invalid directory".to_owned()))?;
-            unpack(&target, &zip, template.as_deref())
+            unpack(&target, &files, template.as_deref())
         })
         .await;
     match result {
-        Ok(None) => {
+        Ok(()) => {
             // Like the backs on handleMapStorageUploadMapDetected: rooms drop their copy and their users refresh.
             notify(&state, MapChange::Replaced(directory)).await;
             "File successfully uploaded.".into_response()
         }
-        Ok(Some(errors)) => (StatusCode::BAD_REQUEST, axum::Json(errors)).into_response(),
         Err((status, message)) => (status, message).into_response(),
     }
 }
@@ -103,6 +111,17 @@ pub(super) fn entries(zip: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
         files.push((name, bytes));
     }
     Ok(files)
+}
+
+struct PreparedUpload {
+    files: Vec<(String, Vec<u8>)>,
+    errors: Map<String, Value>,
+}
+
+fn prepare(zip: &[u8]) -> Result<PreparedUpload, Refusal> {
+    let files = entries(zip)?;
+    let errors = validate(&files);
+    Ok(PreparedUpload { files, errors })
 }
 
 /// Whether a JSON text is a Tiled map (ITiledMap), which must not be uploaded as `.json`.
@@ -173,14 +192,8 @@ fn normalize(dir: &str, rel: &str) -> String {
     parts.join("/")
 }
 
-/// Clears the directory and unpacks the zip into it, unless validation fails: then the errors, and nothing
-/// changes.
-fn unpack(dir: &Path, zip: &[u8], template: Option<&[u8]>) -> Result<Option<Map<String, Value>>, Refusal> {
-    let files = entries(zip)?;
-    let errors = validate(&files);
-    if !errors.is_empty() {
-        return Ok(Some(errors));
-    }
+/// Clears the directory and unpacks files that were already decompressed and validated.
+fn unpack(dir: &Path, files: &[(String, Vec<u8>)], template: Option<&[u8]>) -> Result<(), Refusal> {
     let io = |e: std::io::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     let has = |name: &str| files.iter().any(|(n, _)| n == name);
     // Everything goes, except a WAM whose map comes again without one (its edits survive the reset).
@@ -200,7 +213,7 @@ fn unpack(dir: &Path, zip: &[u8], template: Option<&[u8]>) -> Result<Option<Map<
             }
         }
     }
-    for (name, bytes) in &files {
+    for (name, bytes) in files {
         super::write_atomic(&dir.join(name), bytes).map_err(io)?;
     }
     for (name, tmj) in files.iter().filter(|(n, _)| n.ends_with(".tmj")) {
@@ -215,7 +228,7 @@ fn unpack(dir: &Path, zip: &[u8], template: Option<&[u8]>) -> Result<Option<Map<
             std::fs::write(&wam, fresh.to_json()).map_err(io)?;
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
