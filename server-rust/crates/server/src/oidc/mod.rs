@@ -7,6 +7,10 @@
 //! SECRET_KEY: unreadable and unforgeable by the browser. The provider's refresh token, if it sends one, is sealed
 //! the same way into the auth token, whose payload the browser can read.
 
+mod config;
+mod crypto;
+mod profile;
+
 use std::time::Duration;
 
 use axum::Router;
@@ -15,138 +19,20 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
 use crate::front::query_pairs;
+use crate::html::escape_html;
 use crate::jwt::{self, Claims};
 
-pub struct OidcConfig {
-    pub client_id: String,
-    pub client_secret: String,
-    pub issuer: String,
-    pub scope: String,
-    pub prompt: Option<String>,
-    /// OPENID_ACCESS_TYPE: Google's `access_type` (`offline` for a refresh token); the spec's way is the
-    /// `offline_access` scope.
-    pub access_type: Option<String>,
-    pub username_claim: String,
-    pub locale_claim: String,
-    pub tags_claim: String,
-    pub redirect_url: String,
-}
-
-impl OidcConfig {
-    /// `None` when no OpenID provider is configured.
-    pub fn from(config: &crate::config::Config) -> Option<Self> {
-        let get = |new: &str, old: &str| {
-            config
-                .raw
-                .get(new)
-                .filter(|v| !v.is_empty())
-                .or_else(|| config.raw.get(old).filter(|v| !v.is_empty()))
-                .cloned()
-        };
-        let client_id = get("OPENID_CLIENT_ID", "OPID_CLIENT_ID")?;
-        let deprecated = config.raw.keys().any(|k| k.starts_with("OPID_"));
-        Some(Self {
-            client_id,
-            client_secret: get("OPENID_CLIENT_SECRET", "OPID_CLIENT_SECRET").unwrap_or_default(),
-            issuer: get("OPENID_CLIENT_ISSUER", "OPID_CLIENT_ISSUER").unwrap_or_default(),
-            scope: get("OPENID_SCOPE", "OPID_SCOPE").unwrap_or_else(|| "openid email profile ".into()),
-            prompt: get("OPENID_PROMPT", "OPID_PROMPT").or_else(|| deprecated.then(|| "login".into())),
-            access_type: config.raw.get("OPENID_ACCESS_TYPE").filter(|v| !v.is_empty()).cloned(),
-            username_claim: get("OPENID_USERNAME_CLAIM", "OPID_USERNAME_CLAIM").unwrap_or_else(|| "username".into()),
-            locale_claim: get("OPENID_LOCALE_CLAIM", "OPID_LOCALE_CLAIM").unwrap_or_else(|| "locale".into()),
-            tags_claim: get("OPENID_TAGS_CLAIM", "OPID_TAGS_CLAIM").unwrap_or_else(|| "tags".into()),
-            redirect_url: format!("{}/openid-callback", config.pusher_url.trim_end_matches('/')),
-        })
-    }
-}
-
-#[derive(Clone)]
-pub struct Provider {
-    issuer: String,
-    jwks_uri: Option<String>,
-    authorization_endpoint: String,
-    token_endpoint: String,
-    userinfo_endpoint: String,
-    revocation_endpoint: Option<String>,
-}
-
-async fn provider(state: &AppState) -> Result<Provider, String> {
-    if let Some(p) = state.oidc_provider.lock().clone() {
-        return Ok(p);
-    }
-    let oidc = state.oidc.as_ref().ok_or("OpenID is not configured")?;
-    let url = format!("{}/.well-known/openid-configuration", oidc.issuer.trim_end_matches('/'));
-    let meta: Value = state
-        .http
-        .get(&url)
-        .timeout(Duration::from_secs(50))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let field = |k: &str| meta[k].as_str().map(str::to_owned);
-    let p = Provider {
-        issuer: field("issuer").ok_or("no issuer")?,
-        jwks_uri: field("jwks_uri"),
-        authorization_endpoint: field("authorization_endpoint").ok_or("no authorization_endpoint")?,
-        token_endpoint: field("token_endpoint").ok_or("no token_endpoint")?,
-        userinfo_endpoint: field("userinfo_endpoint").ok_or("no userinfo_endpoint")?,
-        revocation_endpoint: field("revocation_endpoint"),
-    };
-    *state.oidc_provider.lock() = Some(p.clone());
-    Ok(p)
-}
-
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| percent_decode(v))
-}
-
-fn percent_decode(v: &str) -> String {
-    form_urlencoded::parse(format!("x={}", v.replace('+', "%2B")).as_bytes())
-        .next()
-        .map(|(_, v)| v.into_owned())
-        .unwrap_or_default()
-}
-
-fn set_cookie(name: &str, value: &str) -> String {
-    let encoded: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
-    format!("{name}={encoded}; Path=/; HttpOnly")
-}
-
-fn clear_cookie(name: &str) -> String {
-    format!("{name}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-}
-
-fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    Some(host.split(':').next()?.to_ascii_lowercase())
-}
-
-/// Where the browser may be sent back after a login or a logout: the admin decides (A21, white label hosts),
-/// else LocalVerifyDomainService: only this server's own host.
-async fn same_domain(state: &AppState, play_uri: &str) -> bool {
-    if let Some(admin) = state.admin.as_ref().filter(|a| a.has("api/domain/verify")) {
-        return admin.verify_domain(play_uri).await;
-    }
-    host_of(play_uri).is_some() && host_of(play_uri) == host_of(&state.config.pusher_url)
-}
+pub use config::{OidcConfig, Provider};
+use config::{basic_auth, identity, provider, same_domain, token_request};
+pub use crypto::seal;
+use crypto::{clear_cookie, cookie, random_token, set_cookie, unseal};
+use profile::{profile, profile_callback};
 
 fn redirect(to: &str, cookies: &[String]) -> Response {
     let mut r = (StatusCode::FOUND, [(header::LOCATION, to.to_owned())]).into_response();
@@ -156,36 +42,6 @@ fn redirect(to: &str, cookies: &[String]) -> Response {
         }
     }
     r
-}
-
-fn cookie_key(secret: &str) -> aws_lc_rs::aead::LessSafeKey {
-    let key = Sha256::digest(format!("workadventure oidc cookie:{secret}").as_bytes());
-    let key = aws_lc_rs::aead::UnboundKey::new(&aws_lc_rs::aead::AES_256_GCM, &key).expect("a 32-byte key");
-    aws_lc_rs::aead::LessSafeKey::new(key)
-}
-
-/// `nonce || ciphertext || tag`, base64url.
-pub fn seal(secret: &str, plain: &str) -> String {
-    let mut nonce = [0u8; 12];
-    aws_lc_rs::rand::fill(&mut nonce).expect("system randomness");
-    let mut data = plain.as_bytes().to_vec();
-    cookie_key(secret)
-        .seal_in_place_append_tag(
-            aws_lc_rs::aead::Nonce::assume_unique_for_key(nonce),
-            aws_lc_rs::aead::Aad::empty(),
-            &mut data,
-        )
-        .expect("sealing");
-    URL_SAFE_NO_PAD.encode([nonce.as_slice(), &data].concat())
-}
-
-fn unseal(secret: &str, sealed: &str) -> Option<String> {
-    let raw = URL_SAFE_NO_PAD.decode(sealed).ok()?;
-    let (nonce, rest) = raw.split_at_checked(12)?;
-    let nonce = aws_lc_rs::aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
-    let mut data = rest.to_vec();
-    let plain = cookie_key(secret).open_in_place(nonce, aws_lc_rs::aead::Aad::empty(), &mut data).ok()?;
-    String::from_utf8(plain.to_vec()).ok()
 }
 
 /// The id_token: signed by the provider, for this client, not expired, carrying the nonce of this login.
@@ -218,10 +74,6 @@ async fn verify_id_token(state: &AppState, p: &Provider, id_token: &str, nonce: 
         return Err("the id_token's nonce is not this login's".into());
     }
     Ok(())
-}
-
-fn random_token() -> String {
-    URL_SAFE_NO_PAD.encode([uuid::Uuid::new_v4().as_bytes().as_slice(), uuid::Uuid::new_v4().as_bytes()].concat())
 }
 
 async fn login_screen(State(state): State<AppState>, RawQuery(q): RawQuery) -> Response {
@@ -325,38 +177,6 @@ async fn userinfo(
     r.json().await.map_err(|e| UserinfoError::Failed(e.to_string()))
 }
 
-/// The username, locale and tags of the provider's claims, under the configured claim names.
-fn identity(oidc: &OidcConfig, info: &Value) -> (Option<String>, Option<String>, Option<Vec<String>>) {
-    let text = |k: &str| info[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let tags = match &info[oidc.tags_claim.as_str()] {
-        Value::Array(a) => Some(a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect()),
-        _ => None,
-    };
-    (text(&oidc.username_claim), text(&oidc.locale_claim), tags)
-}
-
-fn basic_auth(oidc: &OidcConfig) -> String {
-    let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    format!("Basic {}", STANDARD.encode(format!("{}:{}", enc(&oidc.client_id), enc(&oidc.client_secret))))
-}
-
-/// A request to the token endpoint, authenticated as this client: the tokens it answers.
-async fn token_request(state: &AppState, p: &Provider, form: &[(&str, &str)]) -> Result<Value, String> {
-    let oidc = state.oidc.as_ref().ok_or("OpenID is not configured")?;
-    let body = form_urlencoded::Serializer::new(String::new()).extend_pairs(form).finish();
-    let r = state
-        .http
-        .post(&p.token_endpoint)
-        .header(header::AUTHORIZATION, basic_auth(oidc))
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(body)
-        .timeout(Duration::from_secs(50))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    r.json().await.map_err(|e| e.to_string())
-}
-
 /// The access token, the id_token, and the refresh token if the provider gives one.
 async fn exchange_code(
     state: &AppState,
@@ -377,24 +197,6 @@ async fn exchange_code(
         (Some(access), Some(id)) => Ok((access, id, text("refresh_token"))),
         _ => Err(format!("no access token or no id_token: {tokens}")),
     }
-}
-
-fn escape_html(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '/' => out.push_str("&#x2F;"),
-            '`' => out.push_str("&#x60;"),
-            '=' => out.push_str("&#x3D;"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 fn html(body: String, cookies: &[String]) -> Response {
@@ -631,70 +433,6 @@ pub async fn check_with_refresh(state: &AppState, claims: &Claims) -> Result<Che
     Ok(Checked { info, renewed: Some(renewed) })
 }
 
-/// `/profile-callback?token&playUri`: on to the admin's profile screen (OPID_PROFILE_SCREEN_PROVIDER), or to
-/// `/profile` without an admin, once the provider still accepts the token. The values go unencoded, as the pusher
-/// sends them.
-async fn profile_callback(State(state): State<AppState>, RawQuery(q): RawQuery) -> Response {
-    let pairs = query_pairs(q.as_deref());
-    let get = |k: &str| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    let (Some(token), Some(play_uri)) = (get("token"), get("playUri")) else {
-        return (StatusCode::BAD_REQUEST, "token and playUri are required").into_response();
-    };
-    let failed =
-        || (StatusCode::INTERNAL_SERVER_ERROR, "Token cannot be checked on OpenID connect provider").into_response();
-    let Some(access_token) = jwt::verify(&state.config.secret_key, &token).ok().and_then(|c| c.access_token) else {
-        return failed();
-    };
-    if check_access_token(&state, &access_token).await.is_none() {
-        return failed();
-    }
-    let screen = match &state.admin {
-        Some(_) => match state.config.raw.get("OPID_PROFILE_SCREEN_PROVIDER").filter(|p| !p.is_empty()) {
-            Some(p) => p.clone(),
-            None => return (StatusCode::INTERNAL_SERVER_ERROR, "No admin backoffice set!").into_response(),
-        },
-        None => "/profile".to_owned(),
-    };
-    redirect(&format!("{screen}?accessToken={access_token}&playUri={play_uri}"), &[])
-}
-
-/// `/profile?accessToken`: what the provider says of the user (OpenIdProfileController), escaped here.
-async fn profile(State(state): State<AppState>, RawQuery(q): RawQuery) -> Response {
-    let pairs = query_pairs(q.as_deref());
-    let Some(access_token) = pairs.iter().find(|(n, _)| n == "accessToken").map(|(_, v)| v.clone()) else {
-        return (StatusCode::BAD_REQUEST, "accessToken is required").into_response();
-    };
-    let Some(info) = check_access_token(&state, &access_token).await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Token cannot be checked on OpenID connect provider")
-            .into_response();
-    };
-    let field = |label: &str, v: Option<String>| {
-        v.map(|v| format!(r#"<p style="margin: 0;font-size: 12px;">{label}</p><p style="margin: 0 0 5px 0;font-weight: bold;">{}</p>"#, escape_html(&v)))
-    };
-    let tags = info["tags"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
-    let lines: Vec<String> = [
-        field("Your email or application id:", info["email"].as_str().map(str::to_owned)),
-        field("Your name:", info["name"].as_str().map(str::to_owned)),
-        field("Your access right:", tags),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let body = if lines.is_empty() {
-        r#"<p style="margin: 0;">No information about your profile provided 😱</p>"#.to_owned()
-    } else {
-        lines.concat()
-    };
-    let picture = escape_html(info["profile"].as_str().unwrap_or("/static/images/logo-WA-min.png"));
-    let domain = escape_html(state.oidc.as_ref().map_or("", |o| o.issuer.as_str()));
-    let html = format!(
-        r#"<!DOCTYPE html><html><head><style>*{{font-family: Roboto, monospace;}} body{{text-align: center;}} section{{margin: 20px;}}</style></head>
-<body><div class="container"><section><img src="{picture}"></section>
-<section>Profile validated by domain: <span style="font-weight: bold">{domain}</span></section><section>{body}</section></div></body></html>"#
-    );
-    ([(header::CONTENT_TYPE, "text/html")], html).into_response()
-}
-
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/profile", get(profile))
@@ -709,6 +447,7 @@ pub fn routes() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use profile::{profile_html, profile_image_url};
 
     #[test]
     fn cookies_round_trip_through_encoding() {
@@ -721,8 +460,76 @@ mod tests {
     }
 
     #[test]
+    fn profile_html_uses_only_the_five_required_entities() {
+        let html = profile_html("https://identity.test/a?b=c`d", &serde_json::json!({ "email": "&<>\"'/=`" }));
+        assert!(html.contains("&amp;&lt;&gt;&quot;&#39;/=`</p>"), "{html}");
+        assert!(html.contains("https://identity.test/a?b=c`d</span>"), "{html}");
+    }
+
+    #[test]
+    fn profile_image_urls_allow_local_paths_and_only_http_schemes() {
+        assert_eq!(profile_image_url(Some(" /avatar.png ")), "/avatar.png");
+        assert_eq!(profile_image_url(Some(r"/\\host")), r"/\\host");
+        assert_eq!(profile_image_url(Some(" https://EXAMPLE.test/avatar.png ")), "https://example.test/avatar.png");
+        for invalid in [
+            "//evil.test/image.png",
+            "javascript:alert(1)",
+            "data:image/png;base64,abc",
+            "ftp://example.test/i.png",
+            "http://[:::",
+        ] {
+            assert_eq!(profile_image_url(Some(invalid)), "/static/images/logo-WA-min.png", "{invalid}");
+        }
+        assert_eq!(profile_image_url(None), "/static/images/logo-WA-min.png");
+    }
+
+    #[test]
+    fn profile_page_escapes_claims_and_renders_empty_profile_text() {
+        let html = profile_html(
+            "https://identity.test",
+            &serde_json::json!({
+                "email": "a<&>\"'",
+                "name": "<script>alert(1)</script>",
+                "tags": ["admin&<"],
+                "profile": "javascript:alert(1)"
+            }),
+        );
+        assert!(html.contains("Profile validated by domain:"));
+        assert!(html.contains("a&lt;&amp;&gt;&quot;&#39;"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("admin&amp;&lt;"));
+        assert!(html.contains("src=\"/static/images/logo-WA-min.png\""));
+        assert!(!html.contains("javascript:"));
+
+        let empty = profile_html("https://identity.test", &serde_json::json!({}));
+        assert!(empty.contains("No information about your profile provided 😱"));
+    }
+
+    #[test]
     fn domains_compare_hosts_only() {
-        assert_eq!(host_of("http://Play.X:8880/a"), Some("play.x".into()));
-        assert_eq!(host_of("nope"), None);
+        assert_eq!(crate::url::host_of("http://Play.X:8880/a").as_deref(), Some("play.x"));
+        assert_eq!(crate::url::host_of("nope"), None);
+    }
+
+    #[tokio::test]
+    async fn same_domain_rejects_backslash_and_non_http_bypasses() {
+        let config = crate::config::Config::load(crate::config::Env::new(
+            [
+                ("SECRET_KEY".to_owned(), "test".to_owned()),
+                ("PUSHER_URL".to_owned(), "https://play.example.com".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .unwrap();
+        let state = AppState::new(config);
+        assert!(same_domain(&state, "https://play.example.com/room").await);
+        for bypass in [
+            r"https://evil.com\@play.example.com/steal",
+            "https://evil.com%5C@play.example.com/steal",
+            "javascript://play.example.com/x",
+        ] {
+            assert!(!same_domain(&state, bypass).await, "expected false for {bypass}");
+        }
     }
 }

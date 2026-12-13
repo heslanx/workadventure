@@ -243,6 +243,21 @@
  "onboarding.woka_validated": {
   "source": "front"
  },
+ "onboarding.item_started": {
+  "source": "front"
+ },
+ "onboarding.item_done": {
+  "source": "front"
+ },
+ "onboarding.item_dismissed": {
+  "source": "front"
+ },
+ "onboarding.opted_out": {
+  "source": "front"
+ },
+ "onboarding.anchor_missing": {
+  "source": "front"
+ },
  "feedback.opened": {
   "source": "front"
  },
@@ -465,6 +480,9 @@
  "meeting.participant.kicked": {
   "source": "front"
  },
+ "meeting.annotation.started": {
+  "source": "front"
+ },
  "meeting.participant.pinned": {
   "source": "front"
  },
@@ -571,6 +589,9 @@
   "source": "front"
  },
  "settings.speaker.selected": {
+  "source": "front"
+ },
+ "status.chosen": {
   "source": "front"
  },
  "user.business_card.opened": {

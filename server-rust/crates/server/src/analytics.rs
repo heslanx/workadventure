@@ -25,6 +25,7 @@ const MAX_EVENTS_PER_REPORT: usize = 100;
 const MAX_PROPERTIES_BYTES: usize = 8 * 1024;
 const MAX_OPEN_HANDLES: usize = 32;
 const MAX_TIMESTAMP_MS: f64 = 8.64e15;
+const MAX_EVENT_ID_LENGTH_UTF16: usize = 255;
 const END_REASONS: [&str; 5] =
     ["closed_by_client", "socket_closed", "join_failed", "pusher_shutdown", "pusher_crashed"];
 
@@ -73,19 +74,31 @@ fn jitter_ms() -> u64 {
     50 + u64::from(nanos) % 201
 }
 
+fn flush_interval(config: &Config) -> Option<Duration> {
+    let every =
+        config.raw.get("ANALYTICS_FLUSH_INTERVAL_MS").and_then(|value| value.parse::<i64>().ok()).unwrap_or(10_000);
+    (every > 0).then(|| Duration::from_millis(every as u64))
+}
+
 impl Analytics {
     pub fn new(config: &Config, admin: &AdminApi, http: reqwest::Client) -> Option<Arc<Self>> {
         if !admin.has("api/analytics/events-batch") || admin.token.is_empty() {
             return None;
         }
-        let num = |k: &str, d: u64| config.raw.get(k).and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(d);
+        let num = |k: &str, d: u64| config.raw.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+        let timeout_ms = config
+            .raw
+            .get("ANALYTICS_TIMEOUT_MS")
+            .and_then(|value| value.parse().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(2_000);
         let raw = |k: &str| config.raw.get(k).filter(|v| !v.is_empty()).cloned();
         Some(Arc::new(Self {
             url: format!("{}/api/analytics/events-batch", admin.base.trim_end_matches('/')),
             authorization: format!("Bearer {}", admin.token),
             http,
             instance: raw("HOSTNAME").or_else(|| raw("SERVER_NAME")).unwrap_or_else(|| "pusher".into()),
-            timeout: Duration::from_millis(num("ANALYTICS_TIMEOUT_MS", 2_000)),
+            timeout: Duration::from_millis(timeout_ms),
             max_queue: num("ANALYTICS_MAX_QUEUE_SIZE", 10_000) as usize,
             max_batch: num("ANALYTICS_MAX_BATCH_SIZE", 1_000) as usize,
             queue: Default::default(),
@@ -95,16 +108,10 @@ impl Analytics {
 
     /// Flushes every ANALYTICS_FLUSH_INTERVAL_MS.
     pub fn spawn(self: &Arc<Self>, config: &Config) {
-        let every = config
-            .raw
-            .get("ANALYTICS_FLUSH_INTERVAL_MS")
-            .and_then(|v| v.parse().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(10_000);
+        let Some(interval) = flush_interval(config) else { return };
         let me = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(every));
-            tick.tick().await;
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
             loop {
                 tick.tick().await;
                 me.flush(None).await;
@@ -113,6 +120,9 @@ impl Analytics {
     }
 
     pub fn enqueue(&self, event: Value) {
+        if !self.can_send() {
+            return;
+        }
         let mut q = self.queue.lock();
         if q.len() >= self.max_queue {
             q.pop_front();
@@ -129,8 +139,15 @@ impl Analytics {
         self.len() == 0
     }
 
+    fn can_send(&self) -> bool {
+        self.max_queue > 0 && self.max_batch > 0
+    }
+
     /// Sends the oldest batch, if any.
     pub async fn flush(&self, deadline: Option<Instant>) {
+        if !self.can_send() {
+            return;
+        }
         let Ok(_one) = self.flushing.try_lock() else { return };
         let events: Vec<Value> = {
             let mut q = self.queue.lock();
@@ -209,14 +226,16 @@ impl Analytics {
         Err(last)
     }
 
-    /// On SIGTERM: sends what is queued, for at most `timeout` (DRAIN_TIMEOUT_MS).
-    pub async fn drain(&self, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
+    pub async fn drain_until(&self, deadline: Instant) {
+        if !self.can_send() {
+            return;
+        }
         while !self.is_empty() && Instant::now() < deadline {
             let before = self.len();
             self.flush(Some(deadline)).await;
             if self.len() == before {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                tokio::time::sleep(Duration::from_millis(50).min(remaining)).await;
             }
         }
     }
@@ -257,6 +276,19 @@ impl Context<'_> {
     }
 }
 
+fn bounded_event_id(readable: String) -> String {
+    if readable.encode_utf16().count() <= MAX_EVENT_ID_LENGTH_UTF16 {
+        readable
+    } else {
+        Sha256::digest(readable.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+fn video_quality_event_id(user_uuid: &str, stream_id: &str, sample_seq: Option<u64>, client_ms: u64) -> String {
+    let sequence = sample_seq.map_or_else(String::new, |sequence| sequence.to_string());
+    bounded_event_id(format!("{user_uuid}:{stream_id}:{sequence}:{client_ms}"))
+}
+
 /// A time a client sent as a number, if a Date can hold it.
 fn client_time(ms: u64) -> Option<u64> {
     ((ms as f64) <= MAX_TIMESTAMP_MS).then_some(ms)
@@ -294,7 +326,7 @@ impl Timed {
             let start = def.interval_fields.as_ref().map_or("startedAt", |f| f.start.as_str());
             let mut p = properties.clone();
             p.insert(start.into(), iso_at(started_ms).into());
-            let id = format!("{}:{handle}:opened:{started_ms}", ctx.info.tab_id);
+            let id = bounded_event_id(format!("{}:{handle}:opened:{started_ms}", ctx.info.tab_id));
             a.enqueue_opt(ctx.envelope(opening, "pusher", started_ms, id, Value::Object(p)));
         }
         self.open.push(Open { handle: handle.into(), event_name: event_name.into(), started_ms, properties });
@@ -333,7 +365,7 @@ impl Timed {
         p.insert(end.into(), iso_at(ended_ms).into());
         p.insert("durationSeconds".into(), duration);
         p.insert(why.into(), reason.into());
-        let id = format!("{}:{handle}:{ended_ms}", ctx.info.tab_id);
+        let id = bounded_event_id(format!("{}:{handle}:{ended_ms}", ctx.info.tab_id));
         a.enqueue_opt(ctx.envelope(&o.event_name, "pusher", ended_ms, id, Value::Object(p)));
     }
 
@@ -365,9 +397,12 @@ impl Timed {
                     let client_openable = CATALOG.get(name).is_some_and(|d| d.openable_by.as_deref() == Some("client"));
                     let inner = properties.get("properties").cloned().unwrap_or(Value::Object(Map::new()));
                     let fits = serde_json::to_string(&inner).is_ok_and(|s| s.len() <= MAX_PROPERTIES_BYTES);
-                    if let (true, true, true, Value::Object(inner)) =
-                        (client_openable, fits, (1..=255).contains(&handle.len()), inner)
-                    {
+                    if let (true, true, true, Value::Object(inner)) = (
+                        client_openable,
+                        fits,
+                        (1..=MAX_EVENT_ID_LENGTH_UTF16).contains(&handle.encode_utf16().count()),
+                        inner,
+                    ) {
                         self.open(a, ctx, handle, name, inner, now_ms());
                     }
                 }
@@ -382,11 +417,11 @@ impl Timed {
                 name => {
                     // A name the catalog does not know, or one the server signs: dropped.
                     let ok = CATALOG.get(name).is_some_and(|d| d.source == e.source)
-                        && e.event_id.len() <= 255
                         && properties.is_object()
                         && client_time(e.client_event_time_ms).is_some();
                     if ok {
-                        a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, e.event_id, properties));
+                        let id = bounded_event_id(e.event_id);
+                        a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, id, properties));
                     }
                 }
             }
@@ -403,14 +438,17 @@ impl Analytics {
 
     /// videoQualityReportMessage: one media.video_quality.sample per sample, for the spaces the socket is in.
     pub fn video_quality(&self, ctx: &Context, report: pb::VideoQualityReportMessage, in_space: impl Fn(&str) -> bool) {
-        for s in report.samples {
+        if report.samples.len() > MAX_EVENTS_PER_REPORT {
+            tracing::warn!(
+                samples = report.samples.len(),
+                max = MAX_EVENTS_PER_REPORT,
+                "video quality report exceeds max samples per report; capping"
+            );
+        }
+        for s in report.samples.into_iter().take(MAX_EVENTS_PER_REPORT) {
             if let Some(p) = video_sample(&s).filter(|_| in_space(&s.space_name)) {
-                let id = format!(
-                    "{}:{}:{}",
-                    ctx.info.user_uuid,
-                    s.stream_id,
-                    s.sample_seq.unwrap_or(s.client_event_time_ms)
-                );
+                let id =
+                    video_quality_event_id(&ctx.info.user_uuid, &s.stream_id, s.sample_seq, s.client_event_time_ms);
                 self.enqueue_opt(ctx.envelope("media.video_quality.sample", "pusher", s.client_event_time_ms, id, p));
             }
         }
@@ -509,6 +547,55 @@ fn video_sample(s: &pb::VideoQualitySampleMessage) -> Option<Value> {
 mod tests {
     use super::*;
 
+    fn test_config(pairs: &[(&str, &str)]) -> Config {
+        let mut vars = HashMap::from([("SECRET_KEY".to_owned(), "test-secret".to_owned())]);
+        vars.extend(pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())));
+        Config::load(crate::config::Env::new(vars)).expect("valid analytics test config")
+    }
+
+    fn analytics_for(pairs: &[(&str, &str)]) -> Arc<Analytics> {
+        let config = test_config(pairs);
+        let admin = AdminApi::with(
+            "http://127.0.0.1:1",
+            "test-token",
+            json!({"api/analytics/events-batch": "v1"}),
+            reqwest::Client::new(),
+        );
+        Analytics::new(&config, &admin, reqwest::Client::new()).expect("analytics capability enabled")
+    }
+
+    #[test]
+    fn a_zero_analytics_queue_limit_rejects_events() {
+        let analytics = analytics_for(&[("ANALYTICS_MAX_QUEUE_SIZE", "0")]);
+        analytics.enqueue(json!({"eventName": "test"}));
+        assert!(analytics.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_zero_analytics_batch_limit_does_not_drain_queued_events() {
+        let analytics = analytics_for(&[("ANALYTICS_MAX_BATCH_SIZE", "0")]);
+        analytics.queue.lock().push_back(json!({"eventName": "test"}));
+
+        analytics.flush(Some(Instant::now())).await;
+
+        assert_eq!(analytics.len(), 1);
+    }
+
+    #[test]
+    fn non_positive_analytics_flush_intervals_disable_the_timer() {
+        for value in ["0", "-1", "-10"] {
+            let config = test_config(&[("ANALYTICS_FLUSH_INTERVAL_MS", value)]);
+            assert_eq!(flush_interval(&config), None, "interval {value}");
+        }
+        assert_eq!(flush_interval(&test_config(&[])), Some(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn a_zero_analytics_timeout_keeps_its_existing_default() {
+        let analytics = analytics_for(&[("ANALYTICS_TIMEOUT_MS", "0")]);
+        assert_eq!(analytics.timeout, Duration::from_secs(2));
+    }
+
     // A sender's capture size and quality setting are reported on its outbound samples only, and a size above 65535 is dropped.
     #[test]
     fn a_senders_setup_is_reported_only_on_its_outbound_samples() {
@@ -531,5 +618,103 @@ mod tests {
         let inbound = video_sample(&sample(pb::VideoQualityStreamDirection::Inbound)).expect("a valid sample");
         assert!(inbound["captureWidth"].is_null());
         assert!(inbound["qualitySetting"].is_null());
+    }
+
+    #[test]
+    fn video_quality_ids_preserve_empty_sequences_and_hash_after_255_utf16_units() {
+        assert_eq!(video_quality_event_id("uuid", "stream", None, 12345), "uuid:stream::12345");
+        assert_eq!(video_quality_event_id("uuid", "stream", Some(0), 12345), "uuid:stream:0:12345");
+
+        let at_limit = video_quality_event_id(&"u".repeat(250), "s", None, 1);
+        assert_eq!(at_limit.encode_utf16().count(), 255);
+        assert_eq!(at_limit, format!("{}:s::1", "u".repeat(250)));
+
+        let over_limit = video_quality_event_id(&"u".repeat(251), "s", None, 1);
+        assert_eq!(over_limit, "22a200107db468233519c037b29c523eb266061a501e0eaa71705107d4e4fd17");
+        assert!(over_limit.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+
+        let unicode_uuid = "😀".repeat(124);
+        let unicode_readable = video_quality_event_id(&unicode_uuid, "s", None, 12);
+        assert_eq!(unicode_readable.encode_utf16().count(), 254);
+        assert!(unicode_readable.len() > 255);
+        assert_eq!(unicode_readable, format!("{unicode_uuid}:s::12"));
+    }
+
+    fn analytics_context(info: &SessionInfo) -> Context<'_> {
+        Context { info, user_id: Some(7), space_user_id: "space-user-1".into() }
+    }
+
+    fn analytics_session(tab_id: &str) -> SessionInfo {
+        SessionInfo {
+            room_id: "room-1".into(),
+            world: "world-1".into(),
+            user_uuid: "user-1".into(),
+            tab_id: tab_id.into(),
+            analytics_enabled: true,
+            ..SessionInfo::default()
+        }
+    }
+
+    #[test]
+    fn video_quality_caps_samples_at_max_events_per_report() {
+        let analytics = analytics_for(&[]);
+        let info = analytics_session("tab-1");
+        let ctx = analytics_context(&info);
+        let samples = (0..105)
+            .map(|seq| pb::VideoQualitySampleMessage {
+                stream_id: "stream-1".into(),
+                space_name: "space".into(),
+                client_event_time_ms: 1_700_000_000_000 + seq,
+                sample_seq: Some(seq),
+                direction: pb::VideoQualityStreamDirection::Outbound as i32,
+                stream_category: pb::VideoQualityStreamCategory::Video as i32,
+                transport_type: pb::VideoQualityTransportType::P2p as i32,
+                ..Default::default()
+            })
+            .collect();
+
+        analytics.video_quality(&ctx, pb::VideoQualityReportMessage { samples }, |_| true);
+
+        assert_eq!(analytics.len(), MAX_EVENTS_PER_REPORT);
+    }
+
+    #[test]
+    fn timed_open_close_and_report_hash_event_ids_exceeding_utf16_limit() {
+        let analytics = analytics_for(&[]);
+        let info = analytics_session(&"t".repeat(240));
+        let ctx = analytics_context(&info);
+        let mut timed = Timed::default();
+        let handle = "h".repeat(20);
+
+        assert!(timed.open(&analytics, &ctx, &handle, "user.disconnected", Map::new(), 1_700_000_000_000));
+        timed.close(&analytics, &ctx, &handle, "closed_by_client");
+
+        let long_report_id = "r".repeat(256);
+        timed.report(
+            &analytics,
+            &ctx,
+            pb::AnalyticsEventReportMessage {
+                events: vec![pb::AnalyticsEventMessage {
+                    event_name: "onboarding.woka_validated".into(),
+                    source: "front".into(),
+                    client_event_time_ms: 1_700_000_000_000,
+                    event_id: long_report_id,
+                    properties: Some(crate::wire::json_to(&json!({"scene": "woka"}))),
+                }],
+            },
+        );
+
+        let events: Vec<Value> = analytics.queue.lock().iter().cloned().collect();
+        assert_eq!(events.len(), 3);
+        for event in &events {
+            let event_id = event["eventId"].as_str().expect("eventId string");
+            assert!(
+                event_id.encode_utf16().count() <= MAX_EVENT_ID_LENGTH_UTF16,
+                "eventId exceeded UTF-16 limit: len={}",
+                event_id.encode_utf16().count()
+            );
+            assert_eq!(event_id.len(), 64, "expected SHA-256 hex digest, got {event_id}");
+            assert!(event_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+        }
     }
 }

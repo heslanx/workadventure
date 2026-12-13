@@ -116,6 +116,8 @@ pub struct MapDetailsData {
     pub background_color: ::std::option::Option<::std::string::String>,
     #[serde(rename = "backgroundSceneImage", skip_serializing_if = "::std::option::Option::is_none")]
     pub background_scene_image: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "bypassApp", skip_serializing_if = "::std::option::Option::is_none")]
+    pub bypass_app: ::std::option::Option<bool>,
     #[serde(rename = "bypassPwa", skip_serializing_if = "::std::option::Option::is_none")]
     pub bypass_pwa: ::std::option::Option<bool>,
     #[serde(rename = "cameraBackgrounds", default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -174,6 +176,8 @@ pub struct MapDetailsData {
     pub metatags: ::std::option::Option<MapDetailsDataMetatags>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub modules: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(rename = "onboardingUrl", skip_serializing_if = "::std::option::Option::is_none")]
+    pub onboarding_url: ::std::option::Option<::std::string::String>,
     #[serde(rename = "opidLogoutRedirectUrl", skip_serializing_if = "::std::option::Option::is_none")]
     pub opid_logout_redirect_url: ::std::option::Option<::std::string::String>,
     #[serde(rename = "opidWokaNamePolicy", skip_serializing_if = "::std::option::Option::is_none")]

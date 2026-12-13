@@ -67,5 +67,9 @@ mod tests {
         let mut absent = minimal;
         absent.as_object_mut().unwrap().remove("visitCardUrl");
         assert!(!fits::<RoomAccess>(&absent));
+        assert!(fits::<MapDetailsData>(
+            &json!({"group": null, "bypassApp": true, "onboardingUrl": "https://x/o.json"})
+        ));
+        assert!(fits::<MapDetailsData>(&json!({"group": "g", "bypassPwa": false, "onboardingUrl": null})));
     }
 }
