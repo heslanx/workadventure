@@ -373,12 +373,12 @@ fn session_idle_timer() -> Duration {
     *IDLE_TIMER.get().unwrap_or(&Duration::from_secs(120))
 }
 
-/// Upgrades that are refused still get a WebSocket: one message, then a normal close (the front reads the
+/// Upgrades that are refused still get a WebSocket: one message numbered `nonce`, then a normal close (the front reads the
 /// reason from the message).
-pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Message) {
+pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Message, nonce: u32) {
     let mut socket = socket;
     let body = pb::ServerToClientMessage { message: Some(message) }.encode_to_vec();
-    let _ = socket.send(Message::Binary(wire::envelope(1, &body))).await;
+    let _ = socket.send(Message::Binary(wire::envelope(nonce, &body))).await;
     let _ = socket.send(close(1000, "Error message sent")).await;
 }
 

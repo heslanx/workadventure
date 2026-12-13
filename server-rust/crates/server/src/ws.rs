@@ -21,7 +21,8 @@ const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 enum Upgrade {
     Fresh(Box<SessionInfo>),
     Resume(std::sync::Arc<Session>, u32),
-    Reject(Box<pb::server_to_client_message::Message>),
+    /// The message, and the nonce of its frame: right after the last one a resuming client has.
+    Reject(Box<pb::server_to_client_message::Message>, u32),
     Refuse(u16, &'static str),
 }
 
@@ -43,14 +44,14 @@ fn error_screen(
     })
 }
 
-fn internal_error(details: &str) -> Upgrade {
-    Upgrade::Reject(Box::new(error_screen(
+fn internal_error(details: &str) -> Box<pb::server_to_client_message::Message> {
+    Box::new(error_screen(
         "error",
         "internal_error",
         "500 Internal Server Error",
         "Something wrong happened while connecting!",
         details.into(),
-    )))
+    ))
 }
 
 /// toErrorScreenMessage: an ErrorApiData of the admin as the front's error screen.
@@ -101,7 +102,6 @@ pub fn application_of(a: &serde_json::Value) -> pb::ApplicationMessage {
 }
 
 async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &HeaderMap) -> Upgrade {
-    use pb::server_to_client_message::Message as M;
     let pairs = query_pairs(query);
     let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
 
@@ -111,36 +111,66 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
         .map(|k| format!("Parameter {k}: Required"))
         .collect();
     if !missing.is_empty() {
-        return Upgrade::Reject(Box::new(error_screen(
+        let message = error_screen(
             "error",
             "WS_BAD_REQUEST",
             "400 Bad Request",
             "Something wrong happened while connecting!",
             missing.join("\n"),
-        )));
+        );
+        return Upgrade::Reject(Box::new(message), 1);
     }
     let room_id = get("roomId").unwrap_or_default();
     let connection_id = get("connectionId").filter(|c| !c.is_empty());
 
     // A transport resume: only onto a session that is still there, for the same token and room.
-    if let Some(raw) = get("lastReceivedNonce").filter(|v| !v.is_empty()) {
-        let Ok(last) = raw.parse::<u32>() else {
-            return internal_error(&format!(
-                "Parameter lastReceivedNonce: Expected nonnegative integer, received {raw}"
-            ));
-        };
+    let resume = match get("lastReceivedNonce").filter(|v| !v.is_empty()) {
+        None => None,
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(last) => Some(last),
+            Err(_) => {
+                let details = format!("Parameter lastReceivedNonce: Expected nonnegative integer, received {raw}");
+                return Upgrade::Reject(internal_error(&details), 1);
+            }
+        },
+    };
+    if let Some(last) = resume {
         let retained = connection_id.as_ref().and_then(|c| state.sessions.get(c).map(|s| s.clone()));
-        return match retained {
-            Some(s) if !s.is_ended() && s.info.token == token && s.info.room_id == room_id => Upgrade::Resume(s, last),
-            _ => Upgrade::Refuse(1008, "Cannot replace socket: previous connection not retained"),
-        };
+        if let Some(s) = retained
+            && !s.is_ended()
+            && s.info.token == token
+            && s.info.room_id == room_id
+        {
+            return Upgrade::Resume(s, last);
+        }
     }
+
+    // A resume that cannot be honoured still goes through the checks, as in the pusher (#7169): a client resuming
+    // onto a server of another version gets its error screen, numbered after the frames it already has.
+    match admit(state, &pairs, room_id, connection_id, token, headers).await {
+        Err(message) => Upgrade::Reject(message, resume.map_or(1, |last| last.saturating_add(1))),
+        Ok(_) if resume.is_some() => Upgrade::Refuse(1008, "Cannot replace socket: previous connection not retained"),
+        Ok(info) => Upgrade::Fresh(info),
+    }
+}
+
+/// The checks of a new connection (version, token, admin or local access), as its session or the reason it is refused.
+async fn admit(
+    state: &AppState,
+    pairs: &[(String, String)],
+    room_id: String,
+    connection_id: Option<String>,
+    token: &str,
+    headers: &HeaderMap,
+) -> Result<Box<SessionInfo>, Box<pb::server_to_client_message::Message>> {
+    use pb::server_to_client_message::Message as M;
+    let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
 
     let version = get("version").unwrap_or_default();
     if let Some(expected) = state.front.api_version()
         && expected != version
     {
-        return Upgrade::Reject(Box::new(M::ErrorScreenMessage(pb::ErrorScreenMessage {
+        return Err(Box::new(M::ErrorScreenMessage(pb::ErrorScreenMessage {
             r#type: "retry".into(),
             code: Some("NEW_VERSION".into()),
             title: Some("Please refresh".into()),
@@ -157,13 +187,13 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
 
     let claims = if token.is_empty() {
         if state.config.disable_anonymous {
-            return internal_error("Expecting token");
+            return Err(internal_error("Expecting token"));
         }
         jwt::Claims::default()
     } else {
         match jwt::verify(&state.config.secret_key, token) {
             Ok(c) => c,
-            Err(_) => return Upgrade::Reject(Box::new(M::TokenExpiredMessage(pb::TokenExpiredMessage {}))),
+            Err(_) => return Err(Box::new(M::TokenExpiredMessage(pb::TokenExpiredMessage {}))),
         }
     };
 
@@ -193,22 +223,22 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
             })
             .await;
         if access["status"] != "ok" {
-            return Upgrade::Reject(Box::new(admin_error_screen(&access)));
+            return Err(Box::new(admin_error_screen(&access)));
         }
         if access["isCharacterTexturesValid"] == false {
-            return Upgrade::Reject(Box::new(M::InvalidCharacterTextureMessage(pb::InvalidCharacterTextureMessage {
+            return Err(Box::new(M::InvalidCharacterTextureMessage(pb::InvalidCharacterTextureMessage {
                 message: "Invalid character textures".into(),
             })));
         }
         if access["isCompanionTextureValid"] == false {
-            return Upgrade::Reject(Box::new(M::InvalidCompanionTextureMessage(pb::InvalidCompanionTextureMessage {
+            return Err(Box::new(M::InvalidCompanionTextureMessage(pb::InvalidCompanionTextureMessage {
                 message: "Invalid companion texture".into(),
             })));
         }
         let strs = |k: &str| -> Vec<String> {
             access[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
         };
-        return Upgrade::Fresh(Box::new(SessionInfo {
+        return Ok(Box::new(SessionInfo {
             world: access["world"].as_str().unwrap_or_default().to_owned(),
             can_edit: access["canEdit"].as_bool().unwrap_or(false),
             can_record: access["canRecord"].as_bool().unwrap_or(false),
@@ -233,7 +263,7 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
         }));
     }
     let Some(textures) = local_admin::resolve_textures(&texture_ids) else {
-        return Upgrade::Reject(Box::new(M::InvalidCharacterTextureMessage(pb::InvalidCharacterTextureMessage {
+        return Err(Box::new(M::InvalidCharacterTextureMessage(pb::InvalidCharacterTextureMessage {
             message: "Invalid character textures".into(),
         })));
     };
@@ -242,17 +272,17 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
         Some(id) => match local_admin::resolve_companion(&id) {
             Some(t) => Some(t),
             None => {
-                return Upgrade::Reject(Box::new(M::InvalidCompanionTextureMessage(
-                    pb::InvalidCompanionTextureMessage { message: "Invalid companion texture".into() },
-                )));
+                return Err(Box::new(M::InvalidCompanionTextureMessage(pb::InvalidCompanionTextureMessage {
+                    message: "Invalid companion texture".into(),
+                })));
             }
         },
     };
     let Some(world) = local_admin::world_of(&room_id) else {
-        return internal_error("User cannot access this world");
+        return Err(internal_error("User cannot access this world"));
     };
     let tags = claims.tags.clone().unwrap_or_default();
-    Upgrade::Fresh(Box::new(SessionInfo {
+    Ok(Box::new(SessionInfo {
         can_record: local_admin::can_record(&state.config, claims.access_token.is_some()),
         analytics_enabled: false,
         activated_invite_user: true,
@@ -299,7 +329,7 @@ pub async fn ws_room(
                 tracing::info!(user = %session.info.user_uuid, "transport resume refused");
             }
         }),
-        Upgrade::Reject(message) => ws.on_upgrade(move |socket| session::reject(socket, *message)),
+        Upgrade::Reject(message, nonce) => ws.on_upgrade(move |socket| session::reject(socket, *message, nonce)),
         Upgrade::Refuse(code, reason) => ws.on_upgrade(move |socket| session::refuse(socket, code, reason)),
     }
 }
@@ -321,9 +351,13 @@ mod tests {
     const BASE: &str = "roomId=http%3A%2F%2Fplay.test%2F_%2Fglobal%2Fmaps.test%2Fm.json&version=v&chatID=&roomName=r&cameraState=true&microphoneState=true&tabId=t";
 
     fn screen(u: Upgrade) -> pb::ErrorScreenMessage {
+        screen_and_nonce(u).0
+    }
+
+    fn screen_and_nonce(u: Upgrade) -> (pb::ErrorScreenMessage, u32) {
         match u {
-            Upgrade::Reject(m) => match *m {
-                M::ErrorScreenMessage(e) => e,
+            Upgrade::Reject(m, nonce) => match *m {
+                M::ErrorScreenMessage(e) => (e, nonce),
                 other => panic!("not an error screen: {other:?}"),
             },
             _ => panic!("not a rejection"),
@@ -335,22 +369,27 @@ mod tests {
         let s = state(&[]);
         let h = HeaderMap::new();
         // Missing parameters, each named.
-        let e = screen(prepare(&s, Some("roomId=x"), "", &h).await);
+        let (e, nonce) = screen_and_nonce(prepare(&s, Some("roomId=x&lastReceivedNonce=3"), "", &h).await);
+        assert_eq!(nonce, 1, "the query is checked before the nonce is read");
         assert_eq!(e.code.as_deref(), Some("WS_BAD_REQUEST"));
         assert!(e.details.unwrap().contains("Parameter tabId: Required"));
         // A resume: a bad nonce, then a session that is not retained.
-        let e = screen(prepare(&s, Some(&format!("{BASE}&lastReceivedNonce=abc")), "", &h).await);
+        let (e, nonce) = screen_and_nonce(prepare(&s, Some(&format!("{BASE}&lastReceivedNonce=abc")), "", &h).await);
         assert!(e.details.unwrap().contains("lastReceivedNonce"));
+        assert_eq!(nonce, 1);
         let r = prepare(&s, Some(&format!("{BASE}&lastReceivedNonce=3&connectionId=gone")), "", &h).await;
         assert!(matches!(r, Upgrade::Refuse(1008, _)));
         // A token that does not verify.
         let r = prepare(&s, Some(BASE), "not.a.jwt", &h).await;
-        assert!(matches!(r, Upgrade::Reject(m) if matches!(*m, M::TokenExpiredMessage(_))));
+        assert!(matches!(r, Upgrade::Reject(m, 1) if matches!(*m, M::TokenExpiredMessage(_))));
+        // The same refusal for a resume that was not retained: numbered after the client's last frame (#7169).
+        let r = prepare(&s, Some(&format!("{BASE}&lastReceivedNonce=9&connectionId=gone")), "not.a.jwt", &h).await;
+        assert!(matches!(r, Upgrade::Reject(m, 10) if matches!(*m, M::TokenExpiredMessage(_))));
         // Unknown textures and companions.
         let r = prepare(&s, Some(&format!("{BASE}&characterTextureIds=nope")), "", &h).await;
-        assert!(matches!(r, Upgrade::Reject(m) if matches!(*m, M::InvalidCharacterTextureMessage(_))));
+        assert!(matches!(r, Upgrade::Reject(m, 1) if matches!(*m, M::InvalidCharacterTextureMessage(_))));
         let r = prepare(&s, Some(&format!("{BASE}&companionTextureId=nope")), "", &h).await;
-        assert!(matches!(r, Upgrade::Reject(m) if matches!(*m, M::InvalidCompanionTextureMessage(_))));
+        assert!(matches!(r, Upgrade::Reject(m, 1) if matches!(*m, M::InvalidCompanionTextureMessage(_))));
         // A room of no world.
         let r = prepare(
             &s,
@@ -371,6 +410,33 @@ mod tests {
             (info.ip_address.as_str(), info.tab_id.as_str(), info.world.as_str()),
             ("203.0.113.7", "t", "http://play.test")
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_resume_numbers_its_error_frame_after_the_clients_last_one() {
+        use futures_util::StreamExt;
+        use prost::Message as _;
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let state = state(&[("API_VERSION_HASH", "expected")]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, crate::router(state)).await.unwrap() });
+        let wait = std::time::Duration::from_secs(5);
+        for (query, expected_nonce) in [("", 1), ("&lastReceivedNonce=13&connectionId=gone", 14)] {
+            let url = format!("ws://{address}/ws/room?{BASE}{query}");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            let Some(Ok(WsMsg::Binary(frame))) = tokio::time::timeout(wait, ws.next()).await.unwrap() else {
+                panic!("no error frame")
+            };
+            let envelope = pb::PusherToFrontWebSocketMessage::decode(frame).unwrap();
+            assert_eq!(envelope.nonce, expected_nonce);
+            let Some(M::ErrorScreenMessage(e)) = envelope.message.and_then(|m| m.message) else { panic!("no screen") };
+            assert_eq!(e.code.as_deref(), Some("NEW_VERSION"));
+            let close = tokio::time::timeout(wait, ws.next()).await.unwrap();
+            assert!(matches!(close, Some(Ok(WsMsg::Close(Some(ref c)))) if u16::from(c.code) == 1000), "{close:?}");
+        }
+        server.abort();
     }
 
     #[test]
