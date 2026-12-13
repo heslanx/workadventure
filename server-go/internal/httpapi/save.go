@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 
 	"github.com/workadventure/workadventure/server-go/internal/admin"
@@ -56,8 +55,7 @@ func (api *API) save(what admin.SaveWhat) http.HandlerFunc {
 		}
 		if tok.AccessToken != "" {
 			if err := api.admin.SaveUser(r.Context(), what, tok.Identifier, roomURL, value); err != nil {
-				slog.Error("the admin did not save the player's choice", "error", err)
-				text(w, http.StatusInternalServerError, "Internal Server Error")
+				api.fail(w, r, err)
 				return
 			}
 		}

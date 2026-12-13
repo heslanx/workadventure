@@ -3,13 +3,20 @@ package mapstorage
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,6 +40,33 @@ func zipOf(t *testing.T, files map[string]string) []byte {
 		_, _ = w.Write([]byte(content))
 	}
 	_ = z.Close()
+	return buf.Bytes()
+}
+
+type rawZipEntry struct {
+	name    string
+	content []byte
+	size    uint64
+}
+
+func zipWithDeclaredSizes(t *testing.T, entries ...rawZipEntry) []byte {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for _, entry := range entries {
+		header := &zip.FileHeader{Name: entry.name, Method: zip.Store, CRC32: crc32.ChecksumIEEE(entry.content)}
+		header.CompressedSize64 = uint64(len(entry.content))
+		header.UncompressedSize64 = entry.size
+		w, err := z.CreateRaw(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return buf.Bytes()
 }
 
@@ -106,6 +140,52 @@ func TestUploadKeepsEditedWAMAndGeneratesMissingOnes(t *testing.T) {
 	}
 	if _, ok := hs.maps()["dir/map2.wam"]; !ok {
 		t.Fatalf("listed: %v", hs.maps())
+	}
+}
+
+func TestUploadNotifiesMapChangesAfterReleasingTreeLock(t *testing.T) {
+	hs := newHarness(t)
+	changed := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	hs.s.Changed = func(string, bool) {
+		close(changed)
+		<-release
+	}
+	archive := zipOf(t, map[string]string{"maps/office.wam": wamFile})
+	uploaded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		uploaded <- hs.do(http.MethodPost, "/upload", archive, "zip")
+	}()
+	select {
+	case <-changed:
+	case response := <-uploaded:
+		t.Fatalf("upload ended before notifying the map: %d %s", response.Code, response.Body)
+	case <-time.After(2 * time.Second):
+		t.Fatal("upload did not notify the map")
+	}
+	downloaded := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		downloaded <- hs.do(http.MethodGet, "/download?directory=maps", nil, "")
+	}()
+	select {
+	case response := <-downloaded:
+		if response.Code != http.StatusOK {
+			unblock()
+			<-uploaded
+			t.Fatalf("download while the notification waits: %d %s", response.Code, response.Body)
+		}
+	case <-time.After(2 * time.Second):
+		unblock()
+		<-uploaded
+		<-downloaded
+		t.Fatal("download waited for the map-change callback")
+	}
+	unblock()
+	if response := <-uploaded; response.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", response.Code, response.Body)
 	}
 }
 
@@ -205,6 +285,68 @@ func TestUploadedSoundsArePublicAndServedInRanges(t *testing.T) {
 	}
 }
 
+func TestPrivateFilesRejectUnauthenticatedPost(t *testing.T) {
+	hs := newHarness(t)
+	_ = os.MkdirAll(filepath.Join(hs.dir, "private/files"), 0o755)
+	file := filepath.Join(hs.dir, "private/files/doc-p.pdf")
+	if err := os.WriteFile(file, []byte("private file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/private/files/doc-p.pdf", strings.NewReader("replacement"))
+	w := httptest.NewRecorder()
+	hs.h.ServeHTTP(w, r)
+	if w.Code != http.StatusMethodNotAllowed && w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated POST was not refused: %d %q", w.Code, w.Body.String())
+	}
+	if w.Body.String() == "private file" {
+		t.Fatal("unauthenticated POST exposed a private file")
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "private file" {
+		t.Fatalf("unauthenticated POST changed the private file: %q, %v", data, err)
+	}
+}
+
+func TestUploadRejectsNegativeUncompressedLimit(t *testing.T) {
+	hs := newHarness(t)
+	hs.h = hs.s.Handler(Options{Auth: Auth{Basic: true, User: "john.doe", Password: "password"}, MaxUncompressed: -1})
+	w := hs.do(http.MethodPost, "/upload", zipOf(t, map[string]string{"assets/small.txt": "x"}), "zip")
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("negative upload size limit: %d %s", w.Code, w.Body)
+	}
+	if files := walk(hs.dir); len(files) != 0 {
+		t.Fatalf("invalid limit wrote files: %v", files)
+	}
+}
+
+func TestUploadRejectsZip64CumulativeSizeOverflow(t *testing.T) {
+	hs := newHarness(t)
+	archive := zipWithDeclaredSizes(t,
+		rawZipEntry{name: "assets/small.txt", content: []byte("0123456789"), size: 10},
+		rawZipEntry{name: "assets/huge.txt", size: ^uint64(0)},
+	)
+	w := hs.do(http.MethodPost, "/upload", archive, "zip")
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized ZIP64 archive: %d %s", w.Code, w.Body)
+	}
+	if files := walk(hs.dir); len(files) != 0 {
+		t.Fatalf("a refused archive wrote files: %v", files)
+	}
+}
+
+func TestUploadRejectsZip64EntryThatOverflowsInt64(t *testing.T) {
+	hs := newHarness(t)
+	maxInt64 := int64(1<<63 - 1)
+	hs.h = hs.s.Handler(Options{Auth: Auth{Basic: true, User: "john.doe", Password: "password"}, MaxUncompressed: maxInt64})
+	archive := zipWithDeclaredSizes(t, rawZipEntry{name: "assets/huge.txt", size: uint64(maxInt64)})
+	w := hs.do(http.MethodPost, "/upload", archive, "zip")
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("ZIP64 entry outside the safe int64 range: %d %s", w.Code, w.Body)
+	}
+	if files := walk(hs.dir); len(files) != 0 {
+		t.Fatalf("a refused archive wrote files: %v", files)
+	}
+}
+
 func TestPrivateFilesNeedAToken(t *testing.T) {
 	hs := newHarness(t)
 	doc := `{"version":"2.1.0","mapUrl":"./m.tmj","entityCollections":[],"entities":{},"areas":[{"id":"a","name":"","x":0,"y":0,"width":1,"height":1,` +
@@ -253,6 +395,104 @@ func TestAMapUploadedAloneStartsFromTheWAMTemplate(t *testing.T) {
 		len(doc.Coll) != 1 || doc.Coll[0]["url"] != "https://collections.test/a.json" {
 		t.Fatalf("the template, with the map's URL and its own name; its copyright goes with the template's: %+v", doc)
 	}
+}
+
+func TestFetchRedactsUserinfoAndQueryFromErrors(t *testing.T) {
+	assertSafeError := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("fetch succeeded, want an error")
+		}
+		for _, secret := range []string{"alice", "cr3t", "token=abc"} {
+			if strings.Contains(err.Error(), secret) {
+				t.Fatal("fetch error exposed configured URL credentials")
+			}
+		}
+	}
+	withCredentials := func(t *testing.T, raw string) string {
+		t.Helper()
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal("test URL was invalid")
+		}
+		u.User = url.UserPassword("alice", "s3cr3t")
+		u.RawQuery = "token=abc"
+		return u.String()
+	}
+
+	t.Run("HTTP status", func(t *testing.T) {
+		requestInfo := make(chan [3]string, 1)
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, password, _ := r.BasicAuth()
+			requestInfo <- [3]string{user, password, r.URL.Query().Get("token")}
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer tpl.Close()
+
+		_, err := fetch(context.Background(), withCredentials(t, tpl.URL+"/template.wam"))
+		assertSafeError(t, err)
+		got := <-requestInfo
+		if got != [3]string{"alice", "s3cr3t", "abc"} {
+			t.Fatal("fetch did not preserve configured URL credentials on the request")
+		}
+		if !strings.Contains(err.Error(), tpl.URL+"/template.wam") || !strings.Contains(err.Error(), "403 Forbidden") {
+			t.Fatal("sanitized HTTP error lost its URL or status context")
+		}
+	})
+
+	t.Run("transport error keeps its cause", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		url := withCredentials(t, tpl.URL+"/template.wam")
+		tpl.Close()
+		_, err := fetch(context.Background(), url)
+		assertSafeError(t, err)
+		if !errors.Is(err, syscall.ECONNREFUSED) || !strings.Contains(err.Error(), tpl.URL+"/template.wam") {
+			t.Fatal("sanitized transport error lost its URL or cause")
+		}
+	})
+
+	t.Run("redirect to an unparsable Location", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "http://alice:s3cr3t@elsewhere.test/%zz?token=abc")
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer tpl.Close()
+		_, err := fetch(context.Background(), tpl.URL+"/template.wam")
+		assertSafeError(t, err)
+		if !strings.Contains(err.Error(), tpl.URL+"/template.wam") {
+			t.Fatal("sanitized redirect error lost its URL")
+		}
+	})
+
+	t.Run("body read keeps its cause", func(t *testing.T) {
+		tpl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("{"))
+			w.(http.Flusher).Flush()
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}))
+		defer tpl.Close()
+		_, err := fetch(context.Background(), withCredentials(t, tpl.URL+"/template.wam"))
+		assertSafeError(t, err)
+		if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "read body") {
+			t.Fatal("sanitized body-read error lost its cause")
+		}
+	})
+
+	t.Run("invalid URL", func(t *testing.T) {
+		for _, raw := range []string{
+			"http://alice:s3cr3t@example.test/template.wam?token=abc\n",
+			"http://alice:s3cr3t/x@example.test/template.wam?token=abc",
+			"http:alice:s3cr3t@host/template.wam?token=abc",
+		} {
+			_, err := fetch(context.Background(), raw)
+			assertSafeError(t, err)
+		}
+	})
 }
 
 func TestPrivateFilesBehindAPathPrefix(t *testing.T) {

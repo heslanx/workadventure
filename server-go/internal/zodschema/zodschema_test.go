@@ -1,6 +1,10 @@
 package zodschema
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // zod counts a string's length in UTF-16 code units, JSON Schema in code points: an emoji outside the BMP is 1 code
 // point and 2 units. The exported schema says minLengthUTF16/maxLengthUTF16, so Go decides as the front does.
@@ -18,5 +22,17 @@ func TestStringLengthsCountUTF16CodeUnitsAsZodDoes(t *testing.T) {
 		if err := Validate(s, c.v); (err == nil) != c.ok {
 			t.Errorf("%q: %v, want ok %v", c.v, err, c.ok)
 		}
+	}
+}
+
+func TestCompileWorksInPathWithSpaces(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "dir with spaces")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	s := Compile([]byte(`{"definitions": {"Name": {"type": "string"}}}`), "Name")["Name"]
+	if err := Validate(s, "ok"); err != nil {
+		t.Fatalf("Validate failed in path with spaces: %v", err)
 	}
 }

@@ -7,6 +7,26 @@ import (
 	"github.com/workadventure/workadventure/server-go/internal/wam"
 )
 
+func TestResourcesDoNotRunHooksForAMissingMap(t *testing.T) {
+	maps := newMaps(t)
+	if err := maps.Remove(office); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	property := map[string]any{"id": "chat", "type": "matrixRoomPropertyData", "resourceUrl": "http://play/roomArea"}
+	_, after, err := Resources(maps, office, admin, wam.CreateArea{ID: "area", Properties: []any{property}},
+		func(_, _ string, property map[string]any) (map[string]any, error) {
+			calls++
+			return property, nil
+		})
+	if err == nil {
+		after()
+	}
+	if calls != 0 {
+		t.Fatal("resource hooks must not run without a stored map")
+	}
+}
+
 func TestTheResourceOfAPropertyHearsOfItAndNamesIt(t *testing.T) {
 	maps := newMaps(t)
 	var calls []string
@@ -27,7 +47,10 @@ func TestTheResourceOfAPropertyHearsOfItAndNamesIt(t *testing.T) {
 	}
 	edit := func(ed Editor, cmd any) {
 		t.Helper()
-		cmd, after := Resources(maps, office, ed, cmd, call)
+		cmd, after, err := Resources(maps, office, ed, cmd, call)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := Apply(maps, office, ed, "c", cmd); err != nil {
 			t.Fatal(err)
 		}
@@ -53,10 +76,10 @@ func TestTheResourceOfAPropertyHearsOfItAndNamesIt(t *testing.T) {
 	if b, _ := json.Marshal(calls); string(b) != func() string { w, _ := json.Marshal(want); return string(w) }() {
 		t.Fatalf("got %v, want %v", calls, want)
 	}
-	if _, after := Resources(maps, office, member, wam.DeleteArea{ID: "a1"}, func(string, string, map[string]any) (map[string]any, error) {
+	if _, after, err := Resources(maps, office, member, wam.DeleteArea{ID: "a1"}, func(string, string, map[string]any) (map[string]any, error) {
 		t.Fatal("only a map editor's edits reach a resource")
 		return nil, nil
-	}); after != nil {
+	}); err == nil {
 		after()
 	}
 }
@@ -75,12 +98,15 @@ func TestACopiedAreaGetsItsOwnRoomAndFile(t *testing.T) {
 		}
 		return out, nil
 	}
-	cmd, _ := Resources(maps, office, admin, wam.CreateArea{ID: "copy", Properties: []any{
+	cmd, _, err := Resources(maps, office, admin, wam.CreateArea{ID: "copy", Properties: []any{
 		map[string]any{"id": "chat", "type": "matrixRoomPropertyData", "resourceUrl": "http://play/roomArea",
 			"serverData": map[string]any{"matrixRoomId": "!original:matrix"}},
 		map[string]any{"id": "copied", "type": "openFile", "name": "report.pdf", "link": "http://ms.test/files/report-orig.pdf"},
 		map[string]any{"id": "orig", "type": "openFile", "name": "report.pdf", "link": "http://ms.test/files/report-orig.pdf"},
 	}}, call)
+	if err != nil {
+		t.Fatal(err)
+	}
 	props := cmd.(wam.CreateArea).Properties
 	if sd := props[0].(map[string]any)["serverData"].(map[string]any); sd["matrixRoomId"] != "!new:matrix" {
 		t.Fatalf("the copy keeps the original's room: %v", sd)

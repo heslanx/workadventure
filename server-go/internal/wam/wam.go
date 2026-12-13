@@ -29,11 +29,12 @@ var fileSchema, areaSchema, entitySchema, megaphoneSchema, recordingSchema = fun
 		panic(err)
 	}
 	c := jsonschema.NewCompiler()
-	if err := c.AddResource("wam.json", doc); err != nil {
+	const schemaURL = "https://workadventu.re/schemas/wam.json"
+	if err := c.AddResource(schemaURL, doc); err != nil {
 		panic(err)
 	}
-	const root = "wam.json#/definitions/WAMFileFormat/properties"
-	return c.MustCompile("wam.json"), c.MustCompile(root + "/areas/items"), c.MustCompile(root + "/entities/additionalProperties"),
+	const root = schemaURL + "#/definitions/WAMFileFormat/properties"
+	return c.MustCompile(schemaURL), c.MustCompile(root + "/areas/items"), c.MustCompile(root + "/entities/additionalProperties"),
 		c.MustCompile(root + "/settings/properties/megaphone"), c.MustCompile(root + "/settings/properties/recording")
 }()
 

@@ -29,6 +29,31 @@ type HTTP struct {
 // WebSocket and the page until TCP gave up); 10 s keeps a stuck admin from piling requests up.
 const requestTimeout = 10 * time.Second
 
+// HTTPError preserves an unsuccessful response from the administration API for the caller to inspect.
+type HTTPError struct {
+	Method     string
+	URL        string
+	Status     int
+	StatusText string
+	Body       []byte
+}
+
+func (e *HTTPError) Error() string {
+	u, err := url.Parse(e.URL)
+	requestPath := e.URL
+	if err == nil && u.Path != "" {
+		requestPath = u.Path
+	}
+	if err == nil && u.RawPath != "" {
+		requestPath = u.EscapedPath()
+	}
+	return fmt.Sprintf("%s %s: %d %s", e.Method, requestPath, e.Status, e.StatusText)
+}
+
+func (e *HTTPError) Message() string {
+	return fmt.Sprintf("Request failed with status code %d", e.Status)
+}
+
 // NewHTTP reads the admin's capabilities first, trying again every ADMIN_API_RETRY_DELAY until it answers (A1):
 // the server must not serve with capabilities it does not know.
 func NewHTTP(ctx context.Context, cfg *config.Config, local *Local) (*HTTP, error) {
@@ -81,7 +106,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return err
+		return hideAccessToken(err, query)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -94,7 +119,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return err
+		return hideAccessToken(err, query)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -102,12 +127,28 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+		requestURL := *req.URL
+		requestURL.RawQuery = ""
+		requestURL.ForceQuery = false
+		requestURL.Fragment = ""
+		return &HTTPError{
+			Method: method, URL: requestURL.String(), Status: resp.StatusCode,
+			StatusText: http.StatusText(resp.StatusCode), Body: append([]byte(nil), data...),
+		}
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+func hideAccessToken(err error, query url.Values) error {
+	token := query.Get("accessToken")
+	var ue *url.Error
+	if token != "" && errors.As(err, &ue) {
+		ue.URL = strings.ReplaceAll(ue.URL, url.QueryEscape(token), "REDACTED")
+	}
+	return err
 }
 
 func orEN(locale string) string {
@@ -161,11 +202,13 @@ func (a *HTTP) MemberData(ctx context.Context, q MemberQuery) (MemberData, error
 	var m struct {
 		MemberData
 		AnalyticsEventsEnabled *bool `json:"analyticsEventsEnabled"`
+		ActivatedInviteUser    *bool `json:"activatedInviteUser"`
 	}
 	if !valid("MemberAccessGranted", generic) || json.Unmarshal(raw, &m) != nil || m.UserUUID == "" || m.World == "" {
 		return MemberData{}, refusal("ROOM_ACCESS_VALIDATION", "Invalid answer", "The admin's answer to /api/room/access does not follow the contract")
 	}
 	m.MemberData.AnalyticsEventsEnabled = m.AnalyticsEventsEnabled == nil || *m.AnalyticsEventsEnabled // on unless said otherwise
+	m.MemberData.ActivatedInviteUser = m.ActivatedInviteUser == nil || *m.ActivatedInviteUser
 	if m.Tags == nil {
 		m.Tags = []string{}
 	}
