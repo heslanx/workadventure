@@ -6,7 +6,6 @@
 //! nobody is in goes nowhere. A listening stream keeps its room alive.
 
 use std::pin::Pin;
-use std::time::Duration;
 
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::{Request, Response, Status};
@@ -36,10 +35,10 @@ impl Api {
         else {
             return Err(Status::unauthenticated("X-API-Key metadata not defined!"));
         };
-        let config = &self.state.config;
-        if let Some(admin) = config.raw.get("ADMIN_API_URL").filter(|v| !v.is_empty()) {
-            return self.admin_authorize(admin, key, room).await;
+        if let Some(admin) = &self.state.admin {
+            return admin.room_api_authorize(key, room).await;
         }
+        let config = &self.state.config;
         if config.raw.get("ROOM_API_SECRET_KEY").map(String::as_str) != Some(key) {
             return Err(Status::unauthenticated("Wrong API key"));
         }
@@ -47,37 +46,6 @@ impl Api {
             return Err(Status::permission_denied("You cannot interact with this room!"));
         }
         Ok(())
-    }
-
-    /// AdminAuthenticator: `GET /api/room-api/authorization?roomUrl=` with the key.
-    async fn admin_authorize(&self, admin: &str, key: &str, room: &str) -> Result<(), Status> {
-        let response = self
-            .state
-            .http
-            .get(format!("{admin}/api/room-api/authorization"))
-            .header("X-API-Key", key)
-            .query(&[("roomUrl", room)])
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "the admin did not answer the Room API authorization");
-                Status::internal("Internal error, please contact us!")
-            })?;
-        let body: serde_json::Value =
-            response.json().await.map_err(|_| Status::internal("Unexpected error! Please contact us!"))?;
-        if body["success"] == true {
-            return Ok(());
-        }
-        let message = body["message"].as_str().unwrap_or_default().to_owned();
-        Err(match body["error"].as_str() {
-            Some("UNAUTHENTICATED") => Status::unauthenticated(message),
-            Some("NOT_FOUND") => Status::not_found(message),
-            Some("PERMISSION_DENIED") => Status::permission_denied(message),
-            Some("INTERNAL") => Status::internal(message),
-            Some("UNKNOWN") => Status::unknown(message),
-            _ => Status::internal("Unexpected error! Please contact us!"),
-        })
     }
 
     async fn ask<T>(

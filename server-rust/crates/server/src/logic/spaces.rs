@@ -29,22 +29,17 @@ impl Logic {
                 self.to_space(&f.space_name, SpaceCmd::Unwatch { id }).await;
             }
             M::UpdateSpaceUserMessage(update) => {
-                let (Some(from), Some(id)) = (update.user, space_user_id) else { return };
-                let paths: Vec<String> = update
-                    .update_mask
-                    .map(|m| m.paths)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| CLIENT_UPDATABLE.contains(&p.as_str()))
-                    .collect();
-                if paths.is_empty() {
+                let (Some(from), Some(mask), Some(id)) = (update.user, update.update_mask, space_user_id) else {
+                    return;
+                };
+                let (patch, rejected) = wire::client_update_from(&from, &mask.paths);
+                for path in rejected {
+                    tracing::warn!(%path, "client requested a read-only or unknown space user field");
+                }
+                if patch.is_empty() {
                     return;
                 }
-                self.to_space(
-                    &update.space_name,
-                    SpaceCmd::Update { id, from: wire::space_user_update_from(&from), paths },
-                )
-                .await;
+                self.to_space(&update.space_name, SpaceCmd::Update { id, patch }).await;
             }
             M::UpdateSpaceMetadataMessage(m) => {
                 let Some(id) = space_user_id else { return };

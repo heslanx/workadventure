@@ -6,12 +6,15 @@ use std::time::{Duration, Instant};
 
 use wa_core::geometry::Viewport;
 use wa_core::room::JoinRequest;
-use wa_core::space::{CLIENT_UPDATABLE, FilterType, SpaceUser};
-use wa_core::user::{Availability, Profile};
+use wa_core::space::{DetailsUpdate, FilterType, SpaceUser};
+use wa_core::user::{Availability, AvatarTextures, DetailsChange, PlayerVariable, Profile, Texture};
 use wa_proto::messages as pb;
 
 use crate::AppState;
+use crate::avatar::{self, AvatarRequest, AvatarResult, AvatarSlot};
 use crate::local_admin;
+use crate::metrics::METRICS;
+use crate::move_limiter::{MoveState, MoveVerdict, MovingTransition};
 use crate::room_actor::{self, RoomCmd, RoomHandle, Social};
 use crate::session::SessionParts;
 use crate::space_actor::{self, SpaceCmd, SpaceHandle};
@@ -35,11 +38,15 @@ struct Logic {
     name: String,
     availability: Availability,
     chat_id: Option<String>,
+    textures: Vec<Texture>,
+    avatar: AvatarSlot,
     /// The area chat rooms the player was invited into (currentChatRoomArea).
     chat_rooms: Vec<String>,
     /// Joined spaces, by the name the front uses.
     spaces: HashMap<String, SpaceHandle>,
     recent_joins: HashMap<i32, (String, Instant)>,
+    query_tasks: tokio::task::JoinSet<()>,
+    moves: MoveState,
     /// A logged player's saved variables in this room.
     saved: crate::player_variables::Mine,
     /// The same in the room's world, when the room has one.
@@ -58,6 +65,8 @@ pub async fn run(parts: SessionParts, app: AppState) {
     let _ = room.send(RoomCmd::Connect { session: session.clone() }).await;
     let mut logic = Logic {
         chat_id: session.info.chat_id.clone(),
+        textures: session.info.initial_textures.clone(),
+        avatar: AvatarSlot::default(),
         chat_rooms: Vec::new(),
         parts_session: session.clone(),
         app: app.clone(),
@@ -67,6 +76,8 @@ pub async fn run(parts: SessionParts, app: AppState) {
         availability: Availability::ONLINE,
         spaces: HashMap::new(),
         recent_joins: HashMap::new(),
+        query_tasks: tokio::task::JoinSet::new(),
+        moves: MoveState::new(),
         saved: Default::default(),
         saved_world: None,
         timed: Some(Default::default()),
@@ -74,8 +85,21 @@ pub async fn run(parts: SessionParts, app: AppState) {
     let mut shutdown = app.shutdown.subscribe();
     loop {
         tokio::select! {
-            // What the client sent before it went away is handled first, in order, as the pusher does.
+            // Reap completed work before a busy inbox can starve its task limit.
             biased;
+            completed = logic.query_tasks.join_next(), if !logic.query_tasks.is_empty() => {
+                if let Some(Err(error)) = completed
+                    && !error.is_cancelled()
+                {
+                    tracing::warn!(%error, "a query task failed");
+                }
+            }
+            result = logic.avatar.settled(), if logic.avatar.is_pending() => {
+                if let Some(result) = result {
+                    logic.finish_avatar(result).await;
+                }
+            }
+            // Client messages remain FIFO within the inbox; completed tasks are reaped between them.
             message = inbox.recv() => match message {
                 Some(m) => logic.handle(m).await,
                 None => break,
@@ -112,6 +136,80 @@ impl Logic {
         }
     }
 
+    fn begin_avatar(&mut self, request: AvatarRequest) {
+        if let Some(previous) = self.avatar.cancel() {
+            self.avatar_ack(&previous, None);
+        }
+        let request_id = request.request_id;
+        let Some(texture_ids) = request.texture_ids else {
+            self.avatar_ack(&request_id, None);
+            return;
+        };
+        if self.parts_session.is_ended() {
+            return;
+        }
+        if !self.joined || self.parts_session.user_id().is_none() {
+            self.avatar_ack(&request_id, None);
+            return;
+        }
+        let app = self.app.clone();
+        let room_id = self.parts_session.info.room_id.clone();
+        let user_uuid = self.parts_session.info.user_uuid.clone();
+        self.avatar
+            .start(request_id, async move { avatar::resolve_for(&app, &room_id, &user_uuid, &texture_ids).await });
+    }
+
+    async fn finish_avatar(&mut self, result: AvatarResult) {
+        let session = self.parts_session.clone();
+        if session.is_ended() {
+            return;
+        }
+        let Some(user) = session.user_id().filter(|_| self.joined) else {
+            self.avatar_ack(&result.request_id, None);
+            return;
+        };
+        let Ok(textures) = result.textures else {
+            self.avatar_ack(&result.request_id, None);
+            return;
+        };
+        self.textures = textures.to_vec();
+        self.to_room(RoomCmd::Avatar { user, textures: textures.clone() }).await;
+        if let Some(id) = session.space_user_id() {
+            let update = DetailsUpdate { textures: Some(textures.clone()), ..DetailsUpdate::default() };
+            for space in self.spaces.values() {
+                let _ = space.send(SpaceCmd::Details { id: id.clone(), update: update.clone() }).await;
+            }
+        }
+        self.avatar_ack(&result.request_id, Some(&textures));
+    }
+
+    fn avatar_ack(&self, request_id: &str, textures: Option<&AvatarTextures>) {
+        let mut value = serde_json::Map::new();
+        value.insert("requestId".into(), serde_json::Value::String(request_id.to_owned()));
+        if let Some(textures) = textures {
+            value.insert(
+                "textures".into(),
+                serde_json::to_value(textures.as_slice()).expect("textures serialize to JSON"),
+            );
+        }
+        let change = DetailsChange {
+            variable: Some(PlayerVariable {
+                name: avatar::ACK_VARIABLE.to_owned(),
+                value: serde_json::Value::Object(value).to_string(),
+                public: false,
+                persist: false,
+                ttl: None,
+                scope: 0,
+            }),
+            ..DetailsChange::default()
+        };
+        let update = pb::PlayerDetailsUpdatedMessage {
+            user_id: self.parts_session.user_id().unwrap_or_default(),
+            details: Some(wire::details_to(&change)),
+        };
+        self.parts_session.push(wire::sub(pb::sub_message::Message::PlayerDetailsUpdatedMessage(update)));
+    }
+
     fn space_user(&self, id: String) -> SpaceUser {
         let info = &self.parts_session.info;
         SpaceUser {
@@ -119,7 +217,7 @@ impl Logic {
             name: self.name.clone(),
             play_uri: info.room_id.clone(),
             color: wire::color_of(&self.name),
-            textures: info.textures.clone(),
+            textures: self.textures.clone(),
             is_logged: info.is_logged,
             availability: self.availability,
             room_name: info.room_name.clone(),
@@ -179,7 +277,7 @@ impl Logic {
                     profile: Profile {
                         uuid: info.user_uuid.clone(),
                         name: self.name.clone(),
-                        textures: info.textures.clone(),
+                        textures: self.textures.clone(),
                         companion: info.companion.clone(),
                         visit_card_url: info.visit_card_url.clone(),
                         tags: info.tags.clone(),
@@ -215,12 +313,21 @@ impl Logic {
             | M::UpdateChatIdMessage(_)) => self.moderation(m).await,
             M::UserMovesMessage(moves) => {
                 let (Some(user), Some(position)) = (user, moves.position) else { return };
-                self.to_room(RoomCmd::Move {
-                    user,
-                    position: wire::position_from(&position),
-                    viewport: moves.viewport.as_ref().map(wire::viewport_from),
-                })
-                .await;
+                let position = wire::position_from(&position);
+                let viewport = moves.viewport.as_ref().map(wire::viewport_from);
+                let admission = self.moves.judge(position.moving, crate::redis_store::now_ms());
+                if let Some(transition) = admission.transition {
+                    METRICS.moving_socket_changed(transition == MovingTransition::Started);
+                }
+                if admission.verdict == MoveVerdict::Denied {
+                    METRICS.move_denied();
+                }
+                match admission.verdict {
+                    MoveVerdict::Forward => self.to_room(RoomCmd::Move { user, position, viewport }).await,
+                    MoveVerdict::Denied => {
+                        self.to_room(RoomCmd::MoveDenied { user, origin: (position.x, position.y), viewport }).await;
+                    }
+                }
             }
             M::ViewportMessage(v) => {
                 let Some(user) = user else { return };
@@ -228,8 +335,15 @@ impl Logic {
                 self.to_room(RoomCmd::Viewport { user, viewport }).await;
             }
             M::SetPlayerDetailsMessage(details) => {
-                let Some(user) = user else { return };
+                let (request, details) = avatar::split(details);
+                if let Some(request) = request {
+                    self.begin_avatar(request);
+                }
                 let change = wire::details_from(&details);
+                if change == DetailsChange::default() {
+                    return;
+                }
+                let Some(user) = user else { return };
                 if change.availability != Availability::UNCHANGED {
                     self.availability = change.availability;
                 }
@@ -251,15 +365,9 @@ impl Logic {
                     store.save(&self.app.redis, &v.name, &v.value, v.public, ttl);
                 }
                 if let Some(id) = &space_user_id {
+                    let update = DetailsUpdate::from(&change);
                     for space in self.spaces.values() {
-                        let _ = space
-                            .send(SpaceCmd::Details {
-                                id: id.clone(),
-                                availability: change.availability,
-                                chat_id: change.chat_id.clone(),
-                                show_voice_indicator: change.show_voice_indicator,
-                            })
-                            .await;
+                        let _ = space.send(SpaceCmd::Details { id: id.clone(), update: update.clone() }).await;
                     }
                 }
                 self.to_room(RoomCmd::Details { user, change }).await;
@@ -300,6 +408,12 @@ impl Logic {
     }
 
     async fn cleanup(&mut self) {
+        self.avatar.cancel();
+        if let Some(transition) = self.moves.release() {
+            METRICS.moving_socket_changed(transition == MovingTransition::Started);
+        }
+        self.query_tasks.abort_all();
+        while self.query_tasks.join_next().await.is_some() {}
         self.leave_all_chat_rooms();
         let session = self.parts_session.clone();
         self.to_room(RoomCmd::Leave { session: session.clone() }).await;

@@ -11,7 +11,7 @@ use wa_core::areas::{self, AreaVariables, VarKey};
 use wa_core::geometry::{Position, Viewport};
 use wa_core::room::{Clock, Event, JoinRequest, Room, Sink, UserId};
 use wa_core::social::{FollowMsg, Follows, Invitations};
-use wa_core::user::DetailsChange;
+use wa_core::user::{AvatarTextures, DetailsChange};
 use wa_core::variables::{RoomVariables, VariableError, Writer};
 use wa_core::wam::{Edit, Editor, History, Wam};
 use wa_proto::messages as pb;
@@ -19,7 +19,7 @@ use wa_proto::messages as pb;
 use crate::AppState;
 use crate::custom_entities;
 use crate::map_storage::{CachedMap, MapChange, MapSlot, Storage};
-use crate::metrics::{METRICS, dec_room_gauge};
+use crate::metrics::METRICS;
 use crate::outbox::Frame;
 use crate::registry::ActorRegistry;
 use crate::room_map;
@@ -58,6 +58,11 @@ pub enum RoomCmd {
         position: Position,
         viewport: Option<Viewport>,
     },
+    MoveDenied {
+        user: UserId,
+        origin: (i32, i32),
+        viewport: Option<Viewport>,
+    },
     Viewport {
         user: UserId,
         viewport: Viewport,
@@ -65,6 +70,10 @@ pub enum RoomCmd {
     Details {
         user: UserId,
         change: DetailsChange,
+    },
+    Avatar {
+        user: UserId,
+        textures: AvatarTextures,
     },
     /// Where is that player? (askPositionMessage: walk to them, or locate them.)
     AskPosition {
@@ -107,6 +116,7 @@ pub enum RoomCmd {
     /// The admin socket watches this room: who is here now, then who comes and goes.
     AdminListen {
         tx: tokio::sync::mpsc::Sender<String>,
+        overflow: tokio::sync::watch::Sender<()>,
     },
     /// A ban from the admin socket: everyone of that player is sent away, as banned.
     AdminBan {
@@ -174,9 +184,15 @@ pub enum RoomApiCmd {
 }
 
 struct SystemClock;
+
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+
+    fn monotonic_ms(&self) -> u64 {
+        static STARTED_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        u64::try_from(STARTED_AT.get_or_init(std::time::Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -211,6 +227,28 @@ impl<T: Clone> Listeners<T> {
 }
 
 type EventData = (Option<prost_types::Value>, Option<UserId>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapEpoch(u64);
+
+struct VariableReload {
+    epoch: MapEpoch,
+    defs: room_map::Defs,
+}
+
+fn apply_variable_reload(
+    current_epoch: MapEpoch,
+    room_vars: &mut RoomVariables,
+    map_warning: &mut Option<&'static str>,
+    reload: VariableReload,
+) -> bool {
+    if reload.epoch != current_epoch {
+        return false;
+    }
+    *map_warning = reload.defs.as_ref().err().copied();
+    room_vars.reload(reload.defs.ok());
+    true
+}
 
 /// The writer of a variable sent by a player.
 fn player<'a>(room: &'a Room, session: &'a Session) -> Writer<'a> {
@@ -254,10 +292,37 @@ fn member_join(info: &SessionInfo, name: &str, room: &str) -> String {
     serde_json::json!({"type": "MemberJoin", "data": {"uuid": info.user_uuid, "name": name, "ipAddress": info.ip_address, "roomId": room}}).to_string()
 }
 
-/// To every admin socket still there (one that cannot keep up misses the event).
-fn tell_admins(admins: &mut Vec<tokio::sync::mpsc::Sender<String>>, event: &str) {
-    admins
-        .retain(|tx| !matches!(tx.try_send(event.to_owned()), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))));
+struct AdminListener {
+    tx: tokio::sync::mpsc::Sender<String>,
+    overflow: tokio::sync::watch::Sender<()>,
+}
+
+fn send_admin_event(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    overflow: &tokio::sync::watch::Sender<()>,
+    event: String,
+) -> bool {
+    match tx.try_send(event) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            overflow.send_replace(());
+            false
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+fn send_admin_events(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    overflow: &tokio::sync::watch::Sender<()>,
+    events: impl IntoIterator<Item = String>,
+) -> bool {
+    events.into_iter().all(|event| send_admin_event(tx, overflow, event))
+}
+
+/// A socket that cannot keep up is told to close, rather than staying connected after it misses an event.
+fn tell_admins(admins: &mut Vec<AdminListener>, event: &str) {
+    admins.retain(|listener| send_admin_event(&listener.tx, &listener.overflow, event.to_owned()));
 }
 
 fn send_follow(messages: Vec<FollowMsg>, sessions: &Sessions) {
@@ -315,16 +380,17 @@ struct RoomActor {
     app: AppState,
     url: String,
     map: Option<MapFile>,
+    map_epoch: MapEpoch,
     room_vars: RoomVariables,
     map_warning: Option<&'static str>,
     vars_loaded: std::time::Instant,
-    map_reload: JoinSet<room_map::Defs>,
+    map_reload: JoinSet<VariableReload>,
     retries: Vec<(Arc<Session>, String, String)>,
     var_listeners: Listeners<String>,
     event_listeners: Listeners<EventData>,
     variables: AreaVariables,
     follows: Follows,
-    admins: Vec<tokio::sync::mpsc::Sender<String>>,
+    admins: Vec<AdminListener>,
     version: i32,
     invitations: Invitations,
     items: std::collections::BTreeMap<i32, String>,
@@ -333,6 +399,9 @@ struct RoomActor {
     group_gauge: i64,
     registry: Arc<ActorRegistry<RoomCmd>>,
     details: serde_json::Value,
+    refresh_task: Option<tokio::task::JoinHandle<admin::RefreshStep>>,
+    pending_refresh_load: Option<(MapEpoch, serde_json::Value)>,
+    refresh_again: bool,
 }
 
 async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app: AppState) {
@@ -343,8 +412,8 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
     // Like GameRoom.create, the WAM is read before anybody joins.
     let details = room_map::details(&app, &url).await;
     let dir = details["wamUrl"].as_str().map(|u| crate::map_storage::world_folder(&app.config, u)).unwrap_or_default();
-    let map = match room_map::wam_key(&app, &url, &details) {
-        Some(rel) => Some(MapFile::open(storage.clone(), rel, dir, resource_url::ResourceUrl::new(app.clone())).await),
+    let map = match room_map::map_ref(&app, &url, &details) {
+        Some(map) => Some(MapFile::open(storage.clone(), map, dir, resource_url::ResourceUrl::new(app.clone())).await),
         None => None,
     };
     // Like getVariableManager: the map is read, then the saved values, before anybody joins.
@@ -358,14 +427,14 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
     let vars_loaded = std::time::Instant::now();
     // A refused write may come from a map changed since: it is read again (at most every 10 s) and the writes
     // waiting for it are tried again.
-    let map_reload: JoinSet<room_map::Defs> = JoinSet::new();
+    let map_reload: JoinSet<VariableReload> = JoinSet::new();
     let retries: Vec<(Arc<Session>, String, String)> = Vec::new();
     let var_listeners: Listeners<String> = Listeners::default();
     let event_listeners: Listeners<EventData> = Listeners::default();
     let mut variables = AreaVariables::default();
     let follows = Follows::default();
     // The admin sockets watching this room.
-    let admins: Vec<tokio::sync::mpsc::Sender<String>> = Vec::new();
+    let admins: Vec<AdminListener> = Vec::new();
     // incrementVersion: each admin refresh of the room.
     let version = 0i32;
     let invitations = Invitations::default();
@@ -383,6 +452,7 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         app,
         url,
         map,
+        map_epoch: MapEpoch(0),
         room_vars,
         map_warning,
         vars_loaded,
@@ -401,26 +471,62 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         group_gauge,
         registry,
         details,
+        refresh_task: None,
+        pending_refresh_load: None,
+        refresh_again: false,
     };
     loop {
+        let viewer_delay = a.room.viewer_budget_delay_ms().map(std::time::Duration::from_millis);
+        let viewer_timer = async {
+            match viewer_delay {
+                Some(delay) => tokio::time::sleep(delay).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::pin!(viewer_timer);
+        let refresh_in_flight = a.refresh_task.is_some();
         let cmd = tokio::select! {
             cmd = mailbox.recv() => match cmd {
                 Some(cmd) => cmd,
                 None => break,
             },
-            done = MapFile::next_done(&mut a.map) => {
-                let outcomes = a.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
-                deliver(outcomes, &a.map, &mut a.variables, &a.room, &mut a.sessions, &a.url);
+            result = async { a.refresh_task.as_mut().expect("refresh task is active").await }, if refresh_in_flight => {
+                a.refresh_fetched(result).await;
                 continue;
             }
-            Some(Ok(defs)) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
-                a.map_warning = defs.as_ref().err().copied();
-                a.room_vars.reload(defs.ok());
-                for (session, name, value) in std::mem::take(&mut a.retries) {
-                    if let Err(e) = set_variable(&mut a.room_vars, &a.app, &a.url, &a.sessions, &mut a.var_listeners, player(&a.room, &session), &name, &value) {
-                        refuse(&session, &e);
+            done = MapFile::next_done(&mut a.map) => {
+                a.handle_map_done(done);
+                continue;
+            }
+            Some(result) = a.map_reload.join_next(), if !a.map_reload.is_empty() => {
+                match result {
+                    Ok(reload) => {
+                        if apply_variable_reload(a.map_epoch, &mut a.room_vars, &mut a.map_warning, reload) {
+                            a.vars_loaded = std::time::Instant::now();
+                            a.flush_retries();
+                        } else if a.map_reload.is_empty()
+                            && a.refresh_task.is_none()
+                            && a.pending_refresh_load.is_none()
+                            && !a.retries.is_empty()
+                        {
+                            a.spawn_variable_reload();
+                        }
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, room = %a.url, "variable reload task failed");
+                        if a.map_reload.is_empty()
+                            && a.refresh_task.is_none()
+                            && a.pending_refresh_load.is_none()
+                        {
+                            a.flush_retries();
+                        }
                     }
                 }
+                continue;
+            }
+            _ = &mut viewer_timer => {
+                a.room.tick_viewer_budgets(&mut Fanout::new(&mut a.sessions));
+                a.metrics();
                 continue;
             }
         };
@@ -428,6 +534,10 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
         a.metrics();
     }
     // Nobody holds a handle on this room any more.
+    if let Some(task) = a.refresh_task.take() {
+        task.abort();
+        let _ = task.await;
+    }
     if let Some(m) = &mut a.map {
         m.drain().await;
     }
@@ -436,34 +546,112 @@ async fn run(room: Room, mut mailbox: tokio::sync::mpsc::Receiver<RoomCmd>, app:
 }
 
 impl RoomActor {
-    async fn handle(&mut self, cmd: RoomCmd) {
+    fn remove_session(&mut self, user: UserId) -> Option<Arc<Session>> {
+        let session = self.sessions.remove(&user)?;
+        METRICS.room_client_left(&self.url);
+        Some(session)
+    }
+
+    fn leave_session(&mut self, user: UserId) -> Option<Arc<Session>> {
+        let changes = self.variables.moved(self.room.position_of(user), None);
+        send_follow(self.follows.left(user), &self.sessions);
+        self.room.leave(user, &mut Fanout::new(&mut self.sessions));
+        Fanout::new(&mut self.sessions).variables(changes);
+        let session = self.remove_session(user)?;
+        tell_admins(
+            &mut self.admins,
+            &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}}).to_string(),
+        );
+        Some(session)
+    }
+
+    fn kick_sessions(&mut self, uuid: &str, kind: &str, reason: &str) {
         use pb::server_to_client_message::Message as Top;
-        match cmd {
-            RoomCmd::Connect { session } => {
-                let commands = self.map.as_ref().map_or_else(Vec::new, |m| {
-                    let latest = m.wam.as_ref().and_then(Wam::last_command_id);
-                    m.history.after(session.info.last_command_id.as_deref(), latest).into_iter().cloned().collect()
-                });
-                session.push(wire::direct(Top::RoomConnectedMessage(pb::RoomConnectedMessage {
-                    edit_map_commands_array_message: Some(pb::EditMapCommandsArrayMessage {
-                        edit_map_commands: commands,
-                    }),
-                    tag: session.info.tags.clone(),
-                    // The front keeps a player out of the areas it may not enter unless it edits the map (93fe50b5d7).
-                    can_edit: session.info.can_edit,
+        for id in self.room.ids_of(uuid) {
+            if let Some(session) = self.leave_session(id) {
+                session.push(wire::direct(Top::BanUserMessage(pb::BanUserMessage {
+                    r#type: kind.into(),
+                    message: reason.to_owned(),
                 })));
+                session.end_after_queued();
             }
-            RoomCmd::Edit { session, command } => {
-                let outcomes = match &mut self.map {
-                    Some(m) => m.submit(Pending::Edit { session, command }),
-                    None => vec![Outcome::Edited {
-                        session,
-                        id: command.id,
-                        result: Err("This self.map cannot be edited".to_owned()),
-                    }],
+        }
+    }
+
+    fn handle_map_done(&mut self, done: Result<map_file::Done, tokio::task::JoinError>) {
+        match done {
+            Ok(done) => {
+                let loaded_refresh = match &done {
+                    map_file::Done::Loaded { refresh, .. } => *refresh,
+                    _ => None,
                 };
+                let mut outcomes = self.map.as_mut().map_or_else(Vec::new, |m| m.finish(done));
+                let refresh_load = match (loaded_refresh, &self.pending_refresh_load) {
+                    (Some(epoch), Some((pending_epoch, _))) if epoch == *pending_epoch => {
+                        self.pending_refresh_load.take()
+                    }
+                    _ => None,
+                };
+                if refresh_load.is_some() {
+                    outcomes.retain(|o| !matches!(o, map_file::Outcome::Reloaded));
+                }
                 deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                if let Some((epoch, details)) = refresh_load
+                    && epoch == self.map_epoch
+                {
+                    self.spawn_reload_metadata(epoch, details);
+                }
             }
+            Err(error) => {
+                tracing::error!(%error, room = %self.url, "map file task failed");
+                let outcomes = self.map.as_mut().map_or_else(Vec::new, |m| m.finish_failed());
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                if let Some((epoch, _)) = self.pending_refresh_load
+                    && self.map.as_ref().is_none_or(|m| !m.has_refresh_load(epoch))
+                {
+                    self.pending_refresh_load = None;
+                    if std::mem::take(&mut self.refresh_again) {
+                        self.request_refresh();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn spawn_variable_reload(&mut self) {
+        self.vars_loaded = std::time::Instant::now();
+        let (app2, url2) = (self.app.clone(), self.url.clone());
+        let wam = self.map.as_ref().and_then(|m| Some((m.rel.clone(), m.wam.clone()?)));
+        let epoch = self.map_epoch;
+        self.map_reload.spawn(async move {
+            VariableReload {
+                epoch,
+                defs: room_map::variable_defs(&app2, &url2, wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam))).await,
+            }
+        });
+    }
+
+    pub(super) fn flush_retries(&mut self) {
+        for (session, name, value) in std::mem::take(&mut self.retries) {
+            if let Err(e) = set_variable(
+                &mut self.room_vars,
+                &self.app,
+                &self.url,
+                &self.sessions,
+                &mut self.var_listeners,
+                player(&self.room, &session),
+                &name,
+                &value,
+            ) {
+                refuse(&session, &e);
+            }
+        }
+    }
+
+    async fn handle(&mut self, cmd: RoomCmd) {
+        match cmd {
+            RoomCmd::Connect { session } => self.handle_connect(session),
+            RoomCmd::Edit { session, command } => self.handle_edit(session, command),
             cmd @ (RoomCmd::SetAreaVariable { .. } | RoomCmd::Event { .. } | RoomCmd::Variable { .. }) => {
                 self.variables(cmd).await
             }
@@ -482,100 +670,11 @@ impl RoomActor {
                 let wam = self.map.as_ref().and_then(|m| m.wam.as_ref());
                 let _ = reply.send(wam.and_then(|w| w.livekit_room_admin_tag(&self.url, &space)));
             }
-            RoomCmd::MapFiles(change) => {
-                let Some(m) = self.map.as_mut().filter(|m| change.concerns(&m.rel)) else { return };
-                match change {
-                    // The users are asked to reload: the file they have is not the one the room now uses.
-                    MapChange::Replaced(_) => {
-                        let outcomes = m.submit(Pending::Load);
-                        deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
-                    }
-                    // Like the back: deleteMapMessage, then the connection closes ("Map was deleted.").
-                    MapChange::Deleted(_) => {
-                        m.wam = None;
-                        m.queue.clear();
-                        let frame = wire::direct(Top::DeleteMapMessage(pb::DeleteMapMessage {}));
-                        for s in self.sessions.values() {
-                            s.push(frame.clone());
-                            s.end_after_queued();
-                        }
-                    }
-                }
-            }
+            RoomCmd::MapFiles(change) => self.handle_map_files(change),
             RoomCmd::Join { session, request, player_variables } => {
-                if session.is_ended() {
-                    return;
-                }
-                let at = (f64::from(request.position.x), f64::from(request.position.y));
-                let changes = self.variables.moved(None, Some(at));
-                let current = self
-                    .variables
-                    .all()
-                    .map(|((area, property, key), value)| pb::AreaPropertyVariableMessage {
-                        area_id: area.clone(),
-                        property_id: property.clone(),
-                        key: key.clone(),
-                        value: value.clone(),
-                    })
-                    .collect();
-                let readable = self
-                    .room_vars
-                    .readable(&session.info.tags)
-                    .into_iter()
-                    .map(|(name, value)| pb::VariableMessage { name, value })
-                    .collect();
-                let joining = session.clone();
-                let joined = self.room.join(
-                    request,
-                    &mut Fanout {
-                        sessions: &mut self.sessions,
-                        joining: Some(session.clone()),
-                        variables: current,
-                        room_variables: readable,
-                        items: self
-                            .items
-                            .iter()
-                            .map(|(id, state)| pb::ItemStateMessage { item_id: *id, state_json: state.clone() })
-                            .collect(),
-                        player_variables,
-                    },
-                );
-                if let Some(warning) = self.map_warning {
-                    joining.push(wire::sub(pb::sub_message::Message::ErrorMessage(pb::ErrorMessage {
-                        message: warning.to_owned(),
-                    })));
-                }
-                Fanout::new(&mut self.sessions).variables(changes);
-                if joined.duplicate {
-                    session.push(wire::direct(pb::server_to_client_message::Message::DuplicateUserConnectedMessage(
-                        pb::DuplicateUserConnectedMessage {},
-                    )));
-                }
-                if let Some(old) = joined.replaced.and_then(|id| self.sessions.remove(&id)) {
-                    old.end();
-                    dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
-                }
-                METRICS.nb_clients_per_room.with_label_values(&[&self.url]).inc();
-                if !self.admins.is_empty() {
-                    let name = self.room.user(joined.user_id).map(|u| u.profile.name.clone()).unwrap_or_default();
-                    tell_admins(&mut self.admins, &member_join(&session.info, &name, &self.url));
-                }
+                self.handle_join(session, request, player_variables)
             }
-            RoomCmd::Leave { session } => {
-                let Some(user) = session.user_id() else { return };
-                let changes = self.variables.moved(self.room.position_of(user), None);
-                send_follow(self.follows.left(user), &self.sessions);
-                self.room.leave(user, &mut Fanout::new(&mut self.sessions));
-                Fanout::new(&mut self.sessions).variables(changes);
-                if self.sessions.remove(&user).is_some() {
-                    dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
-                    tell_admins(
-                        &mut self.admins,
-                        &serde_json::json!({"type": "MemberLeave", "data": {"uuid": session.info.user_uuid}})
-                            .to_string(),
-                    );
-                }
-            }
+            RoomCmd::Leave { session } => self.handle_leave(session),
             RoomCmd::Move { user, position, viewport } => {
                 let from = self.room.position_of(user);
                 let mut out = Fanout::new(&mut self.sessions);
@@ -587,45 +686,183 @@ impl RoomActor {
                     out.variables(self.variables.moved(from, self.room.position_of(user)));
                 }
             }
+            RoomCmd::MoveDenied { user, origin, viewport } => {
+                self.room.set_viewer_origin(user, origin);
+                if let Some(v) = viewport {
+                    self.room.set_viewport(user, v, &mut Fanout::new(&mut self.sessions));
+                }
+            }
             RoomCmd::Viewport { user, viewport } => {
                 self.room.set_viewport(user, viewport, &mut Fanout::new(&mut self.sessions));
             }
-            RoomCmd::Details { user, change } => {
-                // A persisted variable reaches the player's other tabs, as their own (updateDataUserSameUUID).
-                if change.variable.as_ref().is_some_and(|v| v.persist)
-                    && let Some(uuid) = self.room.user(user).map(|u| u.profile.uuid.clone())
-                {
-                    let update = pb::SetPlayerDetailsMessage {
-                        set_variable: wire::details_to(&change).set_variable,
-                        ..Default::default()
-                    };
-                    for brother in self.room.ids_of(&uuid).into_iter().filter(|b| *b != user) {
-                        if let Some(s) = self.sessions.get(&brother) {
-                            s.push(wire::sub(pb::sub_message::Message::PlayerDetailsUpdatedMessage(
-                                pb::PlayerDetailsUpdatedMessage { user_id: brother, details: Some(update.clone()) },
-                            )));
-                        }
-                    }
-                }
-                self.room.update_details(user, change, &mut Fanout::new(&mut self.sessions));
+            RoomCmd::Details { user, change } => self.handle_details(user, change),
+            RoomCmd::Avatar { user, textures } => {
+                self.room.update_avatar(user, textures, &mut Fanout::new(&mut self.sessions));
             }
             RoomCmd::AskPosition { user, target_uuid, target_id, locate } => {
-                let (Some(target), Some(session)) = (self.room.find(&target_uuid, target_id), self.sessions.get(&user))
-                else {
-                    return;
-                };
-                let position = Some(wire::position_to(&target.position));
-                session.push(wire::direct(if locate {
-                    Top::LocatePositionMessage(pb::LocatePositionMessage {
-                        position,
-                        user_id: target.id,
-                        user_uuid: target.profile.uuid.clone(),
-                    })
-                } else {
-                    Top::MoveToPositionMessage(pb::MoveToPositionMessage { position })
-                }));
+                self.handle_ask_position(user, &target_uuid, target_id, locate);
             }
         }
+    }
+
+    fn handle_connect(&self, session: Arc<Session>) {
+        let commands = self.map.as_ref().map_or_else(Vec::new, |m| {
+            let latest = m.wam.as_ref().and_then(Wam::last_command_id);
+            m.history.after(session.info.last_command_id.as_deref(), latest).into_iter().cloned().collect()
+        });
+        session.push(wire::direct(pb::server_to_client_message::Message::RoomConnectedMessage(
+            pb::RoomConnectedMessage {
+                edit_map_commands_array_message: Some(pb::EditMapCommandsArrayMessage { edit_map_commands: commands }),
+                tag: session.info.tags.clone(),
+                // The front keeps a player out of the areas it may not enter unless it edits the map (93fe50b5d7).
+                can_edit: session.info.can_edit,
+            },
+        )));
+    }
+
+    fn handle_edit(&mut self, session: Arc<Session>, command: pb::EditMapCommandMessage) {
+        let outcomes = match &mut self.map {
+            Some(m) => m.submit(Pending::Edit { session, command }),
+            None => {
+                vec![Outcome::Edited { session, id: command.id, result: Err("This map cannot be edited".to_owned()) }]
+            }
+        };
+        deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+    }
+
+    fn handle_map_files(&mut self, change: MapChange) {
+        let Some(m) = self.map.as_mut().filter(|m| change.concerns(&m.rel)) else { return };
+        match change {
+            // The users are asked to reload: the file they have is not the one the room now uses.
+            MapChange::Replaced(_) => {
+                let outcomes = m.submit(Pending::Load { refresh: None });
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+            }
+            // Like the back: deleteMapMessage, then the connection closes ("Map was deleted.").
+            MapChange::Deleted(_) => {
+                m.wam = None;
+                m.queue.clear();
+                m.min_load_seq = m.load_seq;
+                self.pending_refresh_load = None;
+                if std::mem::take(&mut self.refresh_again) {
+                    self.request_refresh();
+                }
+                let frame =
+                    wire::direct(pb::server_to_client_message::Message::DeleteMapMessage(pb::DeleteMapMessage {}));
+                for s in self.sessions.values() {
+                    s.push(frame.clone());
+                    s.end_after_queued();
+                }
+            }
+        }
+    }
+
+    fn handle_join(
+        &mut self,
+        session: Arc<Session>,
+        request: wa_core::room::JoinRequest,
+        player_variables: Vec<pb::VariableMessage>,
+    ) {
+        if session.is_ended() {
+            return;
+        }
+        let at = (f64::from(request.position.x), f64::from(request.position.y));
+        let from =
+            request.profile.tab_id.as_deref().and_then(|tab| self.room.position_of_tab(&request.profile.uuid, tab));
+        let changes = self.variables.moved(from, Some(at));
+        let current = self
+            .variables
+            .all()
+            .map(|((area, property, key), value)| pb::AreaPropertyVariableMessage {
+                area_id: area.clone(),
+                property_id: property.clone(),
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        let readable = self
+            .room_vars
+            .readable(&session.info.tags)
+            .into_iter()
+            .map(|(name, value)| pb::VariableMessage { name, value })
+            .collect();
+        let joining = session.clone();
+        let joined = self.room.join(
+            request,
+            &mut Fanout {
+                sessions: &mut self.sessions,
+                joining: Some(session.clone()),
+                variables: current,
+                room_variables: readable,
+                items: self
+                    .items
+                    .iter()
+                    .map(|(id, state)| pb::ItemStateMessage { item_id: *id, state_json: state.clone() })
+                    .collect(),
+                player_variables,
+            },
+        );
+        if let Some(warning) = self.map_warning {
+            joining.push(wire::sub(pb::sub_message::Message::ErrorMessage(pb::ErrorMessage {
+                message: warning.to_owned(),
+            })));
+        }
+        Fanout::new(&mut self.sessions).variables(changes);
+        if joined.duplicate {
+            session.push(wire::direct(pb::server_to_client_message::Message::DuplicateUserConnectedMessage(
+                pb::DuplicateUserConnectedMessage {},
+            )));
+        }
+        if let Some(old) = joined.replaced.and_then(|id| self.remove_session(id)) {
+            old.end();
+        }
+        METRICS.room_client_joined(&self.url);
+        if !self.admins.is_empty() {
+            let name = self.room.user(joined.user_id).map(|u| u.profile.name.clone()).unwrap_or_default();
+            tell_admins(&mut self.admins, &member_join(&session.info, &name, &self.url));
+        }
+    }
+
+    fn handle_leave(&mut self, session: Arc<Session>) {
+        if let Some(user) = session.user_id() {
+            self.leave_session(user);
+        }
+    }
+
+    fn handle_details(&mut self, user: UserId, change: wa_core::user::DetailsChange) {
+        // A persisted variable reaches the player's other tabs, as their own (updateDataUserSameUUID).
+        if change.variable.as_ref().is_some_and(|v| v.persist)
+            && let Some(uuid) = self.room.user(user).map(|u| u.profile.uuid.clone())
+        {
+            let update = pb::SetPlayerDetailsMessage {
+                set_variable: wire::details_to(&change).set_variable,
+                ..Default::default()
+            };
+            for brother in self.room.ids_of(&uuid).into_iter().filter(|b| *b != user) {
+                if let Some(s) = self.sessions.get(&brother) {
+                    s.push(wire::sub(pb::sub_message::Message::PlayerDetailsUpdatedMessage(
+                        pb::PlayerDetailsUpdatedMessage { user_id: brother, details: Some(update.clone()) },
+                    )));
+                }
+            }
+        }
+        self.room.update_details(user, change, &mut Fanout::new(&mut self.sessions));
+    }
+
+    fn handle_ask_position(&self, user: UserId, target_uuid: &str, target_id: Option<i32>, locate: bool) {
+        let (Some(target), Some(session)) = (self.room.find(target_uuid, target_id), self.sessions.get(&user)) else {
+            return;
+        };
+        let position = Some(wire::position_to(&target.position));
+        session.push(wire::direct(if locate {
+            pb::server_to_client_message::Message::LocatePositionMessage(pb::LocatePositionMessage {
+                position,
+                user_id: target.id,
+                user_uuid: target.profile.uuid.clone(),
+            })
+        } else {
+            pb::server_to_client_message::Message::MoveToPositionMessage(pb::MoveToPositionMessage { position })
+        }));
     }
 
     /// Group metrics, from the counters of the core.
@@ -644,5 +881,182 @@ impl RoomActor {
             }
             self.group_gauge = groups;
         }
+    }
+}
+
+#[cfg(test)]
+mod admin_listener_tests {
+    use super::*;
+
+    #[test]
+    fn an_overflowed_admin_snapshot_signals_that_the_socket_must_close() {
+        let (tx, mut events) = tokio::sync::mpsc::channel(1);
+        tx.try_send("already queued".to_owned()).unwrap();
+        let (overflow, overflowed) = tokio::sync::watch::channel(());
+
+        let sent = send_admin_events(&tx, &overflow, ["snapshot member".to_owned()]);
+
+        assert!(!sent, "a partial snapshot must not register as a live listener");
+        assert!(overflowed.has_changed().unwrap(), "the socket must learn that its snapshot was incomplete");
+        assert_eq!(events.try_recv().unwrap(), "already queued");
+        assert!(events.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod variable_reload_tests {
+    use super::*;
+
+    fn variable(name: &str) -> wa_core::variables::VariableDef {
+        wa_core::variables::VariableDef {
+            name: name.into(),
+            default: None,
+            persist: false,
+            readable_by: None,
+            writable_by: None,
+        }
+    }
+
+    #[test]
+    fn a_stale_map_reload_does_not_replace_current_variable_definitions() {
+        let mut room_vars = RoomVariables::new(Some(vec![variable("currentMapOnly")]));
+        let mut map_warning = None;
+
+        let applied = apply_variable_reload(
+            MapEpoch(2),
+            &mut room_vars,
+            &mut map_warning,
+            VariableReload { epoch: MapEpoch(1), defs: Ok(vec![variable("staleMapOnly")]) },
+        );
+
+        assert!(!applied, "a reload from an older map must be discarded");
+        assert!(room_vars.set("currentMapOnly", "1", Writer::RoomApi).is_ok());
+        assert!(room_vars.set("staleMapOnly", "1", Writer::RoomApi).is_err());
+    }
+}
+
+#[cfg(test)]
+mod refresh_load_tests {
+    use super::*;
+    use crate::config::{Config, Env};
+    use crate::map_storage::{MapLock, MapRef};
+
+    async fn test_actor(dir: &std::path::Path) -> RoomActor {
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        std::fs::write(
+            dir.join("maps/a.wam"),
+            r#"{"version":"2.1.0","mapUrl":"./a.tmj","areas":[],"entities":{},"entityCollections":[]}"#,
+        )
+        .unwrap();
+        let config = Config::load(Env::new(
+            [
+                ("SECRET_KEY".to_owned(), "test".to_owned()),
+                ("STORAGE_DIRECTORY".to_owned(), dir.to_str().unwrap().to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .unwrap();
+        let app = AppState::new(config);
+        let url = "http://play.test/~/maps/a.wam".to_owned();
+        let room = Room::new(&url, app.room_config, Box::new(SystemClock));
+        let map = MapFile::open(
+            app.storage.clone(),
+            MapRef { path: "maps/a.wam".into(), lock: MapLock::Room(url.clone()) },
+            String::new(),
+            resource_url::ResourceUrl::new(app.clone()),
+        )
+        .await;
+        RoomActor {
+            room,
+            registry: app.rooms.clone(),
+            app,
+            url,
+            map: Some(map),
+            map_epoch: MapEpoch(1),
+            room_vars: RoomVariables::new(None),
+            map_warning: None,
+            vars_loaded: std::time::Instant::now(),
+            map_reload: JoinSet::new(),
+            retries: Vec::new(),
+            var_listeners: Listeners::default(),
+            event_listeners: Listeners::default(),
+            variables: AreaVariables::default(),
+            follows: Follows::default(),
+            admins: Vec::new(),
+            version: 0,
+            invitations: Invitations::default(),
+            items: std::collections::BTreeMap::new(),
+            sessions: Sessions::default(),
+            groups_seen: 0,
+            group_gauge: 0,
+            details: serde_json::json!({}),
+            refresh_task: None,
+            pending_refresh_load: None,
+            refresh_again: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn map_file_join_error_on_refresh_load_clears_pending_and_triggers_refresh_again() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-join-err-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut actor = test_actor(&dir).await;
+        actor.pending_refresh_load = Some((MapEpoch(1), serde_json::json!({})));
+        actor.refresh_again = true;
+        {
+            let map = actor.map.as_mut().unwrap();
+            map.in_flight_refresh = Some(MapEpoch(1));
+            map.io.spawn(async { panic!("simulated map load panic") });
+        }
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), MapFile::next_done(&mut actor.map))
+            .await
+            .expect("next_done must surface JoinError instead of hanging");
+        assert!(result.is_err());
+        actor.handle_map_done(result);
+
+        assert!(actor.pending_refresh_load.is_none(), "failed refresh load must clear pending_refresh_load");
+        assert!(!actor.refresh_again, "refresh_again must be consumed");
+        assert!(actor.refresh_task.is_some(), "refresh_again must schedule a new refresh");
+
+        if let Some(task) = actor.refresh_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn map_file_join_error_before_queued_refresh_load_preserves_pending_and_pumps_queue() {
+        let dir = std::env::temp_dir().join(format!("wa-rust-join-err-queued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut actor = test_actor(&dir).await;
+        actor.pending_refresh_load = Some((MapEpoch(1), serde_json::json!({})));
+        {
+            let map = actor.map.as_mut().unwrap();
+            map.queue.push_back(Pending::Load { refresh: Some(MapEpoch(1)) });
+            map.io.spawn(async { panic!("simulated earlier task panic") });
+        }
+
+        let result = MapFile::next_done(&mut actor.map).await;
+        assert!(result.is_err());
+        actor.handle_map_done(result);
+
+        assert!(
+            actor.pending_refresh_load.is_some(),
+            "pending_refresh_load must stay active when its Load was still queued"
+        );
+        assert!(actor.map.as_ref().unwrap().has_refresh_load(MapEpoch(1)));
+
+        let loaded = MapFile::next_done(&mut actor.map).await;
+        assert!(matches!(loaded, Ok(map_file::Done::Loaded { refresh: Some(MapEpoch(1)), .. })));
+        actor.handle_map_done(loaded);
+        assert!(actor.pending_refresh_load.is_none());
+        if let Some(task) = actor.refresh_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

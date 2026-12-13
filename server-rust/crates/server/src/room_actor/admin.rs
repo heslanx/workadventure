@@ -2,6 +2,20 @@
 
 use super::*;
 
+pub(super) enum RefreshStep {
+    Details(serde_json::Value),
+    MapOpened {
+        epoch: MapEpoch,
+        details: serde_json::Value,
+        map: Box<MapFile>,
+    },
+    Metadata {
+        epoch: MapEpoch,
+        details: serde_json::Value,
+        defs: Result<Vec<wa_core::variables::VariableDef>, &'static str>,
+    },
+}
+
 impl RoomActor {
     pub(super) async fn admin(&mut self, cmd: RoomCmd) {
         use pb::server_to_client_message::Message as Top;
@@ -26,46 +40,23 @@ impl RoomActor {
                 RoomApiCmd::ListenVariable { name, tx } => self.var_listeners.add(name, tx),
                 RoomApiCmd::ListenEvent { name, tx } => self.event_listeners.add(name, tx),
             },
-            RoomCmd::AdminListen { tx } => {
-                for s in self.sessions.values() {
+            RoomCmd::AdminListen { tx, overflow } => {
+                let snapshot = self.sessions.values().map(|s| {
                     let name = s
                         .user_id()
                         .and_then(|id| self.room.user(id))
                         .map(|u| u.profile.name.clone())
                         .unwrap_or_default();
-                    let _ = tx.try_send(member_join(&s.info, &name, &self.url));
+                    member_join(&s.info, &name, &self.url)
+                });
+                if send_admin_events(&tx, &overflow, snapshot) {
+                    self.admins.push(AdminListener { tx, overflow });
                 }
-                self.admins.push(tx);
             }
             RoomCmd::AdminBan { uuid, reason } => {
-                for id in self.room.ids_of(&uuid) {
-                    let changes = self.variables.moved(self.room.position_of(id), None);
-                    send_follow(self.follows.left(id), &self.sessions);
-                    self.room.leave(id, &mut Fanout::new(&mut self.sessions));
-                    Fanout::new(&mut self.sessions).variables(changes);
-                    if let Some(s) = self.sessions.remove(&id) {
-                        dec_room_gauge(&METRICS.nb_clients_per_room, &self.url);
-                        tell_admins(
-                            &mut self.admins,
-                            &serde_json::json!({"type": "MemberLeave", "data": {"uuid": s.info.user_uuid}}).to_string(),
-                        );
-                        s.push(wire::direct(Top::BanUserMessage(pb::BanUserMessage {
-                            r#type: "banned".into(),
-                            message: reason.clone(),
-                        })));
-                        s.end_after_queued();
-                    }
-                }
+                self.kick_sessions(&uuid, "banned", &reason);
             }
-            RoomCmd::Refresh => {
-                self.version += 1;
-                let frame = wire::direct(Top::RefreshRoomMessage(pb::RefreshRoomMessage {
-                    room_id: self.url.clone(),
-                    version_number: self.version,
-                    time_to_refresh: None,
-                }));
-                Fanout::new(&mut self.sessions).each_all(&frame);
-            }
+            RoomCmd::Refresh => self.request_refresh(),
             RoomCmd::AdminMessage(message) => {
                 let frame = wire::direct(Top::SendUserMessage(message));
                 Fanout::new(&mut self.sessions).each_all(&frame);
@@ -103,5 +94,129 @@ impl RoomActor {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn request_refresh(&mut self) {
+        if self.refresh_task.is_some() || self.pending_refresh_load.is_some() {
+            self.refresh_again = true;
+            return;
+        }
+        let (app, url) = (self.app.clone(), self.url.clone());
+        self.refresh_task =
+            Some(tokio::spawn(async move { RefreshStep::Details(room_map::details(&app, &url).await) }));
+    }
+
+    pub(super) async fn refresh_fetched(&mut self, result: Result<RefreshStep, tokio::task::JoinError>) {
+        self.refresh_task = None;
+        match result {
+            Ok(RefreshStep::Details(details))
+                if crate::admin_types::fits::<crate::admin_types::ErrorApiData>(&details) =>
+            {
+                tracing::warn!(room = %self.url, "the Admin map refresh returned error data; keeping the current map");
+            }
+            Ok(RefreshStep::Details(details))
+                if crate::admin_types::fits::<crate::admin_types::RoomRedirect>(&details) =>
+            {
+                tracing::warn!(room = %self.url, "the Admin map refresh redirected; keeping the current map");
+            }
+            Ok(RefreshStep::Details(details)) => {
+                self.start_refresh(details);
+                return;
+            }
+            Ok(RefreshStep::MapOpened { epoch, details, map }) => {
+                if epoch == self.map_epoch {
+                    self.map = Some(*map);
+                    self.spawn_reload_metadata(epoch, details);
+                    return;
+                }
+            }
+            Ok(RefreshStep::Metadata { epoch, details, defs }) => {
+                if epoch == self.map_epoch {
+                    self.details = details;
+                    self.version += 1;
+                    self.map_warning = defs.as_ref().err().copied();
+                    self.room_vars.reload(defs.ok());
+                    self.vars_loaded = std::time::Instant::now();
+                    self.flush_retries();
+                    self.fanout_refresh();
+                }
+            }
+            Err(error) => tracing::error!(%error, room = %self.url, "the Admin map refresh task failed"),
+        }
+        if std::mem::take(&mut self.refresh_again) {
+            self.request_refresh();
+        }
+    }
+
+    fn start_refresh(&mut self, details: serde_json::Value) {
+        self.map_epoch.0 = self.map_epoch.0.checked_add(1).expect("room map epoch overflow");
+        let epoch = self.map_epoch;
+        let previous = room_map::map_ref(&self.app, &self.url, &self.details);
+        let next = room_map::map_ref(&self.app, &self.url, &details);
+        let same_map = match (&previous, &next) {
+            (Some(old), Some(new)) => old.path == new.path && old.lock == new.lock,
+            (None, None) => true,
+            _ => false,
+        };
+        if same_map {
+            if let Some(map) = self.map.as_mut() {
+                let outcomes = map.submit(Pending::Load { refresh: Some(epoch) });
+                deliver(outcomes, &self.map, &mut self.variables, &self.room, &mut self.sessions, &self.url);
+                self.pending_refresh_load = Some((epoch, details));
+            } else {
+                self.spawn_reload_metadata(epoch, details);
+            }
+        } else {
+            let old_map = self.map.take();
+            if let Some(map_ref) = next {
+                let dir = details["wamUrl"]
+                    .as_str()
+                    .map(|url| crate::map_storage::world_folder(&self.app.config, url))
+                    .unwrap_or_default();
+                let app = self.app.clone();
+                self.refresh_task = Some(tokio::spawn(async move {
+                    if let Some(mut old) = old_map {
+                        old.drain().await;
+                    }
+                    let map =
+                        MapFile::open(app.storage.clone(), map_ref, dir, resource_url::ResourceUrl::new(app)).await;
+                    RefreshStep::MapOpened { epoch, details, map: Box::new(map) }
+                }));
+            } else {
+                if let Some(mut old) = old_map {
+                    tokio::spawn(async move {
+                        old.drain().await;
+                    });
+                }
+                self.spawn_reload_metadata(epoch, details);
+            }
+        }
+    }
+
+    pub(super) fn spawn_reload_metadata(&mut self, epoch: MapEpoch, details: serde_json::Value) {
+        let app = self.app.clone();
+        let wam = self.map.as_ref().and_then(|map| Some((map.rel.clone(), map.wam.clone()?)));
+        self.refresh_task = Some(tokio::spawn(async move {
+            let defs = room_map::variable_defs_from_details(
+                &app,
+                &details,
+                wam.as_ref().map(|(rel, wam)| (rel.as_str(), wam)),
+            )
+            .await;
+            RefreshStep::Metadata { epoch, details, defs }
+        }));
+        let areas = self.map.as_ref().and_then(|map| map.wam.as_ref()).map(Wam::areas).unwrap_or(&[]);
+        let changes = self.variables.track(areas, self.room.positions());
+        Fanout::new(&mut self.sessions).variables(changes);
+    }
+
+    fn fanout_refresh(&mut self) {
+        use pb::server_to_client_message::Message as Top;
+        let frame = wire::direct(Top::RefreshRoomMessage(pb::RefreshRoomMessage {
+            room_id: self.url.clone(),
+            version_number: self.version,
+            time_to_refresh: None,
+        }));
+        Fanout::new(&mut self.sessions).each_all(&frame);
     }
 }

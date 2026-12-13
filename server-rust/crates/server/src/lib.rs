@@ -7,12 +7,16 @@ pub mod admin_queries;
 pub mod admin_socket;
 pub mod admin_types;
 pub mod analytics;
+pub mod avatar;
 pub mod budget;
 pub mod clock;
 pub mod config;
+pub mod content_encoding;
 pub mod custom_entities;
 pub mod embed;
+pub mod error;
 pub mod front;
+pub mod html;
 pub mod http;
 pub mod json_patch;
 pub mod jwt;
@@ -22,7 +26,9 @@ pub mod logic;
 pub mod map_storage;
 pub mod matrix;
 pub mod metrics;
+pub mod move_limiter;
 pub mod mustache;
+pub mod observability;
 pub mod oidc;
 pub mod openapi;
 pub mod outbox;
@@ -37,6 +43,7 @@ pub mod room_map;
 pub mod s3;
 pub mod session;
 pub mod space_actor;
+pub mod url;
 pub mod user_routes;
 pub mod wire;
 pub mod ws;
@@ -71,11 +78,13 @@ pub struct AppState {
     pub oidc_provider: Arc<parking_lot::Mutex<Option<oidc::Provider>>>,
     pub budgets: session::Budgets,
     pub storage: Arc<map_storage::Storage>,
+    pub(crate) recording_webhooks: Arc<DashMap<(String, String), space_actor::PendingRecording>>,
     pub redis: Arc<redis_store::RedisStore>,
     /// The remote admin (ADMIN_API_URL), set at startup once it answered; None: LocalAdmin.
     pub admin: Option<Arc<admin_api::AdminApi>>,
     /// A22, when the admin takes analytics.
     pub analytics: Option<Arc<analytics::Analytics>>,
+    pub observability: Arc<observability::Observability>,
     /// Turns true on SIGTERM: sessions and spaces end their intervals before the queue is drained.
     pub shutdown: Arc<tokio::sync::watch::Sender<bool>>,
     /// Synapse, when MATRIX_* is set: the chat rooms of the areas.
@@ -91,6 +100,16 @@ pub fn install_jwt_crypto() {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
+        let http = reqwest::Client::new();
+        let observability = Arc::new(observability::Observability::new(&config.raw, http.clone()));
+        Self::with_observability(config, observability, http)
+    }
+
+    pub fn with_observability(
+        config: Config,
+        observability: Arc<observability::Observability>,
+        http: reqwest::Client,
+    ) -> Self {
         install_jwt_crypto();
         session::set_idle_timer(config.socket_idle_timer);
         Self {
@@ -98,6 +117,7 @@ impl AppState {
                 minimum_distance: config.minimum_distance,
                 group_radius: config.group_radius,
                 max_per_group: config.max_per_group,
+                viewer_budget: config.viewer_budget,
             },
             rooms: Arc::new(ActorRegistry::new()),
             spaces: Arc::new(ActorRegistry::new()),
@@ -105,7 +125,7 @@ impl AppState {
             front: Arc::new(FrontAssets::new(&config)),
             page_script: front::script(&config, None),
             matrix: matrix::Matrix::from_config(&config, reqwest::Client::new()),
-            http: reqwest::Client::new(),
+            http,
             oidc: oidc::OidcConfig::from(&config).map(Arc::new),
             oidc_provider: Arc::new(parking_lot::Mutex::new(None)),
             budgets: session::Budgets {
@@ -113,9 +133,11 @@ impl AppState {
                 resume: Arc::new(budget::Budget::new(config.resume_budget)),
             },
             storage: Arc::new(map_storage::Storage::new(&config.storage_directory)),
+            recording_webhooks: Arc::new(DashMap::new()),
             redis: redis_store::RedisStore::new(&config),
             admin: None,
             analytics: None,
+            observability,
             shutdown: Arc::new(tokio::sync::watch::Sender::new(false)),
             config: Arc::new(config),
         }
@@ -137,6 +159,7 @@ pub fn router(state: AppState) -> Router {
         .merge(matrix::routes())
         .route("/ws/room", get(ws::ws_room))
         .route("/ws/admin/rooms", get(admin_socket::ws_admin_rooms))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), observability::capture_errors))
         .layer(axum::middleware::from_fn_with_state(state.clone(), http::cors))
         .with_state(state)
 }
