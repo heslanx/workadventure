@@ -19,6 +19,7 @@ import (
 	"github.com/workadventure/workadventure/server-go/internal/auth"
 	"github.com/workadventure/workadventure/server-go/internal/config"
 	"github.com/workadventure/workadventure/server-go/internal/core"
+	"github.com/workadventure/workadventure/server-go/internal/metrics"
 	pb "github.com/workadventure/workadventure/server-go/internal/pb/messages"
 	"github.com/workadventure/workadventure/server-go/internal/registry"
 )
@@ -315,8 +316,25 @@ func TestWrongVersionGetsTheRefreshScreen(t *testing.T) {
 	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "NEW_VERSION" {
 		t.Fatalf("got %v %v", direct, err)
 	}
+	screen := direct[0].GetErrorScreenMessage()
+	if screen.ImageLogo != nil || screen.GetImage().GetValue() != "/resources/icons/new_version.png" ||
+		screen.GetDetails().GetValue() != "A new version is available. Please refresh your window" ||
+		screen.GetButtonTitle().GetValue() != "Refresh" || screen.GetTimeToRetry().GetValue() != 999999 ||
+		!screen.GetCanRetryManual().GetValue() {
+		t.Fatalf("NEW_VERSION screen = %+v", screen)
+	}
 	if _, _, err := c.recv(2 * time.Second); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("expected a normal close after the error, got %v", err)
+	}
+}
+
+func TestResumedConnectionRefusedOnNewVersionUsesNextNonce(t *testing.T) {
+	h := newHarness(t)
+	c := h.dial("alice", "never-seen", url.Values{"version": {"old"}, "lastReceivedNonce": {"41"}})
+	c.lastReceived = 41
+	direct, _, err := c.recv(2 * time.Second)
+	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "NEW_VERSION" {
+		t.Fatalf("got %v %v", direct, err)
 	}
 }
 
@@ -414,6 +432,9 @@ func TestABatchCarriesOnlyTheLastPositionOfEachPlayer(t *testing.T) {
 		return s.GetUserJoinedMessage().GetUserUuid() == "bob"
 	})
 	time.Sleep(2 * batchDelay) // start from an empty batch
+	const movedType = "userMovedMessage"
+	beforeCount := wsCounterValue(t, metrics.SubMessagesTotal.WithLabelValues(movedType))
+	beforeBytes := wsCounterValue(t, metrics.SubMessagesBytesTotal.WithLabelValues(movedType))
 
 	for _, x := range []int32{510, 520, 530} {
 		bob.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UserMovesMessage{UserMovesMessage: &pb.UserMovesMessage{
@@ -421,15 +442,24 @@ func TestABatchCarriesOnlyTheLastPositionOfEachPlayer(t *testing.T) {
 		}}})
 	}
 	var seen []int32
+	var received *pb.UserMovedMessage
 	alice.waitFor("bob's last position", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
-		if mv := s.GetUserMovedMessage(); mv != nil {
-			seen = append(seen, mv.GetPosition().GetX())
-			return mv.GetPosition().GetX() == 530
+		if moved := s.GetUserMovedMessage(); moved != nil {
+			received = moved
+			seen = append(seen, moved.GetPosition().GetX())
+			return moved.GetPosition().GetX() == 530
 		}
 		return false
 	})
 	if len(seen) != 1 {
 		t.Fatalf("the three moves fell in one batch window, alice should see only the last one: %v", seen)
+	}
+	if got := wsCounterValue(t, metrics.SubMessagesTotal.WithLabelValues(movedType)); got != beforeCount+1 {
+		t.Fatalf("writer counted %v user-moved entries, want %v", got-beforeCount, 1)
+	}
+	wantBytes := len(core.NewMsg(core.UserMoved{UserID: received.GetUserId(), Position: toPosition(received.GetPosition())}, true).Bytes(encodeShared))
+	if got := wsCounterValue(t, metrics.SubMessagesBytesTotal.WithLabelValues(movedType)); got != beforeBytes+float64(wantBytes) {
+		t.Fatalf("writer counted %v encoded bytes, want %d", got-beforeBytes, wantBytes)
 	}
 }
 

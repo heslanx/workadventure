@@ -17,6 +17,15 @@ func (s *Session) onBan(b *pb.BanPlayerMessage) {
 	if !s.isAdmin() {
 		return
 	}
+	s.srv.rooms.Acquire(s.info.roomID)
+	go func() {
+		defer s.srv.rooms.Release(s.info.roomID)
+		defer s.recoverPanic()
+		s.processBan(b)
+	}()
+}
+
+func (s *Session) processBan(b *pb.BanPlayerMessage) {
 	reason := strings.TrimSpace(b.GetReason())
 	if b.GetKick() {
 		metrics.Ignore("room.Eject", s.room.Eject(s.ctx, b.GetBanUserUuid(), "kicked", reason))

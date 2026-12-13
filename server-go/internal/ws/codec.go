@@ -333,10 +333,14 @@ func batchFrame(nonce uint32, entries [][]byte) []byte {
 }
 
 func errorScreen(e errorScreenData) *pb.ServerToClientMessage {
+	var imageLogo *wrapperspb.StringValue
+	if !e.OmitImageLogo {
+		imageLogo = wrapperspb.String(e.ImageLogo)
+	}
 	s := &pb.ErrorScreenMessage{
 		Type: e.Type, Code: wrapperspb.String(e.Code), Title: wrapperspb.String(e.Title),
 		Subtitle: wrapperspb.String(e.Subtitle), Details: wrapperspb.String(e.Details),
-		Image: wrapperspb.String(e.Image), ImageLogo: wrapperspb.String(e.ImageLogo),
+		Image: wrapperspb.String(e.Image), ImageLogo: imageLogo,
 		ButtonTitle: wrapperspb.String(e.ButtonTitle), CanRetryManual: wrapperspb.Bool(e.CanRetryManual),
 		TimeToRetry: wrapperspb.Int32(e.TimeToRetry), UrlToRedirect: wrapperspb.String(""),
 	}
@@ -345,6 +349,7 @@ func errorScreen(e errorScreenData) *pb.ServerToClientMessage {
 
 type errorScreenData struct {
 	Type, Code, Title, Subtitle, Details, Image, ImageLogo, ButtonTitle string
+	OmitImageLogo                                                       bool
 	CanRetryManual                                                      bool
 	TimeToRetry                                                         int32
 }

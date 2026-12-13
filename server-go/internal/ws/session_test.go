@@ -132,6 +132,172 @@ func TestOnlyAnAdminEjectsAPlayer(t *testing.T) {
 	bob.waitFor("eve leaving", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool { return s.GetUserLeftMessage() != nil })
 }
 
+type blockingAdmin struct {
+	admin.Admin
+	started  chan struct{}
+	release  chan struct{}
+	returned chan struct{}
+}
+
+func (a blockingAdmin) wait() {
+	close(a.started)
+	<-a.release
+	close(a.returned)
+}
+
+func (a blockingAdmin) Ban(context.Context, admin.Ban) error {
+	a.wait()
+	return nil
+}
+
+func (a blockingAdmin) RoomTags(context.Context, string) []string {
+	a.wait()
+	return nil
+}
+
+func (a blockingAdmin) IceServers(context.Context, string, string, int32) ([]admin.IceServer, error) {
+	a.wait()
+	return nil, nil
+}
+
+func (a blockingAdmin) UpdateChatID(context.Context, string, string, string) error {
+	a.wait()
+	return nil
+}
+
+func TestBlockingAdminCallsDoNotBlockSubsequentFrames(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(*client)
+		check   func(*testing.T, *client, *client)
+	}{
+		{name: "ban", trigger: func(c *client) {
+			c.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_BanPlayerMessage{BanPlayerMessage: &pb.BanPlayerMessage{BanUserUuid: "bob"}}})
+		}, check: func(t *testing.T, _ *client, target *client) {
+			target.waitFor("the ban after Admin returns", func(d *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+				return d.GetBanUserMessage().GetType() == "banned"
+			})
+		}},
+		{name: "room tags", trigger: func(c *client) {
+			c.query(30, &pb.QueryMessage{Query: &pb.QueryMessage_RoomTagsQuery{RoomTagsQuery: &pb.RoomTagsQuery{}}})
+		}, check: func(t *testing.T, moderator, _ *client) {
+			var got *pb.AnswerMessage
+			moderator.waitFor("the RoomTags answer", func(d *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+				got = d.GetAnswerMessage()
+				return got != nil && got.GetId() == 30
+			})
+			if got.GetRoomTagsAnswer() == nil {
+				t.Fatalf("got the wrong Admin response: %v", got)
+			}
+		}},
+		{name: "ICE servers", trigger: func(c *client) {
+			c.query(31, &pb.QueryMessage{Query: &pb.QueryMessage_IceServersQuery{IceServersQuery: &pb.IceServersQuery{}}})
+		}, check: func(t *testing.T, moderator, _ *client) {
+			var got *pb.AnswerMessage
+			moderator.waitFor("the ICE servers answer", func(d *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
+				got = d.GetAnswerMessage()
+				return got != nil && got.GetId() == 31
+			})
+			if got.GetIceServersAnswer() == nil {
+				t.Fatalf("got the wrong Admin response: %v", got)
+			}
+		}},
+		{name: "chat ID update", trigger: func(c *client) {
+			c.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_UpdateChatIdMessage{UpdateChatIdMessage: &pb.UpdateChatIdMessage{Email: "a@example.test", ChatId: "@a:example.test"}}})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			blocker := blockingAdmin{Admin: h.srv.admin, started: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
+			h.srv.admin = blocker
+			defer func() {
+				select {
+				case <-blocker.release:
+				default:
+					close(blocker.release)
+				}
+			}()
+			var target *client
+			if tc.name == "ban" {
+				target = h.dialAs(auth.Token{Identifier: "bob"}, "")
+			}
+			moderator := h.dialAs(auth.Token{Identifier: "admin", Tags: []string{"admin"}}, "")
+			tc.trigger(moderator)
+			select {
+			case <-blocker.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the Admin call did not start")
+			}
+
+			moderator.joinSpace(99, "meeting")
+			close(blocker.release)
+			<-blocker.returned
+			if tc.check != nil {
+				tc.check(t, moderator, target)
+			}
+		})
+	}
+}
+
+func TestBanKeepsRoomAliveUntilTheAdminCallReturns(t *testing.T) {
+	h := newHarness(t)
+	blocker := blockingAdmin{Admin: h.srv.admin, started: make(chan struct{}), release: make(chan struct{}), returned: make(chan struct{})}
+	h.srv.admin = blocker
+	defer func() {
+		select {
+		case <-blocker.release:
+		default:
+			close(blocker.release)
+		}
+	}()
+
+	moderator := h.dialAs(auth.Token{Identifier: "admin", Tags: []string{"admin"}}, "")
+	h.dialAs(auth.Token{Identifier: "bob"}, "")
+	moderator.send(&pb.ClientToServerMessage{Message: &pb.ClientToServerMessage_BanPlayerMessage{BanPlayerMessage: &pb.BanPlayerMessage{BanUserUuid: "bob"}}})
+	select {
+	case <-blocker.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Admin ban call did not start")
+	}
+
+	var modSession, targetSession *Session
+	h.srv.sessions.Range(func(key, _ any) bool {
+		s := key.(*Session)
+		switch s.info.userUUID {
+		case "admin":
+			modSession = s
+		case "bob":
+			targetSession = s
+		}
+		return modSession == nil || targetSession == nil
+	})
+	if modSession == nil || targetSession == nil {
+		t.Fatal("the moderator and target sessions must still be registered")
+	}
+	room := modSession.room
+	modSession.destroy(websocket.StatusNormalClosure, "")
+	targetSession.destroy(websocket.StatusNormalClosure, "")
+	if keys := h.rooms.Keys(); len(keys) != 1 {
+		t.Fatalf("the room must stay alive while the ban call is pending, got %v", keys)
+	}
+
+	close(blocker.release)
+	select {
+	case <-blocker.returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Admin ban call did not return")
+	}
+	select {
+	case <-room.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the room reference was not released after the ban call")
+	}
+	if keys := h.rooms.Keys(); len(keys) != 0 {
+		t.Fatalf("the room must stop after the ban call releases its reference, got %v", keys)
+	}
+}
+
 // refusingAdmin refuses to ban bob; the other bans go to the local admin, which cannot record them.
 type refusingAdmin struct{ admin.Admin }
 
@@ -235,7 +401,23 @@ func TestTheReconnectionWindowEnds(t *testing.T) {
 	}
 }
 
-// A client that stops answering the pings is cut after SOCKET_IDLE_TIMER, and its place freed.
+func TestKickWithALongReasonStillSendsTheDestroyedSessionCode(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "")
+	var session *Session
+	h.srv.sessions.Range(func(key, _ any) bool { session = key.(*Session); return false })
+
+	session.Kick(strings.Repeat("é", 100))
+	_, _, err := alice.recv(5 * time.Second)
+	var closeErr websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != statusSessionDestroyed {
+		t.Fatalf("long close reasons still send code 4000, got %v", err)
+	}
+	if len(closeErr.Reason) > 123 {
+		t.Fatalf("close reason is %d bytes, want at most 123", len(closeErr.Reason))
+	}
+}
+
 func TestAClientThatStopsAnsweringIsCut(t *testing.T) {
 	h := newHarness(t)
 	h.srv.pingInterval, h.srv.cfg.SocketIdleTimer = 50*time.Millisecond, 100*time.Millisecond
@@ -267,6 +449,33 @@ func TestAClientThatDoesNotReadIsClosed(t *testing.T) {
 				t.Fatalf("closed with %v", err)
 			}
 			return
+		}
+	}
+}
+
+func TestDisconnectBeforeJoiningRemovesTheMapListener(t *testing.T) {
+	h := newHarness(t)
+	room := h.srv.rooms.Acquire(roomURL)
+	defer h.srv.rooms.Release(roomURL)
+	s := newSession(h.srv, sessionInfo{roomID: roomURL})
+	if err := room.Connect(context.Background(), s, func() []core.Area { return nil }, func() core.Event { return core.MapReplaced{} }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := room.Stats(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	s.destroy(websocket.StatusNormalClosure, "")
+	s.out = newOutbox(4, nil)
+	if err := room.MapChanged(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := room.Stats(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range s.out.take(nil) {
+		if _, ok := msg.Event.(core.MapDeleted); ok {
+			t.Fatal("a disconnected pre-join session remained a map listener")
 		}
 	}
 }

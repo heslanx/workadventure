@@ -1,6 +1,8 @@
 package ws
 
 import (
+	"time"
+
 	"google.golang.org/protobuf/proto"
 
 	"github.com/workadventure/workadventure/server-go/internal/core"
@@ -18,17 +20,7 @@ func (s *Session) handle(m *pb.ClientToServerMessage) {
 	case *pb.ClientToServerMessage_VariableMessage:
 		s.setVariable(ctx, core.Variable{Name: msg.VariableMessage.GetName(), Value: msg.VariableMessage.GetValue()})
 	case *pb.ClientToServerMessage_UserMovesMessage:
-		// A move without a position would teleport the player to (0,0). As in the TS: without a viewport the pusher
-		// and the back drop it; without a position the back keeps the last one, the pusher still follows the viewport.
-		um := msg.UserMovesMessage
-		switch {
-		case um.GetViewport() == nil:
-		case um.GetPosition() == nil:
-			metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(um.GetViewport())))
-		default:
-			vp := toViewport(um.GetViewport())
-			metrics.Ignore("room.Move", s.room.Move(ctx, s, toPosition(um.GetPosition()), &vp))
-		}
+		s.onUserMoves(msg.UserMovesMessage)
 	case *pb.ClientToServerMessage_ViewportMessage:
 		metrics.Ignore("room.SetViewport", s.room.SetViewport(ctx, s, toViewport(msg.ViewportMessage)))
 	case *pb.ClientToServerMessage_SetPlayerDetailsMessage:
@@ -93,6 +85,31 @@ func (s *Session) handle(m *pb.ClientToServerMessage) {
 	}
 }
 
+func (s *Session) onUserMoves(um *pb.UserMovesMessage) {
+	// A move without a position would teleport the player to (0,0). As in the TS: without a viewport the pusher
+	// and the back drop it; without a position the back keeps the last one, the pusher still follows the viewport.
+	if um.GetViewport() == nil {
+		return
+	}
+	vp := toViewport(um.GetViewport())
+	if um.GetPosition() == nil {
+		s.trackMoving(false)
+		metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))
+		return
+	}
+	position := toPosition(um.GetPosition())
+	s.trackMoving(position.Moving)
+	if s.moveLimiter.allow(position.Moving, time.Now()) {
+		metrics.Ignore("room.Move", s.room.Move(s.ctx, s, position, &vp))
+		return
+	}
+	if s.srv.cfg.Pusher.ViewerBudgetEnabled {
+		metrics.Ignore("room.SetViewerOrigin", s.room.SetViewerOrigin(s.ctx, s, position))
+	}
+	metrics.DroppedMove()
+	metrics.Ignore("room.SetViewport", s.room.SetViewport(s.ctx, s, vp))
+}
+
 // onJoinRoom enters the room: the player shows itself with its name, textures, position and stored variables.
 func (s *Session) onJoinRoom(j *pb.JoinRoomFrontMessage) {
 	if j.GetPositionMessage() == nil {
@@ -136,6 +153,9 @@ func (s *Session) onJoinRoom(j *pb.JoinRoomFrontMessage) {
 // onSetPlayerDetails changes what the player shows (status, a player variable), in the room and in its spaces.
 func (s *Session) onSetPlayerDetails(m *pb.SetPlayerDetailsMessage) {
 	d := toPlayerDetails(m)
+	if d == (core.PlayerDetails{}) {
+		return
+	}
 	if d.AvailabilityStatus != core.StatusUnchanged {
 		s.presence.setStatus(d.AvailabilityStatus)
 	}

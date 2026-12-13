@@ -6,9 +6,11 @@ import (
 	"context"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
@@ -26,9 +28,7 @@ const (
 	transportPingInterval = 25 * time.Second
 	// outboxLimit bounds the messages waiting for one client (see outbox).
 	outboxLimit = 1024
-	// resumeMaxBytes bounds the frames kept per client for a transport resume (see resumeStore).
-	resumeMaxBytes = 512 << 10
-	// batchDelay is how long zone traffic waits to be sent together (emitInBatch).
+	// batchDelay is the fallback batch interval for tests and directly constructed configs.
 	batchDelay = 100 * time.Millisecond
 	// appPingInterval is the back's PING_INTERVAL: the front closes the connection after 100 s without a ping.
 	appPingInterval = 80 * time.Second
@@ -80,6 +80,8 @@ type Session struct {
 	memberships memberships
 	chat        chat
 	stats       stats
+	moveLimiter moveRateLimiter
+	moving      bool
 
 	userID atomic.Int32 // id in the room, once RoomJoined is on its way
 }
@@ -105,18 +107,39 @@ func (p *presence) setStatus(status core.AvailabilityStatus) {
 }
 
 func newSession(srv *Server, info sessionInfo) *Session {
-	s := &Session{srv: srv, info: info, memberships: memberships{spaces: map[string]*core.Space{}, joinedBy: map[int32]string{}}}
+	s := &Session{srv: srv, info: info, memberships: memberships{spaces: map[string]*core.Space{}, joinedBy: map[int32]string{}},
+		moveLimiter: newMoveRateLimiter(time.Now())}
 	s.chat.id = info.chatID
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	s.t.store = resumeStore{maxBytes: resumeMaxBytes, retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
+	s.t.store = resumeStore{maxBytes: resumeStoreByteLimit(srv.cfg.Pusher.ResumeStoreMaxBytes), maxMessages: srv.cfg.Pusher.ResumeStoreMaxMessages,
+		retention: srv.cfg.ClientDisconnectRetention, budget: &srv.resumeBudget}
 	if srv.resumeBudget.spent() {
 		s.t.store.maxBytes = 0 // the newest sessions do without, see resumeBudget
 	}
 	s.out = newOutbox(outboxLimit, func() { go s.destroy(statusSessionDestroyed, "Too slow to receive messages") })
 	s.room = srv.rooms.Acquire(info.roomID)
 	srv.sessions.Store(s, struct{}{})
-	metrics.Sockets.Inc()
 	return s
+}
+
+func resumeStoreByteLimit(configured int64) int {
+	maxInt := int(^uint(0) >> 1)
+	if configured <= 0 || configured >= int64(maxInt) {
+		return maxInt
+	}
+	return int(configured)
+}
+
+func (s *Session) trackMoving(moving bool) {
+	if s.moving == moving {
+		return
+	}
+	s.moving = moving
+	if moving {
+		metrics.MovingSocketStarted()
+	} else {
+		metrics.MovingSocketStopped()
+	}
 }
 
 // start sends the first message and attaches the first transport.
@@ -155,49 +178,91 @@ func (s *Session) Kick(reason string) {
 // closeAfter is queued by Kick.
 type closeAfter struct{ reason string }
 
+type batchWriter struct {
+	s       *Session
+	window  batchWindow
+	timer   *time.Timer
+	armed   bool
+	pending moveQueue
+	entries [][]byte
+}
+
+func newBatchWriter(s *Session) *batchWriter {
+	window := newBatchWindow(s.srv.cfg.Pusher.BatchInterval, s.srv.cfg.Pusher.BatchEarlyFlush)
+	timer := time.NewTimer(window.interval)
+	timer.Stop()
+	return &batchWriter{s: s, window: window, timer: timer}
+}
+
+func (b *batchWriter) stopTimer() {
+	if !b.armed {
+		return
+	}
+	if !b.timer.Stop() {
+		select {
+		case <-b.timer.C:
+		default:
+		}
+	}
+	b.armed = false
+}
+
+func (b *batchWriter) resetTimer(deadline time.Time) {
+	b.stopTimer()
+	delay := max(time.Until(deadline), 0)
+	b.timer.Reset(delay)
+	b.armed = true
+}
+
+func (b *batchWriter) flush() {
+	b.stopTimer()
+	if len(b.pending.items) == 0 {
+		b.pending.reset()
+		b.window.flushed(time.Now(), false)
+		return
+	}
+	for _, m := range b.pending.items {
+		entry := m.Bytes(encodeShared)
+		b.entries = append(b.entries, entry)
+		if kind := subMessageType(entry); kind != "" {
+			metrics.SubMessageSent(kind, len(entry))
+		}
+	}
+	b.s.t.emit(b.s.ctx, func(n uint32) []byte { return batchFrame(n, b.entries) })
+	clear(b.entries)
+	b.entries = b.entries[:0]
+	b.pending.reset()
+	b.window.flushed(time.Now(), true)
+}
+
+func (b *batchWriter) queue(m *core.Msg) {
+	deadline, reset, coalesced := b.window.push(&b.pending, m, time.Now())
+	if coalesced {
+		metrics.CoalescedPositions.Inc()
+	}
+	if reset {
+		b.resetTimer(deadline)
+	}
+}
+
 func (s *Session) writeLoop() {
 	defer s.recoverPanic()
-	timer := time.NewTimer(batchDelay)
-	timer.Stop()
-	armed := false
+	bw := newBatchWriter(s)
+	defer bw.timer.Stop()
 	appPing := time.NewTicker(appPingInterval)
 	defer appPing.Stop()
-	var pending moveQueue // the batch being filled: positions are merged in it (moveQueue)
-	var entries [][]byte
 	var items []*core.Msg
-	flush := func() {
-		if armed {
-			timer.Stop()
-			armed = false
-		}
-		if len(pending.items) == 0 {
-			return
-		}
-		for _, m := range pending.items {
-			entries = append(entries, m.Bytes(encodeShared))
-		}
-		s.t.emit(s.ctx, func(n uint32) []byte { return batchFrame(n, entries) })
-		clear(entries)
-		entries = entries[:0]
-		pending.reset()
-	}
 	// drain handles what the outbox holds. It reports false once the session must end.
 	drain := func() bool {
 		items = s.out.take(items)
 		defer clear(items)
 		for _, m := range items {
 			if m.Batched {
-				if pending.push(m) {
-					metrics.CoalescedPositions.Inc()
-				}
-				if !armed {
-					timer.Reset(batchDelay)
-					armed = true
-				}
+				bw.queue(m)
 				continue
 			}
 			// A direct message never overtakes what was batched before it.
-			flush()
+			bw.flush()
 			if c, ok := closing(m); ok {
 				go s.destroy(statusSessionDestroyed, "Back lost: "+c.reason)
 				return false
@@ -211,22 +276,22 @@ func (s *Session) writeLoop() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-timer.C:
-			armed = false
+		case <-bw.timer.C:
+			bw.armed = false
 			// What the outbox kept for this batch joins it (outbox.batching).
 			if !drain() {
 				return
 			}
-			flush()
+			bw.flush()
 		case <-appPing.C:
-			pending.push(pingMsg)
-			flush()
+			bw.queue(pingMsg)
+			bw.flush()
 		case <-s.out.wake:
 			if !drain() {
 				return
 			}
 		}
-		s.out.setBatching(armed)
+		s.out.setBatching(bw.armed)
 	}
 }
 
@@ -322,7 +387,7 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 		// Give the close frame a moment, not the whole handshake: until the readers stop, the player is still in
 		// the room and its spaces, visible to everybody.
 		closed := make(chan struct{})
-		go func() { _ = conn.Close(code, reason); close(closed) }()
+		go func() { _ = conn.Close(code, truncateCloseReason(reason)); close(closed) }()
 		select {
 		case <-closed:
 		case <-time.After(closeGrace):
@@ -330,6 +395,7 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	}
 	s.cancel()
 	s.t.readers.Wait()
+	s.trackMoving(false)
 
 	s.closeTimed("socket_closed")
 	s.leaveChatArea("")
@@ -337,8 +403,8 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	s.presence.mu.Lock()
 	joined := s.presence.joined
 	s.presence.mu.Unlock()
+	metrics.Ignore("room.Leave", s.room.Leave(context.Background(), s))
 	if joined {
-		metrics.Ignore("room.Leave", s.room.Leave(context.Background(), s))
 		metrics.ClientLeft(s.info.roomID)
 	}
 	s.srv.rooms.Release(s.info.roomID)
@@ -346,7 +412,6 @@ func (s *Session) destroy(code websocket.StatusCode, reason string) {
 	if id := s.info.connectionID; id != "" {
 		s.srv.retained.Compute(id, func(old *Session, ok bool) (*Session, bool) { return old, ok && old != s })
 	}
-	metrics.Sockets.Dec()
 }
 
 func (s *Session) query(q *pb.QueryMessage) {
@@ -382,8 +447,11 @@ func (s *Session) query(q *pb.QueryMessage) {
 	case *pb.QueryMessage_RoomsFromSameWorldQuery:
 		s.roomsFromSameWorld(q.GetId())
 	case *pb.QueryMessage_RoomTagsQuery:
-		s.answer(q.GetId(), &pb.AnswerMessage{Answer: &pb.AnswerMessage_RoomTagsAnswer{RoomTagsAnswer: &pb.RoomTagsAnswer{
-			Tags: s.srv.admin.RoomTags(s.ctx, s.info.roomID)}}})
+		go func() {
+			defer s.recoverPanic()
+			s.answer(q.GetId(), &pb.AnswerMessage{Answer: &pb.AnswerMessage_RoomTagsAnswer{RoomTagsAnswer: &pb.RoomTagsAnswer{
+				Tags: s.srv.admin.RoomTags(s.ctx, s.info.roomID)}}})
+		}()
 	case *pb.QueryMessage_BanIpPreviewQuery:
 		s.banIPPreview(q.GetId(), query.BanIpPreviewQuery.GetBanUserUuid())
 	case *pb.QueryMessage_GetRecordingsQuery:
@@ -395,7 +463,10 @@ func (s *Session) query(q *pb.QueryMessage) {
 	case *pb.QueryMessage_GetSignedUrlQuery:
 		go s.signedURL(q.GetId(), query.GetSignedUrlQuery.GetKey())
 	case *pb.QueryMessage_IceServersQuery:
-		s.iceServers(q.GetId())
+		go func() {
+			defer s.recoverPanic()
+			s.iceServers(q.GetId())
+		}()
 	default:
 		name := "unknown"
 		if f := q.ProtoReflect().WhichOneof(q.ProtoReflect().Descriptor().Oneofs().ByName("query")); f != nil {
@@ -445,6 +516,15 @@ func closing(m *core.Msg) (closeAfter, bool) {
 	e, _ := m.Event.(core.External)
 	c, ok := e.Value.(closeAfter)
 	return c, ok
+}
+
+func truncateCloseReason(reason string) string {
+	reason = strings.ToValidUTF8(reason, "�")
+	for len(reason) > 123 {
+		_, size := utf8.DecodeLastRuneInString(reason)
+		reason = reason[:len(reason)-size]
+	}
+	return reason
 }
 
 func items(list []core.ItemState) []*pb.ItemStateMessage {

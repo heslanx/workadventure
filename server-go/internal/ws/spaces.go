@@ -216,10 +216,7 @@ func (s *Session) handleSpaceMessage(m *pb.ClientToServerMessage) bool {
 			metrics.Ignore("space.Unwatch", space.Unwatch(s.ctx, s.spaceUserID()))
 		}
 	case *pb.ClientToServerMessage_UpdateSpaceUserMessage:
-		u := msg.UpdateSpaceUserMessage
-		if space := s.joinedSpace(u.GetSpaceName()); space != nil {
-			metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), u.GetUpdateMask().GetPaths()))
-		}
+		s.onUpdateSpaceUser(msg.UpdateSpaceUserMessage)
 	case *pb.ClientToServerMessage_PublicEvent:
 		s.onPublicEvent(msg.PublicEvent)
 	case *pb.ClientToServerMessage_PrivateEvent:
@@ -232,6 +229,31 @@ func (s *Session) handleSpaceMessage(m *pb.ClientToServerMessage) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Session) onUpdateSpaceUser(u *pb.UpdateSpaceUserMessage) {
+	if u.GetUser() == nil || u.GetUpdateMask() == nil {
+		return
+	}
+	var mask, rejected []string
+	allowed := core.ClientMutableFields()
+	for _, path := range u.GetUpdateMask().GetPaths() {
+		if slices.Contains(allowed, path) {
+			mask = append(mask, path)
+		} else {
+			rejected = append(rejected, path)
+		}
+	}
+	if len(rejected) > 0 {
+		metrics.Unhandled("updateSpaceUser.readOnlyField")
+		slog.Warn("client attempted to update read-only space user fields", "space", u.GetSpaceName(), "fields", rejected)
+	}
+	if len(mask) == 0 {
+		return
+	}
+	if space := s.joinedSpace(u.GetSpaceName()); space != nil {
+		metrics.Ignore("space.UpdateUser", space.UpdateUser(s.ctx, s.spaceUserID(), fromSpaceUser(u.GetUser()), mask))
+	}
 }
 
 func (s *Session) onWatch(local string) {
@@ -282,6 +304,12 @@ func (s *Session) onPrivateEvent(e *pb.PrivateEventFrontToPusher) {
 	case *pb.PrivateSpaceEvent_ProximityFileTransferOffer:
 		u := s.spaceUser()
 		v.ProximityFileTransferOffer.CharacterTextures, v.ProximityFileTransferOffer.Name = characterTextures(u.Textures), proto.String(u.Name)
+	case *pb.PrivateSpaceEvent_WebRtcSignal, *pb.PrivateSpaceEvent_WebRtcScreenSharingSignal,
+		*pb.PrivateSpaceEvent_BlockUserMessage, *pb.PrivateSpaceEvent_UnblockUserMessage,
+		*pb.PrivateSpaceEvent_ProximityFileTransferSignal, *pb.PrivateSpaceEvent_ProximityFileTransferDecline:
+	default:
+		slog.Debug("client private event dropped", "space", e.GetSpaceName())
+		return
 	}
 	payload, _ := proto.Marshal(ev)
 	metrics.Ignore("space.PrivateEvent", space.PrivateEvent(s.ctx, s.spaceUserID(), e.GetReceiverUserId(), payload, s.notPartOf(e.GetSpaceName())))
@@ -331,7 +359,8 @@ func (s *Session) spaceStateQuery(id int32, q *pb.SpaceStateQueryFrontToPusher) 
 			return
 		}
 	}
-	metrics.Ignore("space.Query", space.Query(s.ctx, s.spaceUserID(), query, func(err error) {
+	canModerate := core.NeedsModeration(query) && s.canModerate(q.GetSpaceName())
+	metrics.Ignore("space.Query", space.Query(s.ctx, s.spaceUserID(), query, canModerate, func(err error) {
 		if err != nil {
 			s.answerError(id, err.Error())
 			return
@@ -446,6 +475,41 @@ func spaceUser(u core.SpaceUser) *pb.SpaceUser {
 	}
 }
 
+func maskedSpaceUser(u core.SpaceUser, mask []string) *pb.SpaceUser {
+	m := &pb.SpaceUser{SpaceUserId: u.ID}
+	for _, path := range mask {
+		switch path {
+		case "availabilityStatus":
+			m.AvailabilityStatus = int32(u.AvailabilityStatus)
+		case "chatID":
+			if u.ChatID != nil {
+				m.ChatID = wrapperspb.String(*u.ChatID)
+			}
+		case "showVoiceIndicator":
+			m.ShowVoiceIndicator = u.ShowVoiceIndicator
+		case "cameraState":
+			m.CameraState = u.CameraState
+		case "microphoneState":
+			m.MicrophoneState = u.MicrophoneState
+		case "screenSharingState":
+			m.ScreenSharingState = u.ScreenSharingState
+		case "megaphoneState":
+			m.MegaphoneState = u.Megaphone
+		case "attendeesState":
+			m.AttendeesState = u.AttendeesState
+		case "cpuLimited":
+			m.CpuLimited = u.CPULimited
+		case "cameraHeld":
+			m.CameraHeld = u.CameraHeld
+		case "microphoneHeld":
+			m.MicrophoneHeld = u.MicrophoneHeld
+		case "characterTextures":
+			m.CharacterTextures = characterTextures(u.Textures)
+		}
+	}
+	return m
+}
+
 // fromSpaceUser reads the fields a client may update on itself.
 func fromSpaceUser(m *pb.SpaceUser) core.SpaceUser {
 	return core.SpaceUser{
@@ -461,7 +525,7 @@ func spaceSubMessage(ev core.Event) *pb.SubMessage {
 		return &pb.SubMessage{Message: &pb.SubMessage_AddSpaceUserMessage{AddSpaceUserMessage: &pb.AddSpaceUserMessage{SpaceName: e.Space, User: spaceUser(e.User)}}}
 	case core.SpaceUserUpdated:
 		return &pb.SubMessage{Message: &pb.SubMessage_UpdateSpaceUserMessage{UpdateSpaceUserMessage: &pb.UpdateSpaceUserPusherToFrontMessage{
-			SpaceName: e.Space, User: spaceUser(e.User), UpdateMask: &fieldmaskpb.FieldMask{Paths: e.Mask}}}}
+			SpaceName: e.Space, User: maskedSpaceUser(e.User, e.Mask), UpdateMask: &fieldmaskpb.FieldMask{Paths: e.Mask}}}}
 	case core.SpaceUserRemoved:
 		return &pb.SubMessage{Message: &pb.SubMessage_RemoveSpaceUserMessage{RemoveSpaceUserMessage: &pb.RemoveSpaceUserPusherToFrontMessage{SpaceName: e.Space, SpaceUserId: e.UserID}}}
 	case core.SpaceUsersInit:

@@ -97,25 +97,44 @@ func acceptOptions(protocol string) *websocket.AcceptOptions {
 func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	token := r.Header.Get("Sec-WebSocket-Protocol")
-	if problems := validateQuery(q); problems != "" {
-		srv.reject(w, r, token, errorScreen(errorScreenData{Type: "error", Code: "WS_BAD_REQUEST", Title: "400 Bad Request",
-			Subtitle: "Something wrong happened while connecting!", Details: problems}))
-		return
-	}
+	var (
+		hasResume   bool
+		resumeNonce uint32
+		rejectNonce uint32 = 1
+	)
 	if raw := q.Get("lastReceivedNonce"); raw != "" {
 		last, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil {
-			srv.reject(w, r, token, internalError(fmt.Sprintf("Parameter lastReceivedNonce: Expected nonnegative integer, received %s", raw)))
+			srv.reject(w, r, token, 1, internalError(fmt.Sprintf("Parameter lastReceivedNonce: Expected nonnegative integer, received %s", raw)))
 			return
 		}
-		srv.resume(w, r, token, q, uint32(last))
+		hasResume, resumeNonce = true, uint32(last)
+		if resumeNonce < math.MaxUint32 {
+			rejectNonce = resumeNonce + 1
+		} else {
+			rejectNonce = math.MaxUint32
+		}
+	}
+	if problems := validateQuery(q); problems != "" {
+		srv.reject(w, r, token, rejectNonce, errorScreen(errorScreenData{Type: "error", Code: "WS_BAD_REQUEST", Title: "400 Bad Request",
+			Subtitle: "Something wrong happened while connecting!", Details: problems}))
 		return
+	}
+	if hasResume {
+		if s, ok := srv.retained.Get(q.Get("connectionId")); ok && s.info.token == token && s.info.roomID == q.Get("roomId") {
+			conn, err := websocket.Accept(w, r, acceptOptions(token))
+			if err != nil {
+				return
+			}
+			s.resume(conn, resumeNonce)
+			return
+		}
 	}
 
 	if q.Get("version") != srv.apiVersion {
-		srv.reject(w, r, token, errorScreen(errorScreenData{Type: "retry", Code: "NEW_VERSION", Title: "Please refresh",
-			Subtitle: "New version available", Image: "/resources/icons/new_version.png", ImageLogo: "/static/images/logo.png",
-			Details:     "A new version of WorkAdventure is available. Please refresh your window",
+		srv.reject(w, r, token, rejectNonce, errorScreen(errorScreenData{Type: "retry", Code: "NEW_VERSION", Title: "Please refresh",
+			Subtitle: "New version available", Image: "/resources/icons/new_version.png", OmitImageLogo: true,
+			Details:     "A new version is available. Please refresh your window",
 			ButtonTitle: "Refresh", CanRetryManual: true, TimeToRetry: 999999}))
 		return
 	}
@@ -124,11 +143,11 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if token != "" {
 		var err error
 		if tok, err = srv.auth.Verify(token); err != nil {
-			srv.reject(w, r, token, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_TokenExpiredMessage{TokenExpiredMessage: &pb.TokenExpiredMessage{}}})
+			srv.reject(w, r, token, rejectNonce, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_TokenExpiredMessage{TokenExpiredMessage: &pb.TokenExpiredMessage{}}})
 			return
 		}
 	} else if srv.cfg.DisableAnonymous {
-		srv.reject(w, r, token, internalError("Expecting token"))
+		srv.reject(w, r, token, rejectNonce, internalError("Expecting token"))
 		return
 	}
 
@@ -139,27 +158,31 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	var refused *admin.Refusal
 	if errors.As(err, &refused) {
-		srv.reject(w, r, token, errorScreenOf(refused.Data))
+		srv.reject(w, r, token, rejectNonce, errorScreenOf(refused.Data))
 		return
 	}
 	if err != nil {
 		slog.Info("access not granted", "user", tok.Identifier, "room", q.Get("roomId"), "error", err)
-		srv.reject(w, r, token, internalError("User cannot access this world"))
+		srv.reject(w, r, token, rejectNonce, internalError("User cannot access this world"))
 		return
 	}
 	if !member.IsCharacterTexturesValid {
-		srv.reject(w, r, token, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_InvalidCharacterTextureMessage{
+		srv.reject(w, r, token, rejectNonce, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_InvalidCharacterTextureMessage{
 			InvalidCharacterTextureMessage: &pb.InvalidCharacterTextureMessage{Message: "Invalid character textures"}}})
 		return
 	}
 	if !member.IsCompanionTextureValid {
-		srv.reject(w, r, token, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_InvalidCompanionTextureMessage{
+		srv.reject(w, r, token, rejectNonce, &pb.ServerToClientMessage{Message: &pb.ServerToClientMessage_InvalidCompanionTextureMessage{
 			InvalidCompanionTextureMessage: &pb.InvalidCompanionTextureMessage{Message: "Invalid companion texture"}}})
 		return
 	}
 
 	conn, err := websocket.Accept(w, r, acceptOptions(token))
 	if err != nil {
+		return
+	}
+	if hasResume {
+		_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: previous connection not retained")
 		return
 	}
 	s := newSession(srv, sessionInfo{
@@ -173,21 +196,8 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.start(conn)
 }
 
-func (srv *Server) resume(w http.ResponseWriter, r *http.Request, token string, q url.Values, last uint32) {
-	s, ok := srv.retained.Get(q.Get("connectionId"))
-	conn, err := websocket.Accept(w, r, acceptOptions(token))
-	if err != nil {
-		return
-	}
-	if !ok || s.info.token != token || s.info.roomID != q.Get("roomId") {
-		_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: previous connection not retained")
-		return
-	}
-	s.resume(conn, last)
-}
-
 // reject upgrades the connection only to send why it is refused, then closes it (rejectedOpen).
-func (srv *Server) reject(w http.ResponseWriter, r *http.Request, token string, msg *pb.ServerToClientMessage) {
+func (srv *Server) reject(w http.ResponseWriter, r *http.Request, token string, nonce uint32, msg *pb.ServerToClientMessage) {
 	conn, err := websocket.Accept(w, r, acceptOptions(token))
 	if err != nil {
 		return
@@ -199,7 +209,7 @@ func (srv *Server) reject(w http.ResponseWriter, r *http.Request, token string, 
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	// The socket may already be closed: there is nobody left to tell.
-	_ = conn.Write(ctx, websocket.MessageBinary, directFrame(1, b))
+	_ = conn.Write(ctx, websocket.MessageBinary, directFrame(nonce, b))
 	_ = conn.Close(websocket.StatusNormalClosure, "Error message sent")
 }
 

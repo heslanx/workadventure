@@ -169,19 +169,17 @@ func qsEscape(v string) string {
 // tiles), and of the Jitsi properties of the WAM when withWAM.
 func (s *Session) moderatorTag(parse func(props map[string]any) (room, tag string), withWAM bool) map[string]string {
 	out := map[string]string{}
-	register := func(raw any) {
-		list, _ := raw.([]any)
-		props := map[string]any{}
-		for _, p := range list {
-			if m, _ := p.(map[string]any); m != nil {
-				if name, _ := m["name"].(string); name != "" && m["value"] != nil {
-					props[name] = m["value"]
-				}
-			}
-		}
-		if room, tag := parse(props); room != "" && tag != "" {
-			out[room] = tag
-		}
+	s.collectTiledModeratorTags(parse, out)
+	if withWAM {
+		s.collectWAMModeratorTags(out)
+	}
+	return out
+}
+
+func (s *Session) collectTiledModeratorTags(parse func(props map[string]any) (room, tag string), out map[string]string) {
+	data, err := s.srv.TiledMap(s.ctx, s.info.roomID)
+	if err != nil {
+		return
 	}
 	var tiled struct {
 		Layers   []any `json:"layers"`
@@ -191,98 +189,157 @@ func (s *Session) moderatorTag(parse func(props map[string]any) (room, tag strin
 			} `json:"tiles"`
 		} `json:"tilesets"`
 	}
-	if data, err := s.srv.TiledMap(s.ctx, s.info.roomID); err == nil && json.Unmarshal(data, &tiled) == nil {
-		var walk func(layers []any)
-		walk = func(layers []any) {
-			for _, l := range layers {
-				layer, _ := l.(map[string]any)
-				switch layer["type"] {
-				case "objectgroup":
-					objects, _ := layer["objects"].([]any)
-					for _, o := range objects {
-						if obj, _ := o.(map[string]any); obj["class"] == "area" || obj["type"] == "area" {
-							register(obj["properties"])
-						}
-					}
-				case "tilelayer":
-					register(layer["properties"])
-				case "group":
-					inner, _ := layer["layers"].([]any)
-					walk(inner)
-				}
+	if json.Unmarshal(data, &tiled) != nil {
+		return
+	}
+	register := func(raw any) {
+		list, _ := raw.([]any)
+		props := map[string]any{}
+		for _, p := range list {
+			m, _ := p.(map[string]any)
+			if m == nil {
+				continue
+			}
+			if name, _ := m["name"].(string); name != "" && m["value"] != nil {
+				props[name] = m["value"]
 			}
 		}
-		walk(tiled.Layers)
-		for _, ts := range tiled.Tilesets {
-			for _, t := range ts.Tiles {
-				if t.Properties != nil {
-					register(t.Properties)
-				}
-			}
+		if room, tag := parse(props); room != "" && tag != "" {
+			out[room] = tag
 		}
 	}
-	if key := s.srv.mapKey(s.info.roomID); withWAM && key != "" {
-		if data, err := s.srv.maps.Read(key); err == nil {
-			var doc struct {
-				Areas    []struct{ Properties []map[string]any }          `json:"areas"`
-				Entities map[string]struct{ Properties []map[string]any } `json:"entities"`
-			}
-			if json.Unmarshal(data, &doc) == nil {
-				var all [][]map[string]any
-				for _, a := range doc.Areas {
-					all = append(all, a.Properties)
-				}
-				for _, e := range doc.Entities {
-					all = append(all, e.Properties)
-				}
-				for _, props := range all {
-					for _, p := range props {
-						if p["type"] != "jitsiRoomProperty" {
-							continue
-						}
-						name, _ := p["roomName"].(string)
-						tag, _ := p["jitsiRoomAdminTag"].(string)
-						noPrefix, _ := p["noPrefix"].(bool)
-						if tag != "" {
-							out[slugifyJitsiRoomName(name, s.info.roomID, noPrefix)] = tag
-						}
-						break // the first jitsiRoomProperty of each area or entity
+	var walk func(layers []any)
+	walk = func(layers []any) {
+		for _, l := range layers {
+			layer, _ := l.(map[string]any)
+			switch layer["type"] {
+			case "objectgroup":
+				objects, _ := layer["objects"].([]any)
+				for _, o := range objects {
+					if obj, _ := o.(map[string]any); obj["class"] == "area" || obj["type"] == "area" {
+						register(obj["properties"])
 					}
 				}
+			case "tilelayer":
+				register(layer["properties"])
+			case "group":
+				inner, _ := layer["layers"].([]any)
+				walk(inner)
 			}
 		}
 	}
-	return out
-}
-
-// canModerate says whether the session moderates the conversation of space local: an admin moderates every one, and
-// a meeting room can name a moderator tag in its advanced options (livekitRoomAdminTag, ModerationRights.ts).
-func (s *Session) canModerate(local string) bool {
-	if s.isAdmin() {
-		return true
+	walk(tiled.Layers)
+	for _, ts := range tiled.Tilesets {
+		for _, t := range ts.Tiles {
+			if t.Properties != nil {
+				register(t.Properties)
+			}
+		}
 	}
-	tag := s.livekitRoomAdminTag(local[strings.LastIndex(local, ".")+1:])
-	return tag != "" && slices.Contains(s.info.member.Tags, tag)
 }
 
-// livekitRoomAdminTag is findLivekitRoomAdminTag: the moderator tag of the meeting room (LiveKit area or entity of the
-// WAM) whose space is spaceName, the slug the front joins. A meeting room only exists in the WAM.
-func (s *Session) livekitRoomAdminTag(spaceName string) string {
+func (s *Session) collectWAMModeratorTags(out map[string]string) {
 	key := s.srv.mapKey(s.info.roomID)
 	if key == "" {
-		return ""
+		return
 	}
 	data, err := s.srv.maps.Read(key)
 	if err != nil {
-		return ""
+		return
 	}
 	var doc struct {
 		Areas    []struct{ Properties []map[string]any }          `json:"areas"`
 		Entities map[string]struct{ Properties []map[string]any } `json:"entities"`
 	}
 	if json.Unmarshal(data, &doc) != nil {
-		return ""
+		return
 	}
+	var all [][]map[string]any
+	for _, a := range doc.Areas {
+		all = append(all, a.Properties)
+	}
+	for _, e := range doc.Entities {
+		all = append(all, e.Properties)
+	}
+	for _, props := range all {
+		for _, p := range props {
+			if p["type"] != "jitsiRoomProperty" {
+				continue
+			}
+			name, _ := p["roomName"].(string)
+			tag, _ := p["jitsiRoomAdminTag"].(string)
+			noPrefix, _ := p["noPrefix"].(bool)
+			if tag != "" {
+				out[slugifyJitsiRoomName(name, s.info.roomID, noPrefix)] = tag
+			}
+			break // the first jitsiRoomProperty of each area or entity
+		}
+	}
+}
+
+type wamModerationDoc struct {
+	Settings struct {
+		Megaphone struct {
+			Enabled bool     `json:"enabled"`
+			Title   string   `json:"title"`
+			Scope   string   `json:"scope"`
+			Rights  []string `json:"rights"`
+		} `json:"megaphone"`
+	} `json:"settings"`
+	Areas []struct {
+		ID         string           `json:"id"`
+		Properties []map[string]any `json:"properties"`
+	} `json:"areas"`
+	Entities map[string]struct {
+		Properties []map[string]any `json:"properties"`
+	} `json:"entities"`
+}
+
+// canModerate says whether the session moderates space local: admins moderate every space, meeting rooms can name
+// livekitRoomAdminTag, and broadcast hosts gain moderation from WAM megaphone rights or standing in a matching
+// speakerMegaphone area (verified against room coordinates, never client-reported megaphoneState).
+func (s *Session) canModerate(local string) bool {
+	if s.isAdmin() {
+		return true
+	}
+	spaceName := local[strings.LastIndex(local, ".")+1:]
+	doc, ok := s.readWAMModerationDoc()
+	if !ok {
+		return false
+	}
+	if tag := livekitAdminTagFromDoc(&doc, spaceName, s.info.roomID); tag != "" && slices.Contains(s.info.member.Tags, tag) {
+		return true
+	}
+	if s.canHostRoomMegaphone(&doc, spaceName) {
+		return true
+	}
+	if speakerAreas := speakerMegaphoneAreaIDs(&doc, spaceName); len(speakerAreas) > 0 && s.room != nil {
+		inside, err := s.room.UserInAnyArea(s.ctx, s, speakerAreas)
+		return err == nil && inside
+	}
+	return false
+}
+
+func (s *Session) readWAMModerationDoc() (wamModerationDoc, bool) {
+	if s.srv == nil || s.srv.maps == nil {
+		return wamModerationDoc{}, false
+	}
+	key := s.srv.mapKey(s.info.roomID)
+	if key == "" {
+		return wamModerationDoc{}, false
+	}
+	data, err := s.srv.maps.Read(key)
+	if err != nil {
+		return wamModerationDoc{}, false
+	}
+	var doc wamModerationDoc
+	if json.Unmarshal(data, &doc) != nil {
+		return wamModerationDoc{}, false
+	}
+	return doc, true
+}
+
+func livekitAdminTagFromDoc(doc *wamModerationDoc, spaceName, roomID string) string {
 	var all [][]map[string]any
 	for _, a := range doc.Areas {
 		all = append(all, a.Properties)
@@ -300,12 +357,55 @@ func (s *Session) livekitRoomAdminTag(spaceName string) string {
 			if strings.TrimSpace(room) == "" {
 				room, _ = p["id"].(string)
 			}
-			if strings.TrimSpace(slugifyJitsiRoomName(room, s.info.roomID, false)) == spaceName {
+			if strings.TrimSpace(slugifyJitsiRoomName(room, roomID, false)) == spaceName {
 				return tag
 			}
 		}
 	}
 	return ""
+}
+
+func (s *Session) canHostRoomMegaphone(doc *wamModerationDoc, spaceName string) bool {
+	m := doc.Settings.Megaphone
+	if !m.Enabled || m.Scope == "" {
+		return false
+	}
+	mainURI := s.info.member.World
+	if m.Scope == "ROOM" {
+		mainURI = s.info.roomID
+	}
+	if mainURI == "" {
+		return false
+	}
+	raw := strings.TrimPrefix(strings.TrimPrefix(mainURI+"/megaphone-"+m.Title, "https://"), "http://")
+	if slugify(strings.ReplaceAll(raw, "/", "-")) != spaceName {
+		return false
+	}
+	if len(m.Rights) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(m.Rights, func(right string) bool {
+		return slices.Contains(s.info.member.Tags, right)
+	})
+}
+
+func speakerMegaphoneAreaIDs(doc *wamModerationDoc, spaceName string) []string {
+	var ids []string
+	for _, area := range doc.Areas {
+		if area.ID == "" {
+			continue
+		}
+		for _, p := range area.Properties {
+			if p["type"] != "speakerMegaphone" {
+				continue
+			}
+			if name, _ := p["name"].(string); name != "" && slugify(name) == spaceName {
+				ids = append(ids, area.ID)
+				break
+			}
+		}
+	}
+	return ids
 }
 
 var notSlug = regexp.MustCompile(`[^a-z0-9-_ ]`)
