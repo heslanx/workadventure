@@ -1,0 +1,58 @@
+import http from "http";
+import type { AddressInfo } from "net";
+import express from "express";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.hoisted(() => {
+    process.env.API_URL = "http://admin.test";
+    process.env.MAP_STORAGE_API_TOKEN = "throwaway-token";
+    process.env.PUSHER_URL = "http://play.test";
+    process.env.ENABLE_BEARER_AUTHENTICATION = "true";
+    process.env.AUTHENTICATION_TOKEN = "throwaway-valid-bearer-token-aaa111";
+});
+
+import passport from "passport";
+import { passportAuthenticator, passportStrategies } from "../Services/Authentication";
+
+// Security repro (local only): the raw bearer token must not reach the process output, for a valid or an invalid attempt.
+
+describe("map-storage bearer authentication logging (security repro)", () => {
+    let server: http.Server;
+    let port: number;
+    const captured: string[] = [];
+
+    beforeAll(async () => {
+        for (const strategy of passportStrategies) {
+            passport.use(strategy);
+        }
+        for (const method of ["log", "info", "warn", "error", "debug"] as const) {
+            vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+                captured.push(args.map(String).join(" "));
+            });
+        }
+        const app = express();
+        app.use(passportAuthenticator);
+        app.get("/ok", (_req, res) => {
+            res.send("ok");
+        });
+        server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        port = (server.address() as AddressInfo).port;
+    });
+
+    afterAll(async () => {
+        vi.restoreAllMocks();
+        await new Promise((resolve) => server.close(resolve));
+    });
+
+    it.each([
+        ["valid", "throwaway-valid-bearer-token-aaa111", 200],
+        ["invalid", "throwaway-WRONG-bearer-token-bbb222", 401],
+    ])("does not write a %s bearer token to console output", async (_label, token, expectedStatus) => {
+        const res = await fetch(`http://127.0.0.1:${port}/ok`, { headers: { authorization: `Bearer ${token}` } });
+        expect(res.status).toBe(expectedStatus); // the request really went through the bearer branch
+        const leaked = captured.some((line) => line.includes(token));
+        process.stdout.write(`[repro:C02a-6] ${_label} token attempt -> status=${res.status} tokenInLogs=${leaked}\n`);
+        expect(leaked).toBe(false);
+    });
+});
