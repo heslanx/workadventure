@@ -20,6 +20,8 @@ use crate::config::Config;
 use crate::redis_store::now_ms;
 use crate::session::SessionInfo;
 
+mod schema;
+
 const MAX_ATTEMPTS: u32 = 4;
 const MAX_EVENTS_PER_REPORT: usize = 100;
 const MAX_PROPERTIES_BYTES: usize = 8 * 1024;
@@ -40,6 +42,8 @@ struct IntervalFields {
 #[serde(rename_all = "camelCase")]
 struct Definition {
     source: String,
+    properties: schema::Schema,
+    open_properties: Option<schema::Schema>,
     openable_by: Option<String>,
     opens_with: Option<String>,
     min_duration_ms: Option<u64>,
@@ -362,12 +366,24 @@ impl Timed {
                     else {
                         continue;
                     };
-                    let client_openable = CATALOG.get(name).is_some_and(|d| d.openable_by.as_deref() == Some("client"));
+                    let Some(open_properties) = CATALOG
+                        .get(name)
+                        .filter(|d| d.openable_by.as_deref() == Some("client"))
+                        .and_then(|d| d.open_properties.as_ref())
+                    else {
+                        continue;
+                    };
                     let inner = properties.get("properties").cloned().unwrap_or(Value::Object(Map::new()));
+                    if let Err(path) = open_properties.check(&inner, "") {
+                        tracing::warn!(
+                            event = name,
+                            path,
+                            "timed event open dropped: payload does not match the catalog"
+                        );
+                        continue;
+                    }
                     let fits = serde_json::to_string(&inner).is_ok_and(|s| s.len() <= MAX_PROPERTIES_BYTES);
-                    if let (true, true, true, Value::Object(inner)) =
-                        (client_openable, fits, (1..=255).contains(&handle.len()), inner)
-                    {
+                    if let (true, true, Value::Object(inner)) = (fits, (1..=255).contains(&handle.len()), inner) {
                         self.open(a, ctx, handle, name, inner, now_ms());
                     }
                 }
@@ -381,11 +397,18 @@ impl Timed {
                 }
                 name => {
                     // A name the catalog does not know, or one the server signs: dropped.
-                    let ok = CATALOG.get(name).is_some_and(|d| d.source == e.source)
-                        && e.event_id.len() <= 255
-                        && properties.is_object()
-                        && client_time(e.client_event_time_ms).is_some();
-                    if ok {
+                    let Some(def) = CATALOG.get(name).filter(|d| d.source == e.source) else { continue };
+                    if let Err(path) = def.properties.check(&properties, "") {
+                        let id: String = e.event_id.chars().take(64).collect();
+                        tracing::warn!(
+                            event = name,
+                            id,
+                            path,
+                            "analytics event dropped: payload does not match the catalog"
+                        );
+                        continue;
+                    }
+                    if e.event_id.len() <= 255 && client_time(e.client_event_time_ms).is_some() {
                         a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, e.event_id, properties));
                     }
                 }
@@ -548,5 +571,113 @@ mod tests {
             assert_eq!(CATALOG.get(name).map(|d| d.source.as_str()), Some("front"), "{name}");
         }
         assert_eq!(CATALOG.len(), 185);
+    }
+
+    fn analytics() -> Analytics {
+        Analytics {
+            url: String::new(),
+            authorization: String::new(),
+            http: reqwest::Client::new(),
+            instance: "pusher".into(),
+            timeout: Duration::from_secs(1),
+            max_queue: 10_000,
+            max_batch: 1_000,
+            queue: Default::default(),
+            flushing: Default::default(),
+        }
+    }
+
+    fn info() -> SessionInfo {
+        SessionInfo {
+            room_id: "room".into(),
+            world: "world".into(),
+            user_uuid: "uuid".into(),
+            tab_id: "tab".into(),
+            analytics_enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn reported(name: &str, source: &str, properties: Value) -> pb::AnalyticsEventMessage {
+        pb::AnalyticsEventMessage {
+            event_name: name.into(),
+            source: source.into(),
+            client_event_time_ms: 1_700_000_000_000,
+            event_id: format!("{name}:1"),
+            properties: Some(crate::wire::json_to(&properties)),
+        }
+    }
+
+    fn report(events: Vec<pb::AnalyticsEventMessage>) -> (Analytics, Timed) {
+        let (a, info, mut timed) = (analytics(), info(), Timed::default());
+        let ctx = Context { info: &info, user_id: None, space_user_id: "space-user".into() };
+        timed.report(&a, &ctx, pb::AnalyticsEventReportMessage { events });
+        (a, timed)
+    }
+
+    fn open(name: &str, properties: Value) -> pb::AnalyticsEventMessage {
+        reported("timed_event.open", "front", json!({ "handle": "h", "eventName": name, "properties": properties }))
+    }
+
+    // A value its schema accepts: the first of each choice, and every property, the optional ones too.
+    fn example(s: &Value) -> Value {
+        if let Some(c) = s.get("const") {
+            return c.clone();
+        }
+        if let Some(e) = s.get("enum") {
+            return e[0].clone();
+        }
+        if let Some(any) = s.get("anyOf") {
+            return example(&any[0]);
+        }
+        if s["format"] == "date-time" {
+            return "2026-12-14T10:00:00.000Z".into();
+        }
+        let ty = s["type"].as_array().map_or(&s["type"], |t| &t[0]);
+        match ty.as_str() {
+            Some("object") => Value::Object(
+                s["properties"].as_object().into_iter().flatten().map(|(k, p)| (k.clone(), example(p))).collect(),
+            ),
+            Some("string") => "x".into(),
+            Some("number" | "integer") => {
+                s["minimum"].as_f64().or(s["exclusiveMinimum"].as_f64().map(|m| m + 1.0)).unwrap_or(1.0).into()
+            }
+            Some("boolean") => true.into(),
+            Some("null") => Value::Null,
+            other => panic!("no example for the type {other:?}"),
+        }
+    }
+
+    // The pusher parses each reported event with its catalog schema and drops, with a warning, one that does not match.
+    #[test]
+    fn a_report_whose_properties_do_not_match_the_catalog_is_not_queued() {
+        let (a, _) = report(vec![
+            reported("room.visited", "front", json!({ "roomId": 3, "roomGroup": null })),
+            reported("room.visited", "front", json!({})),
+            reported("room.visited", "front", json!({ "roomId": "r", "roomGroup": null, "client": "fridge" })),
+            reported("room.visited", "front", json!({ "roomId": "r", "roomGroup": null, "extra": true })),
+        ]);
+        assert_eq!(a.len(), 1, "only the last, the catalog's properties and more (passthrough)");
+        assert_eq!(a.queue.lock()[0]["properties"]["extra"], true);
+
+        let (_, timed) = report(vec![open("meeting.ended", json!({ "meetingKind": "stadium" }))]);
+        assert!(timed.open.is_empty(), "the open properties of a timed event are checked too");
+    }
+
+    #[test]
+    fn a_report_shaped_by_the_catalog_is_queued_for_every_event_a_client_may_report() {
+        let catalog: HashMap<String, Value> =
+            serde_json::from_str(include_str!("../analytics-catalog.json")).expect("analytics catalog");
+        let reportable: Vec<_> = catalog.iter().filter(|(_, d)| d["source"] != "pusher").collect();
+        assert!(reportable.len() > 150);
+        for (name, d) in reportable {
+            let (a, _) = report(vec![reported(name, d["source"].as_str().unwrap(), example(&d["properties"]))]);
+            assert_eq!(a.len(), 1, "{name} was not queued");
+        }
+
+        for (name, d) in catalog.iter().filter(|(_, d)| d["openableBy"] == "client") {
+            let (_, timed) = report(vec![open(name, example(&d["openProperties"]))]);
+            assert_eq!(timed.open.len(), 1, "{name} was not opened");
+        }
     }
 }

@@ -1248,7 +1248,17 @@ async fn analytics_reach_the_admin_signed_checked_and_with_the_connection_sessio
             "timed_event.open",
             "front",
             "o",
-            serde_json::json!({"handle": "h1", "eventName": "cowebsite.closed", "properties": {"kind": "website"}}),
+            serde_json::json!({"handle": "h1", "eventName": "cowebsite.closed", "properties": {
+                "url": "https://example.test", "targetUrl": "https://example.test", "mediaKind": "website",
+                "triggerProperty": "openWebsite", "schemaVersion": 1,
+            }}),
+        ),
+        // Open properties the catalog refuses: never opened.
+        event(
+            "timed_event.open",
+            "front",
+            "o2",
+            serde_json::json!({"handle": "h2", "eventName": "cowebsite.closed", "properties": {"kind": "website"}}),
         ),
         event("timed_event.close", "front", "c", serde_json::json!({"handle": "h1", "endReason": "left_area"})),
     ];
@@ -1281,7 +1291,8 @@ async fn analytics_reach_the_admin_signed_checked_and_with_the_connection_sessio
         (closed["source"].as_str(), closed["properties"]["endReason"].as_str()),
         (Some("pusher"), Some("closed_by_client"))
     );
-    assert_eq!(closed["properties"]["kind"], "website");
+    assert_eq!(closed["properties"]["mediaKind"], "website");
+    assert_eq!(all.iter().filter(|e| e["eventName"] == "cowebsite.closed").count(), 1);
     let session = by("user.disconnected");
     assert_eq!(session["properties"]["disconnectReason"], "socket_closed");
     assert!(
