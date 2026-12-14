@@ -334,6 +334,47 @@ func TestARefusedResumeLeavesTheReconnectionWindowRunning(t *testing.T) {
 	}
 }
 
+// The client's normal close ends the session at once (PusherRoomSocketController close, closePermanently): a resume
+// right after it is refused, instead of taking over a session whose destruction is on its way and then being closed.
+func TestAResumeRightAfterANormalCloseIsRefused(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	s, _ := h.srv.retained.Get("c-alice")
+	s.t.mu.Lock()
+	old := s.t.cur
+	s.t.mu.Unlock()
+	conn, client := acceptedConn(t)
+	s.transportClosed(old, websocket.CloseError{Code: websocket.StatusNormalClosure}) // what old's reader does on the close
+	s.resume(conn, alice.lastReceived)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, _, err := client.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("expected the resume refused (1008), got %v", err)
+	}
+}
+
+// acceptedConn returns both ends of a new WebSocket connection: the one a server accepted, and the client's.
+func acceptedConn(t *testing.T) (server, client *websocket.Conn) {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 1)
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := websocket.Accept(w, r, nil); err == nil {
+			accepted <- c
+		}
+	}))
+	t.Cleanup(hs.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, _, err := websocket.Dial(ctx, strings.Replace(hs.URL, "http", "ws", 1), nil) //nolint:bodyclose // coder/websocket closes the handshake's body
+	if err != nil {
+		t.Fatal(err)
+	}
+	server = <-accepted
+	t.Cleanup(func() { _ = client.CloseNow(); _ = server.CloseNow() })
+	return server, client
+}
+
 func TestResumeOfAnUnknownConnectionIsRefused(t *testing.T) {
 	h := newHarness(t)
 	c := h.dial("alice", "never-seen", url.Values{"lastReceivedNonce": {"3"}})

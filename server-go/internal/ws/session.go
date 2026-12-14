@@ -361,7 +361,7 @@ func (s *Session) recoverPanic() {
 func (s *Session) transportClosed(conn *websocket.Conn, err error) {
 	expire := func() { s.destroy(statusSessionDestroyed, "Reconnection window expired") }
 	if s.t.dropped(conn, err, s.info.connectionID != "", s.srv.cfg.ClientDisconnectRetention, expire) {
-		go s.destroy(websocket.StatusNormalClosure, "")
+		go s.release(conn, websocket.StatusNormalClosure, "") // dropped already shut the transport down
 	}
 }
 
@@ -378,10 +378,13 @@ func (s *Session) resume(conn *websocket.Conn, last uint32) {
 // destroy ends the logical session: leaves the room and releases it. Never call it from a reader goroutine
 // directly (it waits for the readers): use go s.destroy(...).
 func (s *Session) destroy(code websocket.StatusCode, reason string) {
-	conn, first := s.t.shutdown()
-	if !first {
-		return
+	if conn, first := s.t.shutdown(); first {
+		s.release(conn, code, reason)
 	}
+}
+
+// release is the rest of destroy, once the transport is shut down: conn is the connection it had, if any.
+func (s *Session) release(conn *websocket.Conn, code websocket.StatusCode, reason string) {
 	s.out.close()
 	if conn != nil {
 		// Give the close frame a moment, not the whole handshake: until the readers stop, the player is still in
