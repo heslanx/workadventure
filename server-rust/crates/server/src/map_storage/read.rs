@@ -17,7 +17,7 @@ fn immutable(name: &str) -> bool {
         (2..=4).contains(&ext.len())
             && ext.chars().all(|c| c.is_ascii_alphabetic())
             && stem.len() > 8
-            && stem[stem.len() - 8..].chars().all(|c| c.is_ascii_hexdigit())
+            && stem.as_bytes()[stem.len() - 8..].iter().all(u8::is_ascii_hexdigit)
             && matches!(stem.as_bytes()[stem.len() - 9], b'.' | b'-')
     });
     let uuid = name.as_bytes().windows(36).any(|w| {
@@ -31,7 +31,7 @@ fn immutable(name: &str) -> bool {
 
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-        Some("wam" | "tmj" | "json") => "application/json; charset=utf-8",
+        Some("wam" | "tmj" | "tsj" | "json") => "application/json; charset=utf-8",
         Some("js" | "mjs") => "application/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("html") => "text/html; charset=utf-8",
@@ -276,6 +276,18 @@ pub(in crate::map_storage) async fn private_file_method(State(state): State<AppS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multibyte_name_is_not_mistaken_for_a_hash_and_does_not_panic() {
+        assert!(!immutable("aé0123456.png"));
+        assert!(!immutable("ééééé.png"));
+        assert!(immutable("tiles-0123abcd.png"));
+    }
+
+    #[test]
+    fn tsj_tilesets_are_served_as_json() {
+        assert_eq!(content_type("maps/tiles.tsj"), "application/json; charset=utf-8");
+    }
 
     #[test]
     fn a_single_byte_range_is_answered_as_send_does() {
