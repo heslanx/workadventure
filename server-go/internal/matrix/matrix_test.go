@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -167,27 +168,30 @@ func TestThePodsShareOneAdminToken(t *testing.T) {
 	}
 }
 
+// With both a password and MATRIX_ADMIN_ACCESS_TOKEN, the static token is sent as is, and its 401 is final: no login
+// to replace it.
 func TestStaticAccessTokenSkipsLoginAndDoesNotRetryOn401(t *testing.T) {
-	var sawLogin, calls int
+	var sawLogin int
+	var auths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.EscapedPath(), "/login") {
 			sawLogin++
-			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "from-login"})
 			return
 		}
-		calls++
-		if r.Header.Get("Authorization") != "Bearer static-tok" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+		auths = append(auths, r.Header.Get("Authorization"))
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN"}`))
 	}))
 	t.Cleanup(srv.Close)
 
-	c := New(srv.URL, "admin", "", "d").WithAccessToken("static-tok")
+	c := New(srv.URL, "admin", "pw", "d").WithAccessToken("static-tok")
 	err := c.Invite(context.Background(), "@u:d", "!r:d")
-	if err == nil || sawLogin != 0 || calls != 1 {
-		t.Fatalf("err=%v sawLogin=%d calls=%d, want 0 logins and 1 call", err, sawLogin, calls)
+	if len(auths) != 1 || auths[0] != "Bearer static-tok" || sawLogin != 0 {
+		t.Fatalf("authorizations %q, %d logins: want one call with the static token and no login", auths, sawLogin)
+	}
+	var me *Error
+	if !errors.As(err, &me) || me.Status != http.StatusUnauthorized || me.Code != "M_UNKNOWN_TOKEN" {
+		t.Fatalf("want the 401 M_UNKNOWN_TOKEN, got %v", err)
 	}
 }
