@@ -7,7 +7,7 @@ the same Playwright suite at each. Additive: `docker-compose.yaml` and the usual
   the OIDC mock, Synapse, LiveKit (with its Redis), the icon server, redisinsight with `--profile tools`, and the
   recording chain (LiveKit egress, S3 on rustfs, `cdn-livekit.` host) with `--profile recording`. Network `wa-socle`.
 - **Stack** (`stack.yaml`, project `wa-<name>`, one per server): its own Redis and maps volume, and either
-  - `ts`: the pusher, back, map-storage and uploader images published on ghcr.io for `WA_TAG` (no build, no Vite;
+  - `ts`: the pusher, back and map-storage images published on ghcr.io for `WA_TAG` (no build, no Vite;
     the pusher serves the socle's front through `ASSETS_URL`), or
   - `server`: a candidate built from its folder, with hot reload.
 
@@ -35,12 +35,12 @@ SOCLE_LIVEKIT_TCP_PORT=17891
 SOCLE_LIVEKIT_UDP_PORT=17892
 ```
 
-`WA_TAG` picks the published images (default: `master-<sha>` of the commit both candidates start from).
+`WA_TAG` picks the published images (default: `master-<sha>` of the master both candidates are merged with; master no longer ships an uploader image).
 
 ## Addresses
 
 Per stack: `play.<name>.workadventure.localhost` (page, HTTP APIs, `/ws/`), `room-api.<name>…` (gRPC, h2c),
-`map-storage.<name>…`, `uploader.<name>…`. Socle: `front.`, `maps.`, `oidc.`, `matrix.`, `livekit.`, `icon.`,
+`map-storage.<name>…`. Socle: `front.`, `maps.`, `oidc.`, `matrix.`, `livekit.`, `icon.`,
 `traefik.` (dashboard), `redis.` + `workadventure.localhost`. All on `SOCLE_HTTP_PORT`.
 
 Containers reach the same public URLs: Traefik listens on that port inside the network too, with the socle host
@@ -116,7 +116,6 @@ At run time:
   | `play.<name>…/ws/` — the front's WebSocket | pusher :3001 | `SERVER_WS_PORT` (3001) |
   | `room-api.<name>…` — Room API, gRPC over h2c | pusher :50051 | `SERVER_ROOM_API_PORT` (50051) |
   | `map-storage.<name>…` | map-storage :3000 | `SERVER_MAP_STORAGE_PORT` (3002) |
-  | `uploader.<name>…` | uploader :8080 | `SERVER_UPLOADER_PORT` (3003) |
 
   Set several variables to the same port to serve them from one listener (dispatch on the `Host` header).
 - **Readiness.** `GET /ping` answers 200: `dev/dev stack up` waits for it.
@@ -140,7 +139,7 @@ At run time:
   and the "current visited room" space are common to all stacks; area rooms are per map, so per stack.
 - **Memory** (`docker stats`, after the specs): socle 376 MiB (Synapse 121, OIDC mock 97, LiveKit 83, Traefik 42,
   maps 18, front 10, icon 4); `ts` stack 715 MiB and `ts2` 833 MiB (back 199–309, pusher ~240, map-storage ~160,
-  uploader ~115, Redis 7); placeholder stack 4 MiB.
+  Redis 7); placeholder stack 4 MiB.
 
 ## Pitfalls
 
