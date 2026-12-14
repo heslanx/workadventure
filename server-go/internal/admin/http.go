@@ -142,14 +142,29 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	return json.Unmarshal(data, out)
 }
 
+// hideAccessToken takes the user's accessToken out of the whole text of an error about a request: net/http puts the
+// full URL in a *url.Error, and an inner error may echo the query again (a Location header that does not parse).
+// The error reaches the client's error screen and the logs.
 func hideAccessToken(err error, query url.Values) error {
 	token := query.Get("accessToken")
-	var ue *url.Error
-	if token != "" && errors.As(err, &ue) {
-		ue.URL = strings.ReplaceAll(ue.URL, url.QueryEscape(token), "REDACTED")
+	if token == "" {
+		return err
 	}
-	return err
+	text := err.Error()
+	for _, form := range []string{token, url.QueryEscape(token), url.PathEscape(token)} {
+		text = strings.ReplaceAll(text, form, "REDACTED")
+	}
+	return redacted{text, err}
 }
+
+// redacted is an error whose text was cleaned of secrets; errors.Is still sees the original (a cancellation).
+type redacted struct {
+	text string
+	err  error
+}
+
+func (r redacted) Error() string { return r.text }
+func (r redacted) Unwrap() error { return r.err }
 
 func orEN(locale string) string {
 	if locale == "" {
