@@ -72,8 +72,15 @@ pub struct SessionInfo {
 }
 
 enum WriterCmd {
-    Attach { sink: WsSink, last_received: u32, reply: oneshot::Sender<bool> },
-    Detach { generation: u64 },
+    /// Answered with the transport's generation, or `None` when it cannot take the session over.
+    Attach {
+        sink: WsSink,
+        last_received: u32,
+        reply: oneshot::Sender<Option<u64>>,
+    },
+    Detach {
+        generation: u64,
+    },
 }
 
 pub struct Session {
@@ -183,13 +190,12 @@ impl Session {
     pub async fn resume(self: &Arc<Self>, socket: WebSocket, last_received: u32) -> bool {
         let (sink, stream) = socket.split();
         let (reply, answer) = oneshot::channel();
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         if self.writer.send(WriterCmd::Attach { sink, last_received, reply }).await.is_err() {
             return false;
         }
-        if answer.await != Ok(true) {
+        let Ok(Some(generation)) = answer.await else {
             return false;
-        }
+        };
         tokio::spawn(reader(self.clone(), stream, generation));
         true
     }
@@ -243,13 +249,16 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
                         if !store.can_resume_after(last_received, std::time::Instant::now()) {
                             let mut new = new;
                             let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
-                            let _ = reply.send(false);
+                            let _ = reply.send(None);
                             continue;
                         }
+                        // Only an accepted transport becomes the current one: a refused resume leaves the current
+                        // reader and the retention timer as they were (replaceSocket).
+                        let generation = session.generation.fetch_add(1, Ordering::SeqCst) + 1;
                         if let Some(mut old) = sink.replace(new) {
                             let _ = old.send(close(1008, "Replaced by a reconnected socket")).await;
                         }
-                        let _ = reply.send(true);
+                        let _ = reply.send(Some(generation));
                         let missed: Vec<Bytes> = store.after(last_received).cloned().collect();
                         for frame in missed {
                             send_frame(&mut sink, frame).await;
@@ -391,4 +400,72 @@ pub async fn reject(socket: WebSocket, message: pb::server_to_client_message::Me
 pub async fn refuse(socket: WebSocket, code: u16, reason: &'static str) {
     let mut socket = socket;
     let _ = socket.send(close(code, reason)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+    /// A server-side WebSocket and the client at its other end.
+    async fn pair() -> (WebSocket, Client) {
+        let (tx, mut rx) = mpsc::channel(1);
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move |ws: axum::extract::WebSocketUpgrade| {
+                let tx = tx.clone();
+                async move {
+                    ws.on_upgrade(move |socket| async move {
+                        let _ = tx.send(socket).await;
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let (client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+        (rx.recv().await.unwrap(), client)
+    }
+
+    fn start(socket: WebSocket, retention: Duration) -> SessionParts {
+        let budgets =
+            Budgets { outboxes: Arc::new(Budget::new(usize::MAX)), resume: Arc::new(Budget::new(usize::MAX)) };
+        let info = SessionInfo { connection_id: Some("c".into()), ..Default::default() };
+        Session::start(info, socket, retention, &budgets)
+    }
+
+    async fn close_code(client: &mut Client) -> Option<u16> {
+        match timeout(Duration::from_secs(5), client.next()).await {
+            Ok(Some(Ok(WsMsg::Close(Some(frame))))) => Some(frame.code.into()),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_resume_leaves_the_working_transport_and_its_retention_alone() {
+        let retention = Duration::from_millis(200);
+        // Nothing was sent yet: a client that claims nonce 5 cannot be replayed to.
+        for drop_first in [false, true] {
+            let (socket, client) = pair().await;
+            let mut parts = start(socket, retention);
+            if drop_first {
+                drop(client);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let (late, mut late_client) = pair().await;
+                assert!(!parts.session.resume(late, 5).await);
+                assert_eq!(close_code(&mut late_client).await, Some(1008));
+            } else {
+                let (late, mut late_client) = pair().await;
+                assert!(!parts.session.resume(late, 5).await);
+                assert_eq!(close_code(&mut late_client).await, Some(1008));
+                drop(client);
+            }
+            // The working transport's drop is still retained, then the session ends.
+            let ended = timeout(Duration::from_secs(5), parts.ended.wait_for(|e| *e)).await;
+            assert!(ended.is_ok(), "drop_first={drop_first}: the retention never ended the session");
+        }
+    }
 }
