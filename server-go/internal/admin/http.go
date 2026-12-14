@@ -67,7 +67,8 @@ func (a *HTTP) has(capability string) bool { return a.caps[capability] == "v1" }
 func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Values, withToken bool, locale string, body, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	target := strings.TrimRight(base, "/") + path
+	endpoint := strings.TrimRight(base, "/") + path
+	target := endpoint
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
@@ -81,7 +82,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return err
+		return withoutQuery(err, endpoint)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -94,7 +95,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return err
+		return withoutQuery(err, endpoint)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -108,6 +109,16 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// withoutQuery names endpoint instead of the full URL in an error about a request: the query carries the user's
+// accessToken, and the error reaches the client's error screen and the logs.
+func withoutQuery(err error, endpoint string) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		ue.URL = endpoint
+	}
+	return err
 }
 
 func orEN(locale string) string {

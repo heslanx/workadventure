@@ -103,6 +103,28 @@ func TestAnUnreachableOrConfusedAdminIsAnErrorScreenNotACrash(t *testing.T) {
 	}
 }
 
+// A transport error names the admin's endpoint, never the query: the user's accessToken stays off the error screen.
+func TestATransportErrorDoesNotShowTheAccessToken(t *testing.T) {
+	a, _ := fakeAdmin(t, func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close() // the connection drops before any answer
+		}
+	})
+	_, err := a.MemberData(context.Background(), MemberQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: "secret-access-token"})
+	var refused *Refusal
+	if !errors.As(err, &refused) || refused.Data["code"] != "ROOM_ACCESS_ERROR" {
+		t.Fatalf("transport error: %v", err)
+	}
+	d, _ := a.MapDetails(context.Background(), MapQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: "secret-access-token"})
+	for _, details := range []any{refused.Data["details"], d.Raw["details"]} {
+		s, _ := details.(string)
+		if !strings.Contains(s, "/api/") || strings.Contains(s, "secret-access-token") || strings.Contains(s, "?") {
+			t.Errorf("details: %q", s)
+		}
+	}
+}
+
 func TestTheAdminDescribesTheMap(t *testing.T) {
 	a, _ := fakeAdmin(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("userId") != "a@b.c" || r.Header.Get("Accept-Language") != "en" {
