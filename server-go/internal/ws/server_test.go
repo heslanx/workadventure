@@ -300,6 +300,39 @@ func TestPastTheResumeBudgetANewSessionCannotResume(t *testing.T) {
 	}
 }
 
+// A resume the server cannot replay is refused without touching the session (PusherWebSocket.replaceSocket closes only
+// the new socket): the live connection keeps working.
+func TestARefusedResumeLeavesTheLiveConnectionAlone(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	ahead := h.dialWithToken(alice.token, "alice", "c-alice", url.Values{"lastReceivedNonce": {strconv.Itoa(int(alice.lastReceived) + 100)}})
+	if _, _, err := ahead.recv(2 * time.Second); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("expected the resume refused (1008), got %v", err)
+	}
+	h.dialAs(auth.Token{Identifier: "bob"}, "c-bob")
+	alice.waitFor("bob, on the connection that was working", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+		return s.GetUserJoinedMessage().GetUserUuid() == "bob"
+	})
+}
+
+// A refused resume leaves the reconnection window running: the retained session still ends when it passes.
+func TestARefusedResumeLeavesTheReconnectionWindowRunning(t *testing.T) {
+	h := newHarness(t)
+	h.srv.cfg.ClientDisconnectRetention = 300 * time.Millisecond
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	_ = alice.conn.CloseNow()
+	time.Sleep(100 * time.Millisecond) // the server sees the drop: the window opens
+	ahead := h.dialWithToken(alice.token, "alice", "c-alice", url.Values{"lastReceivedNonce": {strconv.Itoa(int(alice.lastReceived) + 100)}})
+	if _, _, err := ahead.recv(2 * time.Second); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("expected the resume refused (1008), got %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); len(h.rooms.Keys()) > 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the room is still held after the window")
+		}
+	}
+}
+
 func TestResumeOfAnUnknownConnectionIsRefused(t *testing.T) {
 	h := newHarness(t)
 	c := h.dial("alice", "never-seen", url.Values{"lastReceivedNonce": {"3"}})
