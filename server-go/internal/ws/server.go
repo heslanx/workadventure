@@ -197,6 +197,8 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		userUUID: member.UserUUID, ipAddress: netguard.ClientIP(r, srv.cfg.TrustedProxies), isLogged: tok.AccessToken != "", member: member, chatID: q.Get("chatID"), roomName: q.Get("roomName"),
 		lastCommandID: q.Get("lastCommandId"),
 	})
+	// Attached before the session can be found: a resume coming at once replaces this connection, not the reverse.
+	s.t.attach(conn)
 	if id := s.info.connectionID; id != "" {
 		srv.retained.Compute(id, func(*Session, bool) (*Session, bool) { return s, true })
 	}

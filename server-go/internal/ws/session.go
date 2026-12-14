@@ -119,11 +119,10 @@ func newSession(srv *Server, info sessionInfo) *Session {
 	return s
 }
 
-// start sends the first message and attaches the first transport.
+// start sends the first message and serves conn, the first transport, attached already.
 func (s *Session) start(conn *websocket.Conn) {
 	// The back answered ConnectToRoomMessage with RoomConnectedMessage; the front waits for it before joining.
 	s.connectToRoom()
-	s.t.attach(conn)
 	go s.writeLoop()
 	s.serve(conn)
 }
