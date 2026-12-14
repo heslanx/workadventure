@@ -670,3 +670,40 @@ func TestResourcesReturnsNoMapWhenMapDoesNotExist(t *testing.T) {
 		t.Fatalf("err = %v, want %v", err, errNoMap)
 	}
 }
+
+func TestAnUploadNeverReplacesTheImageOfAnotherCustomEntity(t *testing.T) {
+	maps := newMaps(t)
+	mustApply(t, maps, admin, rightsArea("workshop", 0, "member"))
+	mustApply(t, maps, member, upload("plant"))
+	for _, imagePath := range []string{"plant-plant.png", "elsewhere/plant-plant.png"} {
+		theft := upload("weed")
+		theft.ImagePath, theft.File = imagePath, []byte("not a plant")
+		if _, err := Apply(maps, office, other, "cmd", theft); err == nil {
+			t.Fatalf("%s: an upload must not take the image of another entity", imagePath)
+		}
+		if image, _ := maps.Read("assets/entities/plant-plant.png"); string(image) != "png" {
+			t.Fatalf("%s: the image of the plant was replaced: %q", imagePath, image)
+		}
+		if len(collection(t, maps)) != 1 {
+			t.Fatalf("%s: a refused upload must not be listed", imagePath)
+		}
+	}
+}
+
+func TestANullCustomEntitiesCollectionIsAnErrorNotAPanic(t *testing.T) {
+	for _, listed := range []string{`null`, `{"collection":null}`} {
+		maps := newMaps(t)
+		mustApply(t, maps, admin, rightsArea("workshop", 0, "member"))
+		_ = maps.Put("assets/entities/entities.json", []byte(listed))
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("%s: upload panicked: %v", listed, r)
+				}
+			}()
+			_, _ = Apply(maps, office, member, "cmd", upload("plant"))
+			_, _ = Apply(maps, office, member, "cmd", ModifyCustomEntity{ID: "plant", Name: "Fern"})
+			_, _ = Apply(maps, office, member, "cmd", DeleteCustomEntity{ID: "plant"})
+		}()
+	}
+}

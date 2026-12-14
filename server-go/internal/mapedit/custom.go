@@ -52,6 +52,9 @@ func customEntries(file []byte) (map[string]any, []map[string]any, error) {
 		if err := json.Unmarshal(file, &c); err != nil {
 			return nil, nil, err
 		}
+		if c == nil { // a JSON null
+			return nil, nil, errors.New("The custom entities collection is not an object")
+		}
 	}
 	raw, _ := c["collection"].([]any)
 	entries := make([]map[string]any, 0, len(raw))
@@ -144,26 +147,27 @@ func uploadEntity(maps Maps, ed Editor, c UploadEntity, wamFile []byte) error {
 	if err := usedByAnotherCollection(wamFile, c.ID); err != nil {
 		return err
 	}
-	listed, err := readIfExists(maps, customCollection)
-	if err != nil {
-		return err
-	}
-	_, entries, err := customEntries(listed)
-	if err != nil {
-		return err
-	}
-	if err := notUnique(entries, c.ID); err != nil {
-		return err
-	}
-	if err := maps.Put("assets/entities/"+image, c.File); err != nil {
-		return err
-	}
-	return editCollection(maps, func(entries []map[string]any) ([]map[string]any, error) {
+	// The entity is listed before its image is stored: the collection edit is atomic, so an image another entity
+	// lists is never replaced, and of two uploads of one image only one gets it.
+	err := editCollection(maps, func(entries []map[string]any) ([]map[string]any, error) {
 		if err := notUnique(entries, c.ID); err != nil {
 			return nil, err
 		}
+		if slices.ContainsFunc(entries, func(e map[string]any) bool { p, _ := e["imagePath"].(string); return path.Base(p) == image }) {
+			return nil, fmt.Errorf("The image %s is already used by another custom entity", image)
+		}
 		return append(entries, entry), nil
 	})
+	if err != nil {
+		return err
+	}
+	if err := maps.Put("assets/entities/"+image, c.File); err != nil {
+		_ = editCollection(maps, func(entries []map[string]any) ([]map[string]any, error) {
+			return slices.DeleteFunc(entries, func(e map[string]any) bool { return e["id"] == c.ID && e["ownerId"] == ed.UUID }), nil
+		})
+		return err
+	}
+	return nil
 }
 
 func isGrid(v any) bool {
