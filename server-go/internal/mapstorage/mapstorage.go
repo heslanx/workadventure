@@ -402,7 +402,8 @@ func keyOf(r *http.Request, plusIsSpace bool) (string, error) {
 		if d, err := url.PathUnescape(seg); err == nil {
 			seg = d
 		}
-		if seg == ".." || strings.ContainsAny(seg, `/\`) {
+		// A decoded "." would be cleaned away later, so "/%2E/private/files/x" would reach a private file here.
+		if seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
 			return "", ErrBadPath
 		}
 		segs[i] = seg

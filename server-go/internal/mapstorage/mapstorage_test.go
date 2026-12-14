@@ -574,3 +574,15 @@ func TestAPatchBodyIsReadAsTheBodyParserDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestAPrivateFileIsNotServedThroughAnEncodedDotSegment(t *testing.T) {
+	hs := newHarness(t)
+	_ = os.MkdirAll(filepath.Join(hs.dir, "private/files"), 0o755)
+	_ = os.WriteFile(filepath.Join(hs.dir, "private/files/doc-p.pdf"), []byte("pdf"), 0o644)
+	for _, target := range []string{"/%2E/private/files/doc-p.pdf", "/%2e/private/files/doc-p.pdf",
+		"/private/%2E/files/doc-p.pdf", "/maps/%2E%2E/private/files/doc-p.pdf", "/private//files/doc-p.pdf", "//private/files/doc-p.pdf"} {
+		if w := hs.do("GET", target, nil, ""); w.Code == http.StatusOK || w.Body.String() == "pdf" {
+			t.Errorf("%s served the private file without a token: %d", target, w.Code)
+		}
+	}
+}
