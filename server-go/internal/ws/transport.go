@@ -143,14 +143,22 @@ func (t *transport) ending() bool {
 }
 
 // resume makes conn the connection of a retained session and replays what the client missed after last
-// (PusherWebSocket.replaceSocket). It returns false, conn closed, when the session cannot be resumed.
+// (PusherWebSocket.replaceSocket). It returns false, conn closed, when the session cannot be resumed; the session is
+// then left as it was: its connection, if any, and its retention window.
 func (t *transport) resume(ctx context.Context, conn *websocket.Conn, last uint32) (replayed int, ok bool) {
+	refuse := func(reason string) (int, bool) {
+		go func() { _ = conn.Close(websocket.StatusPolicyViolation, reason) }()
+		return 0, false
+	}
 	t.mu.Lock()
 	old, destroyed := t.cur, t.destroyed
+	canReplay := t.store.canResumeAfter(last, time.Now())
 	t.mu.Unlock()
 	if destroyed {
-		_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: previous connection not retained")
-		return 0, false
+		return refuse("Cannot replace socket: previous connection not retained")
+	}
+	if !canReplay {
+		return refuse("Cannot replace socket: server is missing messages to replay")
 	}
 	if old != nil {
 		_ = old.CloseNow() // also unblocks a writer stuck on the dead connection
@@ -159,14 +167,11 @@ func (t *transport) resume(ctx context.Context, conn *websocket.Conn, last uint3
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	t.mu.Lock()
-	// A retention timer that already fired means the session's end is on its way.
-	expired := t.retention != nil && !t.retention.Stop()
-	if t.destroyed || expired || !t.store.canResumeAfter(last, time.Now()) {
+	// Checked again: frames may have been evicted meanwhile. A retention timer that already fired means the
+	// session's end is on its way; one stopped here is stopped for good, so it is the last check.
+	if t.destroyed || !t.store.canResumeAfter(last, time.Now()) || (t.retention != nil && !t.retention.Stop()) {
 		t.mu.Unlock()
-		go func() {
-			_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: server is missing messages to replay")
-		}()
-		return 0, false
+		return refuse("Cannot replace socket: server is missing messages to replay")
 	}
 	t.retention = nil
 	replay := t.store.after(last)
