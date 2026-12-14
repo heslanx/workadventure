@@ -246,9 +246,17 @@ async fn writer(session: Arc<Session>, first: WsSink, mut commands: mpsc::Receiv
             Some(cmd) = commands.recv() => {
                 match cmd {
                     WriterCmd::Attach { sink: new, last_received, reply } => {
-                        if !store.can_resume_after(last_received, std::time::Instant::now()) {
+                        // Ended after the upgrade looked at it (isDisconnecting), or not replayable.
+                        let refusal = if session.outbox.is_closed() {
+                            Some("Cannot replace socket: previous connection not retained")
+                        } else if !store.can_resume_after(last_received, std::time::Instant::now()) {
+                            Some("Cannot replace socket: server is missing messages to replay")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = refusal {
                             let mut new = new;
-                            let _ = new.send(close(1008, "Cannot replace socket: server is missing messages to replay")).await;
+                            let _ = new.send(close(1008, reason)).await;
                             let _ = reply.send(None);
                             continue;
                         }
@@ -352,17 +360,16 @@ async fn reader(session: Arc<Session>, mut stream: WsStream, generation: u64) {
         match next {
             Message::Binary(bytes) => {
                 METRICS.ws_messages_received.inc();
-                // An undecodable frame is a broken client: start over.
-                let Ok(frame) = pb::FrontToPusherWebSocketMessage::decode(bytes) else {
-                    session.end();
-                    return;
-                };
-                let Some(message) = frame.message else {
-                    session.end();
+                let decoded = pb::FrontToPusherWebSocketMessage::decode(bytes).ok();
+                let Some((nonce, message)) = decoded.and_then(|f| f.message.map(|m| (f.nonce, m))) else {
+                    // An undecodable frame is a broken client: start over. A replaced transport only goes away.
+                    if session.generation.load(Ordering::SeqCst) == generation {
+                        session.end();
+                    }
                     return;
                 };
                 // A resumed transport re-sends its last frames: drop what was already handled.
-                if session.last_client_nonce.fetch_max(frame.nonce, Ordering::SeqCst) >= frame.nonce {
+                if session.last_client_nonce.fetch_max(nonce, Ordering::SeqCst) >= nonce {
                     continue;
                 }
                 if session.inbox.send(message).await.is_err() {
@@ -467,5 +474,28 @@ mod tests {
             let ended = timeout(Duration::from_secs(5), parts.ended.wait_for(|e| *e)).await;
             assert!(ended.is_ok(), "drop_first={drop_first}: the retention never ended the session");
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_is_ending_refuses_a_resume() {
+        let (socket, _client) = pair().await;
+        let parts = start(socket, Duration::from_secs(60));
+        let (late, mut late_client) = pair().await;
+        // Ended after the upgrade checked it, before the writer took the transport.
+        parts.session.end();
+        assert!(!parts.session.resume(late, 0).await);
+        assert_eq!(close_code(&mut late_client).await, Some(1008));
+    }
+
+    #[tokio::test]
+    async fn a_replaced_transport_cannot_end_the_session_with_a_broken_frame() {
+        let (socket, mut old) = pair().await;
+        let mut parts = start(socket, Duration::from_secs(60));
+        let (new, _new_client) = pair().await;
+        assert!(parts.session.resume(new, 0).await);
+        // The old client sends garbage before it reads its 1008: the pusher only closes that transport.
+        old.send(WsMsg::Binary(vec![0xff; 3].into())).await.unwrap();
+        let ended = timeout(Duration::from_millis(500), parts.ended.wait_for(|e| *e)).await;
+        assert!(ended.is_err() && !parts.session.is_disconnecting());
     }
 }
