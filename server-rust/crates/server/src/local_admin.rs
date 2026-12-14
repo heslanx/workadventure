@@ -199,8 +199,6 @@ fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map
     let matrix =
         ["MATRIX_PUBLIC_URI", "MATRIX_API_URI", "MATRIX_ADMIN_USER", "MATRIX_DOMAIN"].iter().all(|k| env(k).is_some())
             && (env("MATRIX_ADMIN_PASSWORD").is_some() || env("MATRIX_ADMIN_ACCESS_TOKEN").is_some());
-    let bypass_app =
-        config_opt_flag(config, "BYPASS_APP").or_else(|| config_opt_flag(config, "BYPASS_PWA")).unwrap_or(false);
     let mut details = serde_json::Map::new();
     if let Some(m) = map_url {
         details.insert("mapUrl".into(), m.into());
@@ -234,11 +232,11 @@ fn build_base_details(config: &Config, play_uri: &str) -> Result<serde_json::Map
         "skipCameraPage": flag("SKIP_CAMERA_PAGE", false),
         "defaultCameraPrivacySettings": flag("DEFAULT_CAMERA_PRIVACY_SETTINGS", false),
         "defaultMicrophonePrivacySettings": flag("DEFAULT_MICROPHONE_PRIVACY_SETTINGS", true),
-        "bypassApp": bypass_app,
+        "bypassApp": config.bypass_app,
         "provideDefaultWokaName": env("PROVIDE_DEFAULT_WOKA_NAME"),
         "provideDefaultWokaTexture": env("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "recording": { "buttonState": if s3 { "enabled" } else { "hidden" }, "disabledReason": null },
-        "onboardingUrl": env("ONBOARDING_URL"),
+        "onboardingUrl": config.onboarding_url,
     });
     for (k, v) in rest.as_object().expect("object literal") {
         // JSON.stringify drops undefined values.

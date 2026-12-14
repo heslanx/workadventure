@@ -99,11 +99,11 @@ pub fn front_env(c: &Config) -> Value {
         "DEFAULT_WOKA_NAME": raw("DEFAULT_WOKA_NAME").unwrap_or_default(),
         "DEFAULT_WOKA_TEXTURE": raw("DEFAULT_WOKA_TEXTURE").unwrap_or_default(),
         "SKIP_CAMERA_PAGE": b("SKIP_CAMERA_PAGE", false),
-        "BYPASS_APP": opt_b("BYPASS_APP").or_else(|| opt_b("BYPASS_PWA")).unwrap_or(false),
+        "BYPASS_APP": c.bypass_app,
         "PROVIDE_DEFAULT_WOKA_NAME": s("PROVIDE_DEFAULT_WOKA_NAME"),
         "PROVIDE_DEFAULT_WOKA_TEXTURE": s("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "ENABLE_TUTORIAL": b("ENABLE_TUTORIAL", true),
-        "ONBOARDING_START_DELAY": s("ONBOARDING_START_DELAY").and_then(|v| v.parse::<u64>().ok()).unwrap_or(30),
+        "ONBOARDING_START_DELAY": c.onboarding_start_delay,
     });
     // JSON.stringify leaves undefined keys out; integral numbers print without ".0".
     let obj = env.as_object_mut().expect("object literal");
