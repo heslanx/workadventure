@@ -190,6 +190,11 @@ impl Session {
         *self.ended.borrow()
     }
 
+    /// Ended, or ending (isDisconnecting): no new transport may take it over.
+    pub fn is_disconnecting(&self) -> bool {
+        self.outbox.is_closed() || self.is_ended()
+    }
+
     /// A new transport for this session (`lastReceivedNonce`). False when it cannot be resumed: the
     /// transport is then closed with 1008 and the front opens a fresh connection.
     pub async fn resume(self: &Arc<Self>, socket: WebSocket, last_received: u32) -> bool {

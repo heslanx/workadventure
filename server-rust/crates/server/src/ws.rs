@@ -103,9 +103,11 @@ pub fn application_of(a: &serde_json::Value) -> pb::ApplicationMessage {
 async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &HeaderMap) -> Upgrade {
     let pairs = query_pairs(query);
     let get = |k: &str| pairs.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
-    let parsed_resume_nonce = get("lastReceivedNonce").filter(|v| !v.is_empty()).map(|raw| raw.parse::<u32>());
+    let parsed_resume_nonce =
+        get("lastReceivedNonce").filter(|v| !v.is_empty()).map(|raw| reconnect_nonce(&raw).ok_or(()));
+    // Numbered after the frames the client already has: a uint32, as protobufjs wraps it.
     let reject_nonce = match &parsed_resume_nonce {
-        Some(Ok(last)) => last.saturating_add(1),
+        Some(Ok(last)) => ((last + 1.0) % 4_294_967_296.0) as u32,
         _ => 1,
     };
 
@@ -143,27 +145,38 @@ async fn prepare(state: &AppState, query: Option<&str>, token: &str, headers: &H
         None => None,
     };
 
-    // A transport resume: only onto a session that is still there, for the same token and room.
-    if let Some(last) = resume_nonce {
-        let retained = connection_id.as_ref().and_then(|c| state.sessions.get(c).map(|s| s.clone()));
-        if let Some(s) = retained
-            && !s.is_ended()
-            && s.info.token == token
-            && s.info.room_id == room_id
-        {
-            return Upgrade::Resume(s, last);
-        }
+    let retained = || {
+        connection_id.as_ref().and_then(|c| state.sessions.get(c).map(|s| s.clone())).filter(|s| !s.is_disconnecting())
+    };
+    // A transport resume without the checks: onto a retained session, for the same token and room.
+    if let Some(last) = resume_nonce
+        && let Some(s) = retained()
+        && s.info.token == token
+        && s.info.room_id == room_id
+    {
+        return Upgrade::Resume(s, last as u32);
     }
 
     match prepare_fresh(state, &pairs, &room_id, connection_id.as_deref(), token, headers).await {
         Err(message) => Upgrade::Reject(message, reject_nonce),
-        // Run version/auth/admin checks before refusing an unretained resume so a resumed client hits NEW_VERSION
-        // or access errors rather than a silent 1008 close (PusherRoomSocketController #7169).
-        Ok(_) if resume_nonce.is_some() => {
-            Upgrade::Refuse(1008, "Cannot replace socket: previous connection not retained")
-        }
-        Ok(info) => Upgrade::Fresh(info),
+        Ok(info) => match resume_nonce {
+            None => Upgrade::Fresh(info),
+            // Run version/auth/admin checks before refusing an unretained resume so a resumed client hits NEW_VERSION
+            // or access errors rather than a silent 1008 close (PusherRoomSocketController #7169). As the pusher's
+            // open() and replaceSocket(), a renewed token takes over the transport of its own user.
+            Some(last) => match retained() {
+                Some(s) if s.info.user_uuid == info.user_uuid => Upgrade::Resume(s, last as u32),
+                _ => Upgrade::Refuse(1008, "Cannot replace socket: previous connection not retained"),
+            },
+        },
     }
+}
+
+/// lastReceivedNonce as the pusher's parseReconnectNonce accepts it: a decimal string whose `Number()` is a
+/// nonnegative integer ("13.0" and "1e3" included). Not the hexadecimal, octal and binary forms of `Number()`.
+fn reconnect_nonce(raw: &str) -> Option<f64> {
+    let n = raw.trim().parse::<f64>().ok()?;
+    (n.is_finite() && n >= 0.0 && n.fract() == 0.0).then_some(n)
 }
 
 async fn prepare_fresh(
@@ -462,6 +475,19 @@ mod tests {
         assert!(matches!(r, Upgrade::Reject(m, 1) if matches!(*m, M::TokenExpiredMessage(_))));
         let r_resumed = prepare(&s, Some(&format!("{BASE}&lastReceivedNonce=9")), "not.a.jwt", &h).await;
         assert!(matches!(r_resumed, Upgrade::Reject(m, 10) if matches!(*m, M::TokenExpiredMessage(_))));
+        // lastReceivedNonce as Number() reads it; the next nonce wraps as a uint32 does on the wire.
+        for (raw, next) in [("13.0", 14), ("1e3", 1001), ("4294967295", 0), ("4294967296", 1)] {
+            let r =
+                prepare(&s, Some(&format!("{BASE}&lastReceivedNonce={raw}&connectionId=gone")), "not.a.jwt", &h).await;
+            assert!(
+                matches!(r, Upgrade::Reject(ref m, n) if n == next && matches!(**m, M::TokenExpiredMessage(_))),
+                "{raw}"
+            );
+        }
+        for raw in ["1.5", "-1", "Infinity", "NaN"] {
+            let (e, nonce) = screen(prepare(&s, Some(&format!("{BASE}&lastReceivedNonce={raw}")), "", &h).await);
+            assert_eq!((e.code.as_deref(), nonce), (Some("internal_error"), 1), "{raw}");
+        }
         // Unknown textures and companions.
         let r = prepare(&s, Some(&format!("{BASE}&characterTextureIds=nope")), "", &h).await;
         assert!(matches!(r, Upgrade::Reject(m, 1) if matches!(*m, M::InvalidCharacterTextureMessage(_))));
@@ -487,6 +513,53 @@ mod tests {
             (info.ip_address.as_str(), info.tab_id.as_str(), info.world.as_str()),
             ("203.0.113.7", "t", "http://play.test")
         );
+    }
+
+    #[tokio::test]
+    async fn a_renewed_token_resumes_its_own_users_connection() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let state = state(&[]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(axum::serve(listener, crate::router(state.clone())).into_future());
+        let token = |identifier: &str, username: &str| {
+            jwt::sign(
+                "s",
+                &serde_json::json!({"identifier": identifier, "username": username, "exp": 4_000_000_000u64}),
+            )
+        };
+        let connect = |query: &str, token: String| {
+            let mut request =
+                format!("ws://{address}/ws/room?{BASE}&connectionId=c{query}").into_client_request().unwrap();
+            request.headers_mut().insert("sec-websocket-protocol", token.parse().unwrap());
+            tokio_tungstenite::connect_async(request)
+        };
+
+        // A first transport, dropped without a close frame: its session is retained.
+        let (first, _) = connect("", token("alice", "old")).await.unwrap();
+        let retained = loop {
+            if let Some(s) = state.sessions.get("c") {
+                break s.clone();
+            }
+            tokio::task::yield_now().await;
+        };
+        drop(first);
+
+        // Another user cannot take it over, even with a valid token.
+        let (mut other, _) = connect("&lastReceivedNonce=0", token("bob", "bob")).await.unwrap();
+        let close = tokio::time::timeout(std::time::Duration::from_secs(5), other.next()).await.unwrap();
+        assert!(matches!(close, Some(Ok(WsMsg::Close(Some(ref c)))) if u16::from(c.code) == 1008), "{close:?}");
+
+        // A renewed token of the same user passes the checks and resumes the session: no 1008.
+        let (mut renewed, _) = connect("&lastReceivedNonce=0", token("alice", "renewed")).await.unwrap();
+        let next = tokio::time::timeout(std::time::Duration::from_millis(500), renewed.next()).await;
+        assert!(!matches!(next, Ok(Some(Ok(WsMsg::Close(_))))), "{next:?}");
+        assert!(!retained.is_disconnecting());
+        assert!(std::sync::Arc::ptr_eq(&retained, &state.sessions.get("c").unwrap()));
+        server.abort();
     }
 
     #[test]
