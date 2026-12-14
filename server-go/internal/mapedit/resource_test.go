@@ -121,3 +121,23 @@ func TestACopiedAreaGetsItsOwnRoomAndFile(t *testing.T) {
 		t.Fatalf("the original's link changed: %v", link)
 	}
 }
+
+func TestAPropertyIDThatIsNotAStringIsAnErrorNotAPanic(t *testing.T) {
+	maps := newMaps(t)
+	mustApply(t, maps, admin, wam.CreateArea{ID: "area", Name: "area", Width: 10, Height: 10, Properties: []any{}})
+	call := func(_, _ string, p map[string]any) (map[string]any, error) { return p, nil }
+	for _, id := range []any{map[string]any{"a": 1.0}, []any{1.0}} {
+		property := map[string]any{"id": id, "type": "matrixRoomPropertyData", "resourceUrl": "http://play/roomArea"}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("%v: a property id panicked: %v", id, r)
+				}
+			}()
+			cmd, _, err := Resources(maps, office, admin, wam.ModifyArea{ID: "area", Properties: []any{property}, ModifyProperties: true}, call)
+			if err == nil {
+				_, _ = Apply(maps, office, admin, "c", cmd)
+			}
+		}()
+	}
+}

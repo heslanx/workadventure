@@ -62,10 +62,11 @@ func Resources(maps Maps, key string, ed Editor, cmd any, call Resource) (out an
 			props[i] = p
 			np, _ := p.(map[string]any)
 			url, _ := np["resourceUrl"].(string)
-			if np == nil || url == "" {
+			id, isString := np["id"].(string) // any other id is refused by Apply's validation
+			if np == nil || url == "" || !isString {
 				continue
 			}
-			before, existed := old[np["id"]]
+			before, existed := old[id]
 			switch {
 			case !existed:
 				delete(np, "serverData")
@@ -145,8 +146,8 @@ func hook(call Resource, method, url string, p map[string]any) any {
 }
 
 // areaProperties are the properties of an area as stored, by id.
-func areaProperties(maps Maps, key, areaID string) map[any]map[string]any {
-	out := map[any]map[string]any{}
+func areaProperties(maps Maps, key, areaID string) map[string]map[string]any {
+	out := map[string]map[string]any{}
 	file, err := maps.Read(key)
 	if err != nil {
 		return out
@@ -163,7 +164,9 @@ func areaProperties(maps Maps, key, areaID string) map[any]map[string]any {
 	for _, a := range doc.Areas {
 		if a.ID == areaID {
 			for _, p := range a.Properties {
-				out[p["id"]] = p
+				if id, ok := p["id"].(string); ok {
+					out[id] = p
+				}
 			}
 		}
 	}
