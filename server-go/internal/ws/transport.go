@@ -115,7 +115,8 @@ func keepAlive(ctx context.Context, conn *websocket.Conn, interval, idle time.Du
 	}
 }
 
-// dropped is called when the reader of conn stopped on err. It says whether the session ends now; otherwise the
+// dropped is called when the reader of conn stopped on err. It says whether the session ends now: the transport is
+// then already shut down, as shutdown does, so that no resume takes over the session on its way out. Otherwise the
 // connection is detached and expire runs once the retention window passes without a resume.
 func (t *transport) dropped(conn *websocket.Conn, err error, resumable bool, window time.Duration, expire func()) (end bool) {
 	t.mu.Lock()
@@ -125,9 +126,11 @@ func (t *transport) dropped(conn *websocket.Conn, err error, resumable bool, win
 	}
 	switch websocket.CloseStatus(err) {
 	case websocket.StatusNormalClosure, websocket.StatusGoingAway, statusSessionDestroyed:
+		t.shutdownLocked()
 		return true
 	}
 	if !resumable {
+		t.shutdownLocked()
 		return true
 	}
 	t.cur = nil
@@ -196,11 +199,15 @@ func (t *transport) shutdown() (conn *websocket.Conn, first bool) {
 	if t.destroyed {
 		return nil, false
 	}
+	return t.shutdownLocked(), true
+}
+
+func (t *transport) shutdownLocked() (conn *websocket.Conn) {
 	t.destroyed = true
 	t.store.release()
 	conn, t.cur = t.cur, nil
 	if t.retention != nil {
 		t.retention.Stop()
 	}
-	return conn, true
+	return conn
 }
