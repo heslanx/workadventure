@@ -783,3 +783,16 @@ d'onboarding) ou déjà garanti : voir §11 de PARITY.md.
   absents de ce worktree : le JSON est vérifié contre `AnalyticsEventCatalog.ts` (noms, ordre, sources).
 - **Sans code :** `684321def` (jamais porté), `f3e1909ac` (textures jamais fusionnées, pas de pushers), `7d42675e7`
   (rendu seul).
+
+## 14/12 — analytics : propriétés vérifiées sur le catalogue
+
+- Le générateur (`tools/analytics-catalog.ts`) écrit le JSON Schema des propriétés de chaque événement, et des
+  propriétés d'ouverture des événements minutés (zod-to-json-schema, déjà dépendance de `libs/messages`). Les schémas
+  sont ceux du `catalog.json` du serveur Go, événement par événement.
+- `analytics/schema.rs` vérifie le sous-ensemble que le catalogue emploie (types, `required`, `enum`, `const`,
+  `anyOf`, bornes, `maxLength` en unités UTF-16, `date-time` de zod), sans dépendance. Un mot-clé hors du
+  sous-ensemble fait échouer le chargement du catalogue au lieu de passer sans contrôle.
+- Comme le pusher : un événement ou une ouverture `timed_event.open` dont les propriétés ne collent pas est écarté
+  seul et journalisé, sans réponse au client ; les propriétés inconnues sont gardées (`passthrough`).
+- Tests : un rapport mal formé n'est pas mis en file ; un rapport construit d'après le schéma passe pour chaque
+  événement que le client peut envoyer, et chaque événement minuté qu'il peut ouvrir s'ouvre.
