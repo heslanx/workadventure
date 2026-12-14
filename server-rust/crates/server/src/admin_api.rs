@@ -29,6 +29,12 @@ pub struct AdminApi {
     pub capabilities: Value,
 }
 
+/// A transport error without the URL reqwest prints in it: the query of A2 and A3 carries the user's accessToken,
+/// and A3's error reaches the front's error screen.
+fn transport(e: reqwest::Error) -> String {
+    e.without_url().to_string()
+}
+
 /// `{status:"error", type:"error", …}` built here (the pusher's ROOM_ACCESS_ERROR, MAP_VALIDATION…).
 pub fn error_data(code: &str, title: &str, details: &str) -> Value {
     json!({
@@ -101,12 +107,12 @@ impl AdminApi {
     }
 
     async fn json(builder: reqwest::RequestBuilder) -> Result<Value, String> {
-        let r = builder.send().await.map_err(|e| e.to_string())?;
+        let r = builder.send().await.map_err(transport)?;
         let status = r.status();
         if !status.is_success() {
             return Err(format!("Request failed with status code {}", status.as_u16()));
         }
-        r.json::<Value>().await.map_err(|e| e.to_string())
+        r.json::<Value>().await.map_err(transport)
     }
 
     /// An answer in the contract's type (`what` names it in the logs).
@@ -188,9 +194,9 @@ impl AdminApi {
             .send()
             .await;
         match r {
-            Ok(r) if r.status().is_success() => r.text().await.map_err(|e| e.to_string()),
+            Ok(r) if r.status().is_success() => r.text().await.map_err(transport),
             Ok(r) => Err(r.status().to_string()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(transport(e)),
         }
     }
 
@@ -198,7 +204,7 @@ impl AdminApi {
     pub async fn report(&self, reported: &str, comment: &str, reporter: &str, room: &str) -> Result<(), String> {
         let body = json!({"reportedUserUuid": reported, "reportedUserComment": comment, "reporterUserUuid": reporter, "reportWorldSlug": room});
         let r = self.api(reqwest::Method::POST, "/api/report").header("Accept-Language", "en").json(&body).send().await;
-        r.map_err(|e| e.to_string())?.error_for_status().map(drop).map_err(|e| e.to_string())
+        r.map_err(transport)?.error_for_status().map(drop).map_err(transport)
     }
 
     /// A6: the maps of the world.
@@ -257,7 +263,7 @@ impl AdminApi {
 
     /// A9, A10, A11: saves of a logged user's choices; exactly 204 is a success.
     pub async fn save(&self, path: &str, body: Value) -> Result<(), String> {
-        let r = self.api(reqwest::Method::POST, path).json(&body).send().await.map_err(|e| e.to_string())?;
+        let r = self.api(reqwest::Method::POST, path).json(&body).send().await.map_err(transport)?;
         if r.status().as_u16() == 204 { Ok(()) } else { Err(format!("{path}: {}", r.status())) }
     }
 
@@ -285,7 +291,7 @@ impl AdminApi {
             .json(&body)
             .send()
             .await;
-        r.map_err(|e| e.to_string())?.error_for_status().map(drop).map_err(|e| e.to_string())
+        r.map_err(transport)?.error_for_status().map(drop).map_err(transport)
     }
 
     /// A17: a third-party token refreshed (on ADMIN_URL).
@@ -349,5 +355,39 @@ impl AdminApi {
             }
         }
         tracing::error!("the admin did not take a recording event");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_call_does_not_show_the_users_access_token() {
+        // A port nobody listens on: the request fails before any answer.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let admin = AdminApi::with(&base, "admin-token", json!({}), reqwest::Client::new());
+        let access = admin
+            .room_access(RoomAccess {
+                user_identifier: "u",
+                play_uri: "http://play.test/_/global/maps.test/m.json",
+                ip_address: "",
+                character_texture_ids: &[],
+                companion_texture_id: None,
+                access_token: Some("user-secret"),
+                chat_id: None,
+                locale: None,
+            })
+            .await;
+        let map = admin
+            .map_details("http://play.test/_/global/maps.test/m.json", Some(("u", Some("user-secret"))), None)
+            .await;
+        for answer in [access, map] {
+            assert_eq!(answer["code"], "ROOM_ACCESS_ERROR");
+            let details = answer["details"].as_str().unwrap();
+            assert!(!details.is_empty() && !details.contains("user-secret"), "{details}");
+        }
     }
 }
