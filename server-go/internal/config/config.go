@@ -403,6 +403,20 @@ func oneOf(errs *[]string, name, v string, allowed ...string) string {
 	return ""
 }
 
+// absoluteOrRelativeURL is the zod AbsoluteOrRelativeUrl: empty, a path from the root, or a URL new URL() parses
+// (a scheme, and a host for the schemes that need one).
+func absoluteOrRelativeURL(errs *[]string, name, v string) string {
+	if v == "" || strings.HasPrefix(v, "/") {
+		return v
+	}
+	u, err := url.Parse(v)
+	if err == nil && u.Scheme != "" && (u.Host != "" || u.Opaque != "" || !slices.Contains([]string{"http", "https", "ws", "wss", "ftp"}, strings.ToLower(u.Scheme))) {
+		return v
+	}
+	*errs = append(*errs, fmt.Sprintf("%s: must be an absolute URL or start with /, got %q", name, v))
+	return ""
+}
+
 func list(v string) []string {
 	if v == "" {
 		return []string{}
@@ -503,7 +517,7 @@ func parse(environ map[string]string) (*Config, error) {
 		EnableIssueReport:                v.EnableIssueReport,
 		EnableTutorial:                   v.EnableTutorial,
 		OnboardingStartDelay:             v.OnboardingStartDelay,
-		OnboardingURL:                    v.OnboardingURL,
+		OnboardingURL:                    absoluteOrRelativeURL(&errs, "ONBOARDING_URL", v.OnboardingURL),
 		GoogleDrivePickerClientID:        v.GoogleDrivePickerClientID,
 		ServerName:                       v.ServerName,
 		ServerMotd:                       v.ServerMotd,

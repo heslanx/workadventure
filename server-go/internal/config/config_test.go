@@ -150,6 +150,20 @@ func TestTheOnboardingSettings(t *testing.T) {
 	}
 }
 
+// ONBOARDING_URL is an AbsoluteOrRelativeUrl: a relative path that does not start with / stops the server.
+func TestAnOnboardingURLIsAbsoluteOrFromTheRoot(t *testing.T) {
+	for _, v := range []string{"https://cdn.test/onboarding.json", "/onboarding.json", "//cdn.test/o.json", "data:application/json,{}", "http:cdn.test"} {
+		if c, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_URL": v}); err != nil || c.OnboardingURL != v {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"tips.json", "./tips.json", "cdn.test/o.json", "https://", "http:"} {
+		if _, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_URL": v}); err == nil || !strings.Contains(err.Error(), "ONBOARDING_URL") {
+			t.Errorf("%q: accepted (%v)", v, err)
+		}
+	}
+}
+
 // MATRIX_ADMIN_ACCESS_TOKEN stands in for MATRIX_ADMIN_PASSWORD: either one enables the Matrix chat.
 func TestAMatrixAdminAccessTokenEnablesTheChatWithoutAPassword(t *testing.T) {
 	matrix := map[string]string{"SECRET_KEY": "s", "MATRIX_PUBLIC_URI": "https://m.test", "MATRIX_API_URI": "http://synapse:8008",
