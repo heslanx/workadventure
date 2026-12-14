@@ -231,6 +231,8 @@ impl Matrix {
     /// createRoomForArea: a private room, its history for those who joined, invitations for the admin only,
     /// in the areas' space.
     pub async fn create_room_for_area(&self) -> Result<String, String> {
+        // Before the folder lookup, which takes any failure for a missing folder.
+        self.lift_rate_limit().await?;
         let folder = self.folder().await?;
         let body = json!({
             "visibility": "private",
@@ -497,5 +499,18 @@ mod tests {
         let seen = calls.lock().clone();
         assert_eq!(seen[0].0, "/_matrix/client/r0/login", "{seen:?}");
         assert!(seen[1..].iter().all(|(_, a)| a.as_deref() == Some("Bearer pw-token")), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_first_area_room_stops_at_a_rejected_token() {
+        // createRoomForArea: the rate limit is lifted before the folder is looked up, so a refusal is not taken
+        // for a missing folder and the rejected token is not sent again.
+        let (uri, calls) = fake_synapse(true).await;
+        let base = [("MATRIX_API_URI", uri.as_str()), ("MATRIX_DOMAIN", "d"), ("MATRIX_ADMIN_USER", "admin")];
+        let revoked = matrix(&[&base[..], &[("MATRIX_ADMIN_ACCESS_TOKEN", "revoked")]].concat()).unwrap();
+        let err = revoked.create_room_for_area().await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        let paths: Vec<String> = calls.lock().iter().map(|(p, _)| p.clone()).collect();
+        assert_eq!(paths, ["/_synapse/admin/v1/users/@admin:d/override_ratelimit"]);
     }
 }
