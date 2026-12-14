@@ -153,3 +153,17 @@ func TestUpstreamMasterEnvVariables(t *testing.T) {
 		t.Fatalf("BYPASS_PWA fallback failed: %+v %v", cFallback, err)
 	}
 }
+
+// ONBOARDING_URL is an AbsoluteOrRelativeUrl: a relative path that does not start with / stops the server.
+func TestAnOnboardingURLIsAbsoluteOrFromTheRoot(t *testing.T) {
+	for _, v := range []string{"https://cdn.test/onboarding.json", "/onboarding.json", "//cdn.test/o.json", "data:application/json,{}", "http:cdn.test"} {
+		if c, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_URL": v}); err != nil || c.OnboardingURL != v {
+			t.Errorf("%q: %v", v, err)
+		}
+	}
+	for _, v := range []string{"tips.json", "./tips.json", "cdn.test/o.json", "https://", "http:"} {
+		if _, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_URL": v}); err == nil || !strings.Contains(err.Error(), "ONBOARDING_URL") {
+			t.Errorf("%q: accepted (%v)", v, err)
+		}
+	}
+}
