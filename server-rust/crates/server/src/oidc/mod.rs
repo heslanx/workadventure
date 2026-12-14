@@ -193,9 +193,11 @@ async fn exchange_code(
     ];
     let tokens = token_request(state, p, &form).await?;
     let text = |k: &str| tokens[k].as_str().map(str::to_owned);
+    // The answer itself is never in the error: it holds the tokens that did come.
     match (text("access_token"), text("id_token")) {
         (Some(access), Some(id)) => Ok((access, id, text("refresh_token"))),
-        _ => Err(format!("no access token or no id_token: {tokens}")),
+        (None, _) => Err("the token answer has no access_token".into()),
+        (Some(_), None) => Err("the token answer has no id_token".into()),
     }
 }
 
@@ -414,7 +416,7 @@ pub async fn check_with_refresh(state: &AppState, claims: &Claims) -> Result<Che
         .ok_or("the provider refused the access token and there is no refresh token to renew it")?;
     let tokens =
         token_request(state, &p, &[("grant_type", "refresh_token"), ("refresh_token", &refresh_token)]).await?;
-    let access_token = tokens["access_token"].as_str().ok_or(format!("no access token in the renewal: {tokens}"))?;
+    let access_token = tokens["access_token"].as_str().ok_or("the renewal answer has no access_token")?;
     let info = userinfo(state, &p, access_token, None).await.map_err(|e| e.to_string())?;
     let (username, locale, tags) = identity(oidc, &info);
     // A provider that rotates refresh tokens sends a new one; the others keep the current one valid.
@@ -503,6 +505,49 @@ mod tests {
 
         let empty = profile_html("https://identity.test", &serde_json::json!({}));
         assert!(empty.contains("No information about your profile provided 😱"));
+    }
+
+    #[tokio::test]
+    async fn a_token_answer_missing_a_token_is_not_logged() {
+        // The code exchange gets no id_token, the renewal no access_token; userinfo refuses the old access token.
+        let app = Router::new()
+            .route(
+                "/token",
+                axum::routing::post(|body: String| async move {
+                    axum::Json(if body.contains("grant_type=authorization_code") {
+                        serde_json::json!({"access_token": "leaked-access", "refresh_token": "leaked-refresh"})
+                    } else {
+                        serde_json::json!({"id_token": "leaked-id", "refresh_token": "leaked-rotated"})
+                    })
+                }),
+            )
+            .route("/userinfo", get(|| async { StatusCode::UNAUTHORIZED }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(axum::serve(listener, app).into_future());
+        let vars = [("SECRET_KEY", "s"), ("OPENID_CLIENT_ID", "client")];
+        let env = crate::config::Env::new(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        let state = AppState::new(crate::config::Config::load(env).unwrap());
+        let p = Provider {
+            issuer: base.clone(),
+            jwks_uri: None,
+            authorization_endpoint: format!("{base}/auth"),
+            token_endpoint: format!("{base}/token"),
+            userinfo_endpoint: format!("{base}/userinfo"),
+            revocation_endpoint: None,
+        };
+        *state.oidc_provider.lock() = Some(p.clone());
+
+        let Err(code) = exchange_code(&state, &p, "code", "verifier").await else { panic!("exchange accepted") };
+        let claims = Claims {
+            access_token: Some("old".into()),
+            encrypted_refresh_token: Some(seal("s", "refresh")),
+            ..Default::default()
+        };
+        let Err(renewal) = check_with_refresh(&state, &claims).await else { panic!("renewal accepted") };
+        for e in [code, renewal] {
+            assert!(!e.is_empty() && !e.contains("leaked"), "{e}");
+        }
     }
 
     #[test]
