@@ -112,7 +112,9 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resuming, last = true, uint32(n)
-		if s, ok := srv.retained.Get(q.Get("connectionId")); ok && s.info.token == token && s.info.roomID == q.Get("roomId") {
+		// The fast path skips every check: only for the token and the room of a session still alive
+		// (canReplaceTransportWithoutUpgrade). A session being destroyed gets the checks, then the refusal below.
+		if s, ok := srv.retained.Get(q.Get("connectionId")); ok && !s.t.ending() && s.info.token == token && s.info.roomID == q.Get("roomId") {
 			conn, err := websocket.Accept(w, r, acceptOptions(token))
 			if err != nil {
 				return
@@ -175,7 +177,17 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if resuming {
-		_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: previous connection not retained")
+		// A resume that passed the checks (a renewed token misses the fast path) still takes over the session its
+		// connection id names, if it is the same user's (PusherRoomSocketController open, replaceSocket).
+		s, ok := srv.retained.Get(q.Get("connectionId"))
+		switch {
+		case !ok || s.t.ending():
+			_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: previous connection not retained")
+		case s.info.userUUID != member.UserUUID:
+			_ = conn.Close(websocket.StatusPolicyViolation, "Cannot replace socket: user UUID mismatch")
+		default:
+			s.resume(conn, last)
+		}
 		return
 	}
 	s := newSession(srv, sessionInfo{

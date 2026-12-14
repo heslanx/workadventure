@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"errors"
 	"github.com/workadventure/workadventure/server-go/internal/mapstorage"
 	"github.com/workadventure/workadventure/server-go/internal/store"
 	"net/http"
@@ -305,6 +306,65 @@ func TestResumeOfAnUnknownConnectionIsRefused(t *testing.T) {
 	_, _, err := c.recv(2 * time.Second)
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Fatalf("expected 1008, got %v", err)
+	}
+}
+
+// The front renews its token while away: the resume misses the fast path, passes the checks, and still takes over
+// the session, with what it missed.
+func TestAResumeWithARenewedTokenTakesOverTheSession(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	_ = alice.conn.CloseNow()
+	time.Sleep(100 * time.Millisecond)
+	h.dialAs(auth.Token{Identifier: "bob"}, "c-bob")
+	time.Sleep(3 * batchDelay) // let the batch announcing Bob to Alice be sent into the void
+
+	renewed, _ := h.auth.Create(auth.Token{Identifier: "alice", Locale: "fr"})
+	if renewed == alice.token {
+		t.Fatal("the renewed token must differ")
+	}
+	resumed := h.dialWithToken(renewed, "alice", "c-alice", url.Values{"lastReceivedNonce": {strconv.Itoa(int(alice.lastReceived))}})
+	resumed.lastReceived = alice.lastReceived
+	resumed.waitFor("bob, missed while away", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+		return s.GetUserJoinedMessage().GetUserUuid() == "bob"
+	})
+	if st, _ := mustRoom(t, h).Stats(context.Background()); st.Users != 2 {
+		t.Fatalf("the same session goes on, no second Alice: %+v", st)
+	}
+}
+
+// Another user naming Alice's connection id does not take over her session.
+func TestAResumeOfAnotherUsersSessionIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	mallory := h.dial("mallory", "c-alice", url.Values{"lastReceivedNonce": {"1"}})
+	_, _, err := mallory.recv(2 * time.Second)
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || ce.Reason != "Cannot replace socket: user UUID mismatch" {
+		t.Fatalf("expected 1008 user UUID mismatch, got %v", err)
+	}
+	if st, _ := mustRoom(t, h).Stats(context.Background()); st.Users != 1 {
+		t.Fatalf("Alice stays: %+v", st)
+	}
+}
+
+// A session being destroyed cannot be resumed: the resume gets the regular checks (here a new version), not a bare
+// 1008 from the fast path.
+func TestAResumeOfASessionBeingDestroyedGetsTheChecks(t *testing.T) {
+	h := newHarness(t)
+	alice := h.dialAs(auth.Token{Identifier: "alice"}, "c-alice")
+	s, ok := h.srv.retained.Get("c-alice")
+	if !ok {
+		t.Fatal("alice's session is retained")
+	}
+	s.t.shutdown() // the start of destroy: still retained until its end
+	t.Cleanup(func() { _ = alice.conn.CloseNow(); s.cancel() })
+
+	c := h.dialWithToken(alice.token, "alice", "c-alice", url.Values{"version": {"old"}, "lastReceivedNonce": {strconv.Itoa(int(alice.lastReceived))}})
+	c.lastReceived = alice.lastReceived
+	direct, _, err := c.recv(2 * time.Second)
+	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "NEW_VERSION" {
+		t.Fatalf("got %v %v", direct, err)
 	}
 }
 

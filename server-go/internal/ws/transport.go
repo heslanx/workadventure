@@ -135,6 +135,13 @@ func (t *transport) dropped(conn *websocket.Conn, err error, resumable bool, win
 	return false
 }
 
+// ending says whether the session is being destroyed (PusherWebSocket.isDisconnecting): no resume can take it over.
+func (t *transport) ending() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.destroyed
+}
+
 // resume makes conn the connection of a retained session and replays what the client missed after last
 // (PusherWebSocket.replaceSocket). It returns false, conn closed, when the session cannot be resumed.
 func (t *transport) resume(ctx context.Context, conn *websocket.Conn, last uint32) (replayed int, ok bool) {
