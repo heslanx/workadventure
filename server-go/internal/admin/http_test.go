@@ -125,6 +125,27 @@ func TestATransportErrorDoesNotShowTheAccessToken(t *testing.T) {
 	}
 }
 
+// An error inside the request's error may echo the query (here a redirect whose Location does not parse): the
+// accessToken stays off the error screen all the same.
+func TestAnErrorEchoingTheQueryDoesNotShowTheAccessToken(t *testing.T) {
+	a, _ := fakeAdmin(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "http://%zz/?"+r.URL.RawQuery)
+		w.WriteHeader(http.StatusFound)
+	})
+	_, err := a.MemberData(context.Background(), MemberQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: "secret/access+token"})
+	var refused *Refusal
+	if !errors.As(err, &refused) || refused.Data["code"] != "ROOM_ACCESS_ERROR" {
+		t.Fatalf("transport error: %v", err)
+	}
+	d, _ := a.MapDetails(context.Background(), MapQuery{PlayURI: "https://world.test/@/org/w/r", AccessToken: "secret/access+token"})
+	for _, details := range []any{refused.Data["details"], d.Raw["details"]} {
+		s, _ := details.(string)
+		if !strings.Contains(s, "Location") || strings.Contains(s, "secret") {
+			t.Errorf("details: %q", s)
+		}
+	}
+}
+
 func TestTheAdminDescribesTheMap(t *testing.T) {
 	a, _ := fakeAdmin(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("userId") != "a@b.c" || r.Header.Get("Accept-Language") != "en" {

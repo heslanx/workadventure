@@ -82,7 +82,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reader)
 	if err != nil {
-		return withoutQuery(err, endpoint)
+		return withoutQuery(err, endpoint, query)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -95,7 +95,7 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return withoutQuery(err, endpoint)
+		return withoutQuery(err, endpoint, query)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -111,15 +111,34 @@ func (a *HTTP) call(ctx context.Context, method, base, path string, query url.Va
 	return json.Unmarshal(data, out)
 }
 
-// withoutQuery names endpoint instead of the full URL in an error about a request: the query carries the user's
-// accessToken, and the error reaches the client's error screen and the logs.
-func withoutQuery(err error, endpoint string) error {
+// withoutQuery names endpoint instead of the full URL in an error about a request, and takes the accessToken out of
+// the rest of its text: an inner error may echo the query again (a Location header that does not parse). The query
+// carries the user's accessToken, and the error reaches the client's error screen and the logs.
+func withoutQuery(err error, endpoint string, query url.Values) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		ue.URL = endpoint
 	}
-	return err
+	text := err.Error()
+	for _, token := range query["accessToken"] {
+		if token == "" {
+			continue
+		}
+		for _, form := range []string{token, url.QueryEscape(token), url.PathEscape(token)} {
+			text = strings.ReplaceAll(text, form, "[accessToken]")
+		}
+	}
+	return redacted{text, err}
 }
+
+// redacted is an error whose text was cleaned of secrets; errors.Is still sees the original (a cancellation).
+type redacted struct {
+	text string
+	err  error
+}
+
+func (r redacted) Error() string { return r.text }
+func (r redacted) Unwrap() error { return r.err }
 
 func orEN(locale string) string {
 	if locale == "" {
