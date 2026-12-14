@@ -227,6 +227,8 @@ impl Matrix {
     /// createRoomForArea: a private room, its history for those who joined, invitations for the admin only,
     /// in the areas' space.
     pub async fn create_room_for_area(&self) -> Result<String, String> {
+        // Before the folder lookup, which takes any failure for a missing folder.
+        self.lift_rate_limit().await?;
         let folder = self.folder().await?;
         let body = json!({
             "visibility": "private",
@@ -504,5 +506,32 @@ mod tests {
         let seen = pw_calls.lock().clone();
         assert!(seen.iter().any(|(path, _)| path == "/_matrix/client/r0/login"), "{seen:?}");
         assert!(seen.iter().any(|(_, auth)| auth.as_deref() == Some("Bearer pw-token")), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn a_first_area_room_stops_at_a_rejected_token() {
+        // createRoomForArea: the rate limit is lifted before the folder is looked up, so a refusal is not taken
+        // for a missing folder and the rejected token is not sent again.
+        let paths = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let log = paths.clone();
+        let synapse = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            log.lock().push(uri.path().to_owned());
+            async { (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({"errcode": "M_UNKNOWN_TOKEN"}))) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, synapse).await.unwrap() });
+        let vars = [
+            ("SECRET_KEY", "s"),
+            ("MATRIX_API_URI", uri.as_str()),
+            ("MATRIX_DOMAIN", "d"),
+            ("MATRIX_ADMIN_USER", "admin"),
+            ("MATRIX_ADMIN_ACCESS_TOKEN", "revoked-token"),
+        ];
+        let env = crate::config::Env::new(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect());
+        let matrix = Matrix::from_config(&Config::load(env).unwrap(), reqwest::Client::new()).unwrap();
+        let err = matrix.create_room_for_area().await.unwrap_err();
+        assert!(err.contains("401"), "{err}");
+        assert_eq!(*paths.lock(), ["/_synapse/admin/v1/users/@admin:d/override_ratelimit"]);
     }
 }
