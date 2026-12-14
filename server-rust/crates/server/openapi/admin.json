@@ -777,6 +777,17 @@
                     "null"
                   ],
                   "description": "Group the room belongs to, when it has one."
+                },
+                "client": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "browser",
+                    "pwa",
+                    "desktop"
+                  ],
+                  "description": "Where WorkAdventure runs: a browser tab, the installed web app, or the desktop app. Absent from a page loaded before 1.36."
                 }
               },
               "required": [
@@ -5860,6 +5871,458 @@
                 "string"
               ],
               "enum": [
+                "onboarding.item_started"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "itemId": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The onboarding item's id. Built-in ids start with `wa.`."
+                },
+                "source": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "builtin",
+                    "world"
+                  ],
+                  "description": "Where the item comes from: WorkAdventure itself, or the world's own onboarding config."
+                },
+                "step": {
+                  "type": [
+                    "integer"
+                  ],
+                  "minimum": 0,
+                  "description": "The step the event happened on, from 0."
+                },
+                "trigger": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "auto",
+                    "help"
+                  ],
+                  "description": "auto: the scheduler started it. help: the user picked it in the Help menu."
+                }
+              },
+              "required": [
+                "itemId",
+                "source",
+                "step",
+                "trigger"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "An onboarding item (a tour of a feature, a tip) appeared. `step` is the first step shown."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "onboarding.item_done"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "itemId": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The onboarding item's id. Built-in ids start with `wa.`."
+                },
+                "source": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "builtin",
+                    "world"
+                  ],
+                  "description": "Where the item comes from: WorkAdventure itself, or the world's own onboarding config."
+                },
+                "step": {
+                  "type": [
+                    "integer"
+                  ],
+                  "minimum": 0,
+                  "description": "The step the event happened on, from 0."
+                }
+              },
+              "required": [
+                "itemId",
+                "source",
+                "step"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "The user went through every step of an onboarding item. `step` is the last one."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "onboarding.item_dismissed"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "itemId": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The onboarding item's id. Built-in ids start with `wa.`."
+                },
+                "source": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "builtin",
+                    "world"
+                  ],
+                  "description": "Where the item comes from: WorkAdventure itself, or the world's own onboarding config."
+                },
+                "step": {
+                  "type": [
+                    "integer"
+                  ],
+                  "minimum": 0,
+                  "description": "The step the event happened on, from 0."
+                }
+              },
+              "required": [
+                "itemId",
+                "source",
+                "step"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "The user closed an onboarding item before its end, with × or Esc. `step` is the one they closed."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "onboarding.opted_out"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "itemId": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The onboarding item's id. Built-in ids start with `wa.`."
+                },
+                "source": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "builtin",
+                    "world"
+                  ],
+                  "description": "Where the item comes from: WorkAdventure itself, or the world's own onboarding config."
+                },
+                "step": {
+                  "type": [
+                    "integer"
+                  ],
+                  "minimum": 0,
+                  "description": "The step the event happened on, from 0."
+                },
+                "from": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "tip",
+                    "help"
+                  ],
+                  "description": "tip: the user picked \"Stop showing tips\" in a tip, which `itemId`, `source` and `step` name. help: the user turned \"Show tips automatically\" off in the Help menu."
+                }
+              },
+              "required": [
+                "from"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "The user turned automatic tips off. Announcements still show."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "onboarding.anchor_missing"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "itemId": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The onboarding item's id. Built-in ids start with `wa.`."
+                },
+                "source": {
+                  "type": [
+                    "string"
+                  ],
+                  "enum": [
+                    "builtin",
+                    "world"
+                  ],
+                  "description": "Where the item comes from: WorkAdventure itself, or the world's own onboarding config."
+                },
+                "step": {
+                  "type": [
+                    "integer"
+                  ],
+                  "minimum": 0,
+                  "description": "The step the event happened on, from 0."
+                },
+                "anchor": {
+                  "type": [
+                    "string"
+                  ],
+                  "maxLength": 100,
+                  "description": "The UI element the step points at."
+                }
+              },
+              "required": [
+                "itemId",
+                "source",
+                "step",
+                "anchor"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "An onboarding step's target did not appear within 10 s, so the item stopped. A renamed or removed anchor shows up here."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
                 "feedback.opened"
               ]
             },
@@ -8143,62 +8606,6 @@
                 "string"
               ],
               "enum": [
-                "global_audio.opened"
-              ]
-            },
-            "source": {
-              "type": [
-                "string"
-              ],
-              "enum": [
-                "front"
-              ],
-              "description": "Reported by the client."
-            },
-            "clientEventTimeMs": {
-              "type": [
-                "integer"
-              ],
-              "minimum": 0,
-              "maximum": 8640000000000000,
-              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
-            },
-            "eventId": {
-              "type": [
-                "string"
-              ],
-              "minLength": 1,
-              "maxLength": 255,
-              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
-            },
-            "properties": {
-              "type": [
-                "object"
-              ],
-              "properties": {},
-              "additionalProperties": true,
-              "description": "This event carries no properties of its own."
-            }
-          },
-          "required": [
-            "eventName",
-            "source",
-            "clientEventTimeMs",
-            "eventId",
-            "properties"
-          ],
-          "description": "The user opened the global audio panel."
-        },
-        {
-          "type": [
-            "object"
-          ],
-          "properties": {
-            "eventName": {
-              "type": [
-                "string"
-              ],
-              "enum": [
                 "global_message.opened"
               ]
             },
@@ -8231,75 +8638,6 @@
               "type": [
                 "object"
               ],
-              "properties": {
-                "source": {
-                  "type": [
-                    "string"
-                  ],
-                  "enum": [
-                    "menu",
-                    "action_bar"
-                  ],
-                  "description": "Which control opened the composer."
-                }
-              },
-              "required": [
-                "source"
-              ],
-              "additionalProperties": true
-            }
-          },
-          "required": [
-            "eventName",
-            "source",
-            "clientEventTimeMs",
-            "eventId",
-            "properties"
-          ],
-          "description": "The user opened the global message composer."
-        },
-        {
-          "type": [
-            "object"
-          ],
-          "properties": {
-            "eventName": {
-              "type": [
-                "string"
-              ],
-              "enum": [
-                "global_message.sound_sent"
-              ]
-            },
-            "source": {
-              "type": [
-                "string"
-              ],
-              "enum": [
-                "front"
-              ],
-              "description": "Reported by the client."
-            },
-            "clientEventTimeMs": {
-              "type": [
-                "integer"
-              ],
-              "minimum": 0,
-              "maximum": 8640000000000000,
-              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
-            },
-            "eventId": {
-              "type": [
-                "string"
-              ],
-              "minLength": 1,
-              "maxLength": 255,
-              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
-            },
-            "properties": {
-              "type": [
-                "object"
-              ],
               "properties": {},
               "additionalProperties": true,
               "description": "This event carries no properties of its own."
@@ -8312,7 +8650,7 @@
             "eventId",
             "properties"
           ],
-          "description": "The user broadcast a sound to the world."
+          "description": "The user opened the global message composer."
         },
         {
           "type": [
@@ -10260,6 +10598,68 @@
             "properties"
           ],
           "description": "A moderator removed a participant."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "meeting.annotation.started"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {
+                "meetingId": {
+                  "type": [
+                    "string"
+                  ],
+                  "description": "Meeting the action happened in. Absent when the action somehow fired outside one; one row per meeting when the tab was in several."
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "The user started drawing on a shared screen, theirs or someone else's."
         },
         {
           "type": [
@@ -12336,6 +12736,62 @@
                 "string"
               ],
               "enum": [
+                "status.chosen"
+              ]
+            },
+            "source": {
+              "type": [
+                "string"
+              ],
+              "enum": [
+                "front"
+              ],
+              "description": "Reported by the client."
+            },
+            "clientEventTimeMs": {
+              "type": [
+                "integer"
+              ],
+              "minimum": 0,
+              "maximum": 8640000000000000,
+              "description": "When the client believes the event happened, in milliseconds since the epoch. Untrusted: it comes from the browser clock, and the admin clamps it to the pusher's receive time when the two are implausibly far apart."
+            },
+            "eventId": {
+              "type": [
+                "string"
+              ],
+              "minLength": 1,
+              "maxLength": 255,
+              "description": "Idempotency key. The backend stores events in a ReplacingMergeTree keyed partly on it, so a retried batch collapses instead of double-counting. Deterministic for backend-synthesized events; uuid-suffixed for repeating client events."
+            },
+            "properties": {
+              "type": [
+                "object"
+              ],
+              "properties": {},
+              "additionalProperties": true,
+              "description": "This event carries no properties of its own."
+            }
+          },
+          "required": [
+            "eventName",
+            "source",
+            "clientEventTimeMs",
+            "eventId",
+            "properties"
+          ],
+          "description": "The user chose a status other than Online in the profile menu."
+        },
+        {
+          "type": [
+            "object"
+          ],
+          "properties": {
+            "eventName": {
+              "type": [
+                "string"
+              ],
+              "enum": [
                 "user.business_card.opened"
               ]
             },
@@ -12436,7 +12892,7 @@
             "eventId",
             "properties"
           ],
-          "description": "The user asked to follow someone."
+          "description": "The user asked the people in their conversation to follow them."
         },
         {
           "type": [
@@ -14768,11 +15224,19 @@
           "description": "Initial value of the 'keep microphone enabled when the tab is away' privacy setting, before the user sets their own preference",
           "example": true
         },
+        "bypassApp": {
+          "type": [
+            "boolean"
+          ],
+          "description": "When true (e.g. admin option), never offer to install an app: neither the desktop app on a computer nor the web app (PWA) on a phone or a tablet",
+          "example": true
+        },
         "bypassPwa": {
           "type": [
             "boolean"
           ],
-          "description": "When true (e.g. admin option), never show the Web App / PWA install screen or menu entry",
+          "description": "Former name of bypassApp, still read when bypassApp is absent",
+          "deprecated": true,
           "example": true
         },
         "recording": {
@@ -14806,6 +15270,14 @@
             "disabledReason"
           ],
           "description": "Recording settings for the room"
+        },
+        "onboardingUrl": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The URL of the world's onboarding JSON (see https://docs.workadventu.re/docs/schema/onboarding.json): its own tips and announcements, and which built-in ones it keeps. Without it, only the built-in ones show.",
+          "example": "https://example.com/onboarding.json"
         }
       },
       "required": [
