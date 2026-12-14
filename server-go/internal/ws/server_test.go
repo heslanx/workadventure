@@ -354,6 +354,48 @@ func TestAResumeRightAfterANormalCloseIsRefused(t *testing.T) {
 	}
 }
 
+// A resume that comes while the first socket of its session is being set up either takes the session over, with its
+// frames, or is refused: it is never left with a reader and nothing to read. Stress: the window is microseconds.
+func TestAResumeDuringTheSessionsStartIsNeverLeftSilent(t *testing.T) {
+	h := newHarness(t)
+	token, _ := h.auth.Create(auth.Token{Identifier: "alice"})
+	base := strings.Replace(h.http.URL, "http", "ws", 1) + "/ws/room?"
+	dial := func(q url.Values) (*websocket.Conn, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		c, _, err := websocket.Dial(ctx, base+q.Encode(), &websocket.DialOptions{Subprotocols: []string{token}}) //nolint:bodyclose // coder/websocket closes the handshake's body
+		return c, err
+	}
+	for i := range 400 {
+		q := url.Values{"roomId": {roomURL}, "version": {"test-version"}, "chatID": {""}, "roomName": {"r"}, "cameraState": {"false"},
+			"microphoneState": {"false"}, "tabId": {"tab"}, "characterTextureIds": {"male1"}, "connectionId": {"c-" + strconv.Itoa(i)}}
+		resume := url.Values{"lastReceivedNonce": {"0"}}
+		for k, v := range q {
+			resume[k] = v
+		}
+		first := make(chan *websocket.Conn, 1)
+		go func() {
+			c, _ := dial(q)
+			first <- c
+		}()
+		time.Sleep(time.Duration(i%20) * 25 * time.Microsecond) // spread the resume over the first socket's setup
+		r, err := dial(resume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_, _, err = r.Read(ctx)
+		cancel()
+		if err != nil && websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Errorf("resume %d: neither frames nor a refusal: %v", i, err)
+		}
+		_ = r.CloseNow()
+		if c := <-first; c != nil {
+			_ = c.CloseNow()
+		}
+	}
+}
+
 // acceptedConn returns both ends of a new WebSocket connection: the one a server accepted, and the client's.
 func acceptedConn(t *testing.T) (server, client *websocket.Conn) {
 	t.Helper()
