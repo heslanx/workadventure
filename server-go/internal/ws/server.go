@@ -14,10 +14,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
@@ -106,12 +108,12 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var last uint32
 	rejectNonce := uint32(1)
 	if raw := q.Get("lastReceivedNonce"); raw != "" {
-		n, err := strconv.ParseUint(raw, 10, 32)
-		if err != nil {
+		n, ok := parseNonce(raw)
+		if !ok {
 			srv.reject(w, r, token, 1, internalError(fmt.Sprintf("Parameter lastReceivedNonce: Expected nonnegative integer, received %s", raw)))
 			return
 		}
-		resuming, last = true, uint32(n)
+		resuming, last = true, n
 		// The fast path skips every check: only for the token and the room of a session still alive
 		// (canReplaceTransportWithoutUpgrade). A session being destroyed gets the checks, then the refusal below.
 		if s, ok := srv.retained.Get(q.Get("connectionId")); ok && !s.t.ending() && s.info.token == token && s.info.roomID == q.Get("roomId") {
@@ -221,6 +223,31 @@ func (srv *Server) reject(w http.ResponseWriter, r *http.Request, token string, 
 func internalError(details string) *pb.ServerToClientMessage {
 	return errorScreen(errorScreenData{Type: "error", Code: "internal_error", Title: "500 Internal Server Error",
 		Subtitle: "Something wrong happened while connecting!", Details: details})
+}
+
+var jsDecimal = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
+
+// parseNonce reads lastReceivedNonce as parseReconnectNonce does, with JavaScript's Number(): "41.0", "4.1e1" and
+// "0x29" are 41, a blank is 0. Anything else than an integer of 0..MaxUint32 (a nonce's range) is refused.
+func parseNonce(raw string) (uint32, bool) {
+	s := strings.TrimFunc(raw, func(r rune) bool { return r == '\uFEFF' || (unicode.IsSpace(r) && r != '\u0085') })
+	var f float64
+	switch {
+	case s == "":
+		return 0, true
+	case len(s) > 2 && s[0] == '0' && strings.ContainsRune("xXoObB", rune(s[1])):
+		base := map[byte]int{'x': 16, 'o': 8, 'b': 2}[s[1]|0x20]
+		n, err := strconv.ParseUint(s[2:], base, 32)
+		return uint32(n), err == nil
+	case jsDecimal.MatchString(s):
+		f, _ = strconv.ParseFloat(s, 64) // out of range: ±Inf, refused below
+	default:
+		return 0, false
+	}
+	if f != math.Trunc(f) || f < 0 || f > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(f), true
 }
 
 // validateQuery checks the query of /ws/room like the zod schema of IoSocketController.

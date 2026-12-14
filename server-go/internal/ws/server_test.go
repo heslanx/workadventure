@@ -395,6 +395,34 @@ func TestARefusedResumeNumbersItsErrorAfterTheClientsLastFrame(t *testing.T) {
 	}
 }
 
+// lastReceivedNonce reads as JavaScript's Number() reads it in parseReconnectNonce.
+func TestTheLastReceivedNonceReadsAsTheTSReadsIt(t *testing.T) {
+	for raw, want := range map[string]uint32{"41": 41, "41.0": 41, "4.1e1": 41, "0x29": 41, "0B101": 5, "0o7": 7, "+41": 41,
+		" 41\t": 41, "\u00a041\uFEFF": 41, "-0": 0, " ": 0, "1.": 1, "4294967295": 4294967295} {
+		if got, ok := parseNonce(raw); !ok || got != want {
+			t.Errorf("%q: got %d %v, want %d", raw, got, ok, want)
+		}
+	}
+	for _, raw := range []string{"41.5", "-1", "abc", "1e", "Infinity", "NaN", "0x", "-0x29", "1_000", "0x1_0", "4294967296", "1e999", "\u008541"} {
+		if got, ok := parseNonce(raw); ok {
+			t.Errorf("%q: got %d, want a refusal", raw, got)
+		}
+	}
+}
+
+// The admin refuses a resuming client: its error screen comes numbered after the client's last frame, "41.0" being 41.
+func TestAnAdminRefusalOfAResumeComesAfterTheClientsLastFrame(t *testing.T) {
+	h := newHarness(t)
+	h.srv.admin = bannedWorld{h.srv.admin}
+	token, _ := h.auth.Create(auth.Token{Identifier: "eve"})
+	eve := h.dialWithToken(token, "eve", "c-eve", url.Values{"lastReceivedNonce": {"41.0"}})
+	eve.lastReceived = 41 // recv checks that the error comes as nonce 42
+	direct, _, err := eve.recv(2 * time.Second)
+	if err != nil || direct[0].GetErrorScreenMessage().GetCode().GetValue() != "USER_BANNED" {
+		t.Fatalf("got %v %v", direct, err)
+	}
+}
+
 func TestClosingTheTabFreesTheRoom(t *testing.T) {
 	h := newHarness(t)
 	alice := h.dial("alice", "c-alice", nil)
