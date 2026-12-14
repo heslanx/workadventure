@@ -145,12 +145,6 @@ pub fn front_env(c: &Config) -> Value {
         _ => d,
     };
     let n = |k: &str, d: f64| s(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
-    // An unset BoolAsString, so that BYPASS_APP can fall back on BYPASS_PWA.
-    let opt_b = |k: &str| match s(k).as_deref() {
-        Some("true" | "1") => Some(true),
-        Some("false" | "0") => Some(false),
-        _ => None,
-    };
     let mut env = json!({
         "DEBUG_MODE": b("DEBUG_MODE", false),
         "PUSHER_URL": c.pusher_url,
@@ -217,11 +211,11 @@ pub fn front_env(c: &Config) -> Value {
         "DEFAULT_WOKA_NAME": raw("DEFAULT_WOKA_NAME").unwrap_or_default(),
         "DEFAULT_WOKA_TEXTURE": raw("DEFAULT_WOKA_TEXTURE").unwrap_or_default(),
         "SKIP_CAMERA_PAGE": b("SKIP_CAMERA_PAGE", false),
-        "BYPASS_APP": opt_b("BYPASS_APP").or_else(|| opt_b("BYPASS_PWA")).unwrap_or(false),
+        "BYPASS_APP": c.bypass_app,
         "PROVIDE_DEFAULT_WOKA_NAME": s("PROVIDE_DEFAULT_WOKA_NAME"),
         "PROVIDE_DEFAULT_WOKA_TEXTURE": s("PROVIDE_DEFAULT_WOKA_TEXTURE"),
         "ENABLE_TUTORIAL": b("ENABLE_TUTORIAL", true),
-        "ONBOARDING_START_DELAY": n("ONBOARDING_START_DELAY", 30.0),
+        "ONBOARDING_START_DELAY": c.onboarding_start_delay,
     });
     // JSON.stringify leaves undefined keys out; integral numbers print without ".0".
     let obj = env.as_object_mut().expect("object literal");

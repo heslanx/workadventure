@@ -57,6 +57,12 @@ pub struct Config {
     pub assets_url: Option<String>,
     pub assets_internal_url: Option<String>,
     pub start_room_url: String,
+    /// BYPASS_APP, or BYPASS_PWA when BYPASS_APP is unset, or false.
+    pub bypass_app: bool,
+    /// ONBOARDING_START_DELAY: seconds (digits only), 30 by default.
+    pub onboarding_start_delay: u64,
+    /// ONBOARDING_URL: an absolute URL or a path.
+    pub onboarding_url: Option<String>,
 
     /// Every variable, for the parts that pass values through untouched (the front configuration).
     pub raw: HashMap<String, String>,
@@ -98,6 +104,39 @@ impl Env {
         }
     }
 
+    /// `BoolAsString.optional()` that stays unset when absent: "" counts as set, and false (toBool).
+    pub fn optional_bool(&mut self, name: &str) -> Option<bool> {
+        match self.vars.get(name)?.as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" | "" => Some(false),
+            v => {
+                self.errors.push(format!("{name}: expected true or false, got {v:?}"));
+                None
+            }
+        }
+    }
+
+    /// Like `PositiveIntAsString`: digits only.
+    pub fn digits(&mut self, name: &str, default: u64) -> u64 {
+        match self.str(name) {
+            None => default,
+            Some(v) => v.bytes().all(|b| b.is_ascii_digit()).then(|| v.parse().ok()).flatten().unwrap_or_else(|| {
+                self.errors.push(format!("{name}: expected a positive integer, got {v:?}"));
+                default
+            }),
+        }
+    }
+
+    /// Like `AbsoluteOrRelativeUrl`: an absolute URL (WHATWG) or a path starting with `/`.
+    pub fn url_or_path(&mut self, name: &str) -> Option<String> {
+        let v = self.str(name)?;
+        if v.starts_with('/') || reqwest::Url::parse(&v).is_ok() {
+            return Some(v);
+        }
+        self.errors.push(format!("{name}: expected a URL or a path, got {v:?}"));
+        None
+    }
+
     /// Like `BoolAsString`: "true"/"1" and "false"/"0".
     pub fn bool(&mut self, name: &str, default: bool) -> bool {
         match self.str(name).as_deref() {
@@ -122,6 +161,7 @@ impl Config {
         let prometheus_port = env.number("PROMETHEUS_PORT", 0);
         let pusher_url = env.str("PUSHER_URL").unwrap_or_default();
         let assets_url = env.str("ASSETS_URL").map(|u| u.trim_end_matches('/').to_owned());
+        let (bypass_app, bypass_pwa) = (env.optional_bool("BYPASS_APP"), env.optional_bool("BYPASS_PWA"));
         let config = Config {
             http_port,
             prometheus_port: if prometheus_port == http_port { 0 } else { prometheus_port },
@@ -156,6 +196,9 @@ impl Config {
             start_room_url: env
                 .str("START_ROOM_URL")
                 .unwrap_or_else(|| "/_/global/maps.workadventu.re/starter/map.json".to_owned()),
+            bypass_app: bypass_app.or(bypass_pwa).unwrap_or(false),
+            onboarding_start_delay: env.digits("ONBOARDING_START_DELAY", 30),
+            onboarding_url: env.url_or_path("ONBOARDING_URL"),
             raw: env.vars.clone(),
         };
         if env.errors.is_empty() { Ok(config) } else { Err(env.errors) }
@@ -185,6 +228,32 @@ mod tests {
     fn invalid_values_are_all_reported() {
         let errors = Config::load(env(&[("PUSHER_HTTP_PORT", "abc"), ("DISABLE_ANONYMOUS", "yes")])).unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}"); // + missing SECRET_KEY
+    }
+
+    #[test]
+    fn the_app_and_onboarding_settings_are_read_as_the_pusher_reads_them() {
+        let load = |vars: &[(&str, &str)]| Config::load(env(&[&[("SECRET_KEY", "s")][..], vars].concat()));
+        let c = load(&[]).unwrap();
+        assert_eq!((c.bypass_app, c.onboarding_start_delay, c.onboarding_url), (false, 30, None));
+        // BYPASS_APP ?? BYPASS_PWA ?? false, where an empty BYPASS_APP is false, not unset.
+        for (app, pwa, expected) in [(None, "true", true), (Some(""), "true", false), (Some("1"), "false", true)] {
+            let vars: Vec<_> = app.map(|a| ("BYPASS_APP", a)).into_iter().chain([("BYPASS_PWA", pwa)]).collect();
+            assert_eq!(load(&vars).unwrap().bypass_app, expected, "{vars:?}");
+        }
+        let c = load(&[("ONBOARDING_START_DELAY", "5"), ("ONBOARDING_URL", "/onboarding.json")]).unwrap();
+        assert_eq!((c.onboarding_start_delay, c.onboarding_url.as_deref()), (5, Some("/onboarding.json")));
+        let c = load(&[("ONBOARDING_START_DELAY", ""), ("ONBOARDING_URL", "https://cdn.test/o.json")]).unwrap();
+        assert_eq!((c.onboarding_start_delay, c.onboarding_url.as_deref()), (30, Some("https://cdn.test/o.json")));
+        // What the pusher refuses at startup.
+        for (k, v) in [
+            ("BYPASS_APP", "yes"),
+            ("BYPASS_PWA", "no"),
+            ("ONBOARDING_START_DELAY", "1.5"),
+            ("ONBOARDING_START_DELAY", "-1"),
+            ("ONBOARDING_URL", "cdn.test/o.json"),
+        ] {
+            assert_eq!(load(&[(k, v)]).unwrap_err().len(), 1, "{k}={v}");
+        }
     }
 
     #[test]
