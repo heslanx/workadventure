@@ -52,6 +52,13 @@ fn error_without_access_token(mut error: reqwest::Error) -> String {
     error.to_string()
 }
 
+/// `text` without the user's access token, as sent or as the query encodes it: an admin may echo it back.
+fn redact(text: String, token: Option<&str>) -> String {
+    let Some(token) = token.filter(|t| !t.is_empty()) else { return text };
+    let encoded: String = form_urlencoded::byte_serialize(token.as_bytes()).collect();
+    text.replace(token, "[redacted]").replace(&encoded, "[redacted]")
+}
+
 /// Who asks A3 (fetchMemberDataByUuid).
 pub struct RoomAccess<'a> {
     pub user_identifier: &'a str,
@@ -144,7 +151,8 @@ impl AdminApi {
             // As the pusher tries them: map details, then a redirection, then an error.
             Ok(v) if fits::<MapDetailsData>(&v) || fits::<RoomRedirect>(&v) || fits::<ErrorApiData>(&v) => v,
             Ok(v) => {
-                tracing::error!(details = %v, "unexpected answer of the admin to /api/map");
+                let details = redact(v.to_string(), user.and_then(|(_, token)| token));
+                tracing::error!(%details, "unexpected answer of the admin to /api/map");
                 error_data(
                     "MAP_VALIDATION",
                     "Invalid answer from the admin",
@@ -182,7 +190,8 @@ impl AdminApi {
         match Self::json(builder).await {
             Ok(v) if fits::<crate::admin_types::RoomAccess>(&v) => v,
             Ok(v) => {
-                tracing::error!(details = %v, "unexpected answer of the admin to /api/room/access");
+                let details = redact(v.to_string(), a.access_token);
+                tracing::error!(%details, "unexpected answer of the admin to /api/room/access");
                 error_data(
                     "ROOM_ACCESS_VALIDATION",
                     "Invalid answer from the admin",
@@ -483,5 +492,53 @@ mod tests {
         let unreachable_admin = AdminApi::with(&closed_base, "test", json!({}), reqwest::Client::new());
         let err = unreachable_admin.room_api_authorize("valid-key", "https://play.test/room").await.unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_answer_is_logged_without_the_users_access_token() {
+        // An admin that echoes the query it got (where the token is encoded) in an answer of the wrong shape.
+        let app = axum::Router::new()
+            .fallback(|uri: axum::http::Uri| async move { axum::Json(json!({"echo": uri.to_string()})) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(axum::serve(listener, app).into_future());
+
+        struct Capture(Arc<parking_lot::Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let logs = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = logs.clone();
+        let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || Capture(sink.clone())).finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+
+        let admin = AdminApi::with(&base, "admin-token", json!({}), reqwest::Client::new());
+        let play_uri = "http://play.test/_/global/maps.test/m.json";
+        let map = admin.map_details(play_uri, Some(("u", Some("user-secret/+="))), None).await;
+        let access = admin
+            .room_access(RoomAccess {
+                user_identifier: "u",
+                play_uri,
+                ip_address: "",
+                character_texture_ids: &[],
+                companion_texture_id: None,
+                access_token: Some("user-secret/+="),
+                chat_id: None,
+                locale: None,
+            })
+            .await;
+        assert_eq!(
+            (map["code"].as_str(), access["code"].as_str()),
+            (Some("MAP_VALIDATION"), Some("ROOM_ACCESS_VALIDATION"))
+        );
+        let logs = String::from_utf8(logs.lock().clone()).unwrap();
+        assert!(logs.contains("/api/map?") && logs.contains("/api/room/access?"), "{logs}");
+        assert!(!logs.contains("user-secret"), "{logs}");
     }
 }
