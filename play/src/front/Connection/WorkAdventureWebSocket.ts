@@ -56,6 +56,8 @@ export class WorkAdventureWebSocket {
         this.socket = this.createSocket();
     }
 
+    public onTransportInterrupted?: (event: CloseEvent) => void;
+
     public isOpen(): boolean {
         return this.socket.readyState === WebSocket.OPEN;
     }
@@ -123,6 +125,7 @@ export class WorkAdventureWebSocket {
         this.detachSocketListeners(this.socket);
 
         if (!this.manuallyClosed && this.shouldReconnect(event)) {
+            this.onTransportInterrupted?.(event);
             this.reconnectAttempted = true;
             this.reconnectAttempt += 1;
             this.reconnectStartedAt ??= Date.now();

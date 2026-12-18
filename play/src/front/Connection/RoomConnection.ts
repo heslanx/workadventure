@@ -222,6 +222,17 @@ export class RoomConnection implements RoomConnection {
     public readonly areaPropertyVariableMessageStream = this._areaPropertyVariableMessageStream.asObservable();
     private readonly _entityMessageStream = new Subject<EntityMessageTsProto>();
     public readonly entityMessageStream = this._entityMessageStream.asObservable();
+    public onMapEditInterrupted?: (reason: string) => void;
+    public onMapEditResumed?: () => void;
+    private mapEditInterrupted = false;
+    private mapEditConnectionClosed = false;
+    public prepareMapEdit?: (command: EditMapCommandMessage) => EditMapCommandMessage;
+    public mapEditDisconnectReason = "Connection closed before map edit acknowledgement";
+
+    public replayMapEdit(command: EditMapCommandMessage) {
+        this.deliver({ message: { $case: "editMapCommandMessage", editMapCommandMessage: command } });
+    }
+
     private readonly _editMapCommandMessageStream = new Subject<EditMapCommandMessage>();
     public readonly editMapCommandMessageStream = this._editMapCommandMessageStream.asObservable();
     private readonly _playerDetailsUpdatedMessageStream = new Subject<PlayerDetailsUpdatedMessageTsProto>();
@@ -345,7 +356,17 @@ export class RoomConnection implements RoomConnection {
         // below already said.
         this.websocketReconnectingStream = this.socket.reconnectingStream;
 
+        this.socket.onTransportInterrupted = (event) => {
+            this.mapEditInterrupted = true;
+            this.mapEditDisconnectReason =
+                event.reason || `Connection closed before map edit acknowledgement (WebSocket ${event.code})`;
+            this.onMapEditInterrupted?.(this.mapEditDisconnectReason);
+        };
         this.socket.onopen = () => {
+            if (this.mapEditInterrupted) {
+                this.mapEditInterrupted = false;
+                this.onMapEditResumed?.();
+            }
             console.info("Socket has been opened");
             this.resetPingTimeout();
         };
@@ -634,7 +655,7 @@ export class RoomConnection implements RoomConnection {
                     this.isRoomJoined = true;
 
                     for (const event of this.eventBeforeRoomJoinedQueue) {
-                        this.send(event);
+                        this.deliver(event);
                     }
                     this.eventBeforeRoomJoinedQueue = [];
 
@@ -844,6 +865,8 @@ export class RoomConnection implements RoomConnection {
                 data: { code: event.code, reason: event.reason, wasClean: event.wasClean },
             });
         }
+        this.mapEditDisconnectReason =
+            event.reason || `Connection closed before map edit acknowledgement (WebSocket ${event.code})`;
         this.cleanupConnection(event.code === 1000);
     };
 
@@ -853,6 +876,7 @@ export class RoomConnection implements RoomConnection {
     };
 
     private cleanupConnection(isNormalClosure: boolean) {
+        this.mapEditConnectionClosed = true;
         // closeConnection() gets no close event back from WorkAdventureWebSocket: stop the ping timer here, or it
         // fires on the closed connection 100 s later.
         clearTimeout(this.timeout);
@@ -2323,6 +2347,19 @@ export class RoomConnection implements RoomConnection {
 
     // "force" bypasses pre-join queuing for messages that must be sent before the room is joined (e.g. joinRoomFrontMessage).
     private send(message: ClientToServerMessageTsProto, force: boolean = false): void {
+        if (message.message?.$case === "editMapCommandMessage" && this.prepareMapEdit) {
+            message.message.editMapCommandMessage = this.prepareMapEdit(message.message.editMapCommandMessage);
+        }
+        this.deliver(message, force);
+    }
+
+    private deliver(message: ClientToServerMessageTsProto, force = false): void {
+        if (
+            message.message?.$case === "editMapCommandMessage" &&
+            (this.mapEditInterrupted || this.mapEditConnectionClosed || this._closed)
+        ) {
+            throw new Error(this.mapEditDisconnectReason);
+        }
         if (this._closed) {
             console.warn("Trying to send a message to the server, but the connection is closed. Message: ", message);
             return;

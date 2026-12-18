@@ -2155,7 +2155,7 @@ export class GameScene extends DirtyScene {
                 this.activatablesManager = new ActivatablesManager(this.CurrentPlayer);
                 this.cameraManager.startFollowPlayer(this.CurrentPlayer, 0);
 
-                this.mapEditorModeManager?.subscribeToRoomConnection(this.connection);
+                this.mapEditorModeManager?.subscribeToRoomConnection(this.connection, commandsToApply);
 
                 this.enterLeaveScriptingService = new EnterLeaveScriptingService(this.gameMapFrontWrapper, this);
 

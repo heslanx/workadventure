@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { get } from "svelte/store";
 import { Subject } from "rxjs";
 import type { EditMapCommandMessage } from "@workadventure/messages";
 import type { RoomConnection } from "../../../Connection/RoomConnection";
 import { MapEditorModeManager } from "./MapEditorModeManager";
+import { recoveryAlert } from "./MapEditorRecovery";
 import type { FrontCommand } from "./Commands/FrontCommand";
 
 vi.mock("../../../Stores/MapEditorStore", () => ({}));
@@ -55,9 +57,11 @@ function setup() {
         warn.mockClear();
         messages.next({
             id: sent[0],
-            editMapMessage: { message: { $case: "errorCommandMessage", errorCommandMessage: { reason: "Rejected" } } },
+            editMapMessage: {
+                message: { $case: "errorCommandMessage", errorCommandMessage: { reason: "Hook refused this area" } },
+            },
         });
-        await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(warn).toHaveBeenCalledWith("Hook refused this area"));
     }
 
     let value = 0;
@@ -78,6 +82,46 @@ function setup() {
 }
 
 describe("pending map editor commands", () => {
+    it("recovers an offline edit after rolling back the optimistic map", async () => {
+        const { manager, command, value } = setup();
+        const messages = new Subject<EditMapCommandMessage>();
+        const replayMapEdit = vi.fn();
+        const connection = {
+            editMapCommandMessageStream: messages.asObservable(),
+            replayMapEdit,
+            onCleanup: vi.fn(),
+        } as unknown as RoomConnection;
+        Object.assign(manager["scene"], { connection, wamUrlFile: "https://maps.test/recovery.wam" });
+        const storage = new Map<string, string>();
+        vi.stubGlobal("localStorage", {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+            removeItem: (key: string) => storage.delete(key),
+        });
+        try {
+            manager.subscribeToRoomConnection(connection);
+            const edit = {
+                id: command.commandId,
+                editMapMessage: { message: { $case: "deleteEntityMessage", deleteEntityMessage: { id: "desk" } } },
+            } as const;
+            command.emitEvent = () => {
+                connection.prepareMapEdit?.(edit);
+            };
+            await manager.executeCommand(command);
+            expect(value()).toBe(1);
+            connection.onMapEditInterrupted?.("Wi-Fi interrupted");
+            await vi.waitFor(() => expect(value()).toBe(0));
+            expect(get(recoveryAlert)?.reason).toBe("Wi-Fi interrupted");
+            expect(storage.size).toBe(1);
+            connection.onMapEditResumed?.();
+            expect(replayMapEdit).not.toHaveBeenCalled();
+            messages.next(edit);
+            await vi.waitFor(() => expect(storage.size).toBe(0));
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("removes a rejected execute and restores its redo tail", async () => {
         const { manager, command, acknowledge, reject, setValue, value } = setup();
         await manager.executeCommand(command);
