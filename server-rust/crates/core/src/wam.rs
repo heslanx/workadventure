@@ -314,7 +314,7 @@ impl Wam {
             }
             Edit::ModifyArea { id, fields, properties } => {
                 let Some(current) = self.areas().iter().find(|a| a["id"] == id.as_str()) else {
-                    return Ok(());
+                    return if editor.can_edit { Ok(()) } else { refused() };
                 };
                 if editor.can_edit || is_claim(current, fields, properties.as_deref(), editor.uuid) {
                     Ok(())

@@ -114,9 +114,10 @@ impl RoomVariables {
         self.defs.as_ref()?.get(name)?.readable_by.as_deref()
     }
 
-    /// The map was read again: the new definitions, and the current values of the variables still in it.
+    /// Keep the last definitions on a failed read; otherwise retain values for variables still defined.
     pub fn reload(&mut self, defs: Option<Vec<VariableDef>>) {
-        let mut fresh = Self::new(defs);
+        let Some(defs) = defs else { return };
+        let mut fresh = Self::new(Some(defs));
         for (name, value) in std::mem::take(&mut self.values) {
             if fresh.defs.as_ref().is_none_or(|d| d.contains_key(&name)) {
                 fresh.values.insert(name, value);
@@ -217,6 +218,19 @@ mod tests {
         assert_eq!(v.set("x", "1", alice), Ok(Some(Changed { readable_by: None, persist: false })));
         v.restore([("y".into(), "2".into())]);
         assert_eq!(v.readable(&[]), vec![("x".into(), "1".into())]);
+    }
+
+    #[test]
+    fn failed_reload_keeps_variable_values_and_access_restrictions() {
+        let mut v = RoomVariables::new(Some(from_tmj(&map())));
+        v.set("secret", "\"private\"", Writer::RoomApi).unwrap();
+        v.reload(None);
+
+        assert!(v.has_map());
+        assert!(!v.readable(&[]).iter().any(|(name, _)| name == "secret"));
+        assert!(v.readable(&["vip".into()]).iter().any(|(name, value)| name == "secret" && value == "\"private\""));
+        assert!(v.set("doorOpen", "false", Writer::User { name: "Alice", tags: &[] }).is_err());
+        assert!(v.set("unknown", "1", Writer::RoomApi).is_err());
     }
 
     #[test]

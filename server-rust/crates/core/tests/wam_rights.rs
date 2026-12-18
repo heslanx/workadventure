@@ -59,6 +59,19 @@ fn authorize_keeps_the_apply_refusal_without_mutating_the_wam() {
 }
 
 #[test]
+fn a_non_editor_cannot_modify_a_missing_area() {
+    let mut w = office();
+    let before = doc(&w);
+    let visitor = Editor { uuid: "vera", tags: &[], can_edit: false };
+    let edit = || Edit::ModifyArea { id: "missing".into(), fields: Map::new(), properties: None };
+
+    assert!(w.authorize(&edit(), visitor).is_err());
+    assert!(w.apply("c1", edit(), visitor).is_err());
+    assert_eq!(doc(&w), before);
+    assert!(w.apply("c2", edit(), ADMIN).is_ok());
+}
+
+#[test]
 fn a_member_with_the_write_tag_builds_inside_the_restricted_area_only() {
     let mut w = office();
     let builder_tags = ["builder".to_owned()];
