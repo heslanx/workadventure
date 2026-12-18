@@ -408,7 +408,9 @@ impl Timed {
                         );
                         continue;
                     }
-                    if e.event_id.len() <= 255 && client_time(e.client_event_time_ms).is_some() {
+                    if (1..=255).contains(&e.event_id.encode_utf16().count())
+                        && client_time(e.client_event_time_ms).is_some()
+                    {
                         a.enqueue_opt(ctx.envelope(name, &e.source, e.client_event_time_ms, e.event_id, properties));
                     }
                 }
@@ -662,6 +664,22 @@ mod tests {
 
         let (_, timed) = report(vec![open("meeting.ended", json!({ "meetingKind": "stadium" }))]);
         assert!(timed.open.is_empty(), "the open properties of a timed event are checked too");
+    }
+
+    #[test]
+    fn event_ids_follow_the_catalog_utf16_length_bounds() {
+        for (id, accepted) in [
+            (String::new(), false),
+            ("é".repeat(128), true),
+            ("😀".repeat(127), true),
+            ("😀".repeat(128), false),
+            ("x".repeat(256), false),
+        ] {
+            let mut event = reported("room.visited", "front", json!({ "roomId": "r", "roomGroup": null }));
+            event.event_id = id.clone();
+            let (a, _) = report(vec![event]);
+            assert_eq!(a.len() == 1, accepted, "unexpected result for event ID {id:?}");
+        }
     }
 
     #[test]
