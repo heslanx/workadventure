@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "حُفظت المسودة على هذا الجهاز.",
+        draftTransient: "حُفظت المسودة على هذا الجهاز. ستُعاد المحاولة عند الاتصال مجددًا.",
+        draftPermission: "المسودة محفوظة على هذا الجهاز. يتطلب التعديل إذنًا.",
+        draftStorageError: "خطأ في التخزين المحلي:",
+        draftExport: "تنزيل المسودة",
+        draftRetry: "إعادة المحاولة",
+        draftDiscard: "تجاهل المسودة",
+        draftDismiss: "إغلاق",
         refreshPrompt: "تم اكتشاف إصدار جديد من الخريطة. يتطلب التحديث", // Neue Version der Karte erkannt. Aktualisierung erforderlich
         deletePrompt: "تم حذف هذه الخريطة",
         deletePromptSubtitle: "تم قطع اتصالك بهذه الغرفة.",

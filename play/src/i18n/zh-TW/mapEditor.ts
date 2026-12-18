@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "草稿已儲存在此裝置上。",
+        draftTransient: "草稿已儲存，重新連線後會自動重試。",
+        draftPermission: "草稿已保存在此裝置上。編輯需要相應權限。",
+        draftStorageError: "本機儲存錯誤：",
+        draftExport: "下載草稿",
+        draftRetry: "重試",
+        draftDiscard: "捨棄草稿",
+        draftDismiss: "關閉",
         refreshPrompt: "偵測到新版本的地圖。需要重新整理",
         deletePrompt: "此地圖已被刪除",
         deletePromptSubtitle: "你已與此房間中斷連線。",

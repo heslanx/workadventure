@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Đã lưu bản nháp trên thiết bị này.",
+        draftTransient: "Đã lưu bản nháp. Hệ thống sẽ thử lại khi kết nối lại.",
+        draftPermission: "Đã giữ bản nháp trên thiết bị này. Bạn cần có quyền để chỉnh sửa.",
+        draftStorageError: "Lỗi lưu trữ cục bộ:",
+        draftExport: "Tải bản nháp xuống",
+        draftRetry: "Thử lại",
+        draftDiscard: "Bỏ bản nháp",
+        draftDismiss: "Đóng",
         refreshPrompt: "Phát hiện phiên bản bản đồ mới. Cần tải lại",
         deletePrompt: "Bản đồ này đã bị xóa",
         deletePromptSubtitle: "Bạn đã bị ngắt kết nối khỏi phòng này.",

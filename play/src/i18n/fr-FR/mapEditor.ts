@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Brouillon enregistré sur cet appareil.",
+        draftTransient: "Brouillon enregistré. Un nouvel essai aura lieu à la reconnexion.",
+        draftPermission: "Brouillon conservé sur cet appareil. Une autorisation est nécessaire pour modifier la carte.",
+        draftStorageError: "Erreur de stockage local :",
+        draftExport: "Télécharger le brouillon",
+        draftRetry: "Réessayer",
+        draftDiscard: "Supprimer le brouillon",
+        draftDismiss: "Fermer",
         refreshPrompt: "Nouvelle version de la carte détectée. Actualisation nécessaire",
         deletePrompt: "Cette carte a été supprimée",
         deletePromptSubtitle: "Vous avez été déconnecté de cette salle.",

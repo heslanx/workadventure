@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "下書きをこの端末に保存しました。",
+        draftTransient: "下書きをこの端末に保存しました。再接続時に再試行します。",
+        draftPermission: "下書きはこの端末に保存されています。編集には権限が必要です。",
+        draftStorageError: "ローカルストレージのエラー：",
+        draftExport: "下書きをダウンロード",
+        draftRetry: "再試行",
+        draftDiscard: "下書きを破棄",
+        draftDismiss: "閉じる",
         refreshPrompt: "新しいバージョンの地図が検出されました。更新してください。",
         deletePrompt: "このマップは削除されました",
         deletePromptSubtitle: "このルームから切断されました。",

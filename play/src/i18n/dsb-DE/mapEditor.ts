@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Nacerjenje jo se na toś tom rěźe składowało.",
+        draftTransient: "Nacerjenje jo lokalnje składowane. Pó nowem zwězowanju se znowego pósćelo.",
+        draftPermission: "Nacerjenje jo lokalnje składowane. Za wobźěłowanje trjebaśo pšawo.",
+        draftStorageError: "Zmólka pśi lokalnem składowanju:",
+        draftExport: "Nacerjenje ześěgnuś",
+        draftRetry: "Hyšći raz wopytaś",
+        draftDiscard: "Nacerjenje zachyśiś",
+        draftDismiss: "Zacyniś",
         refreshPrompt: "Nowa wersija kórty jo se namakała. Aktualizacija jo trěbna",
         deletePrompt: "Toś ta kórta jo se wulašowała",
         deletePromptSubtitle: "Sy se wót togo rumoja źělił.",

@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Naćisk je so na tutym graće składował.",
+        draftTransient: "Naćisk je lokalnje składowany. Po nowym zwjazanju so zaso pósćele.",
+        draftPermission: "Naćisk je lokalnje składowany. Za wobdźěłanje trjebaće prawo.",
+        draftStorageError: "Zmylk při lokalnym składowanju:",
+        draftExport: "Naćisk sćahnyć",
+        draftRetry: "Hišće raz spytać",
+        draftDiscard: "Naćisk zaćisnyć",
+        draftDismiss: "Začinić",
         refreshPrompt: "Nowa wersija karty so namakała. Aktualizacija je trěbna",
         deletePrompt: "Tuta karta bu zhašana",
         deletePromptSubtitle: "Zwisk z tutym rumnosću je so přetorhnył.",

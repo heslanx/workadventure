@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Entwurf auf diesem Gerät gespeichert.",
+        draftTransient: "Entwurf lokal gespeichert. Beim Wiederverbinden wird er erneut gesendet.",
+        draftPermission: "Entwurf lokal gespeichert. Zum Bearbeiten ist eine Berechtigung erforderlich.",
+        draftStorageError: "Fehler beim lokalen Speichern:",
+        draftExport: "Entwurf herunterladen",
+        draftRetry: "Erneut versuchen",
+        draftDiscard: "Entwurf verwerfen",
+        draftDismiss: "Schließen",
         refreshPrompt: "Neue Version der Karte erkannt. Aktualisierung erforderlich",
         deletePrompt: "Diese Karte wurde gelöscht",
         deletePromptSubtitle: "Du wurdest von diesem Raum getrennt.",

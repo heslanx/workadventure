@@ -2,6 +2,15 @@ import type { BaseTranslation } from "../i18n-types";
 
 const mapEditor: BaseTranslation = {
     map: {
+        draftSaved: "Draft saved on this device.",
+        draftTransient: "Draft saved on this device. It will retry on reconnect.",
+        draftPermission: "Draft kept on this device. Editing requires permission.",
+        draftStorageError: "Local storage error:",
+        draftExport: "Download draft",
+        draftRetry: "Retry",
+        draftDiscard: "Discard draft",
+        draftDismiss: "Dismiss",
+
         refreshPrompt: "New version of map detected. Refresh needed",
         deletePrompt: "This map has been deleted",
         deletePromptSubtitle: "You have been disconnected from this room.",

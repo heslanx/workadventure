@@ -3,6 +3,14 @@ import type { DeepPartial } from "../DeepPartial";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Concept opgeslagen op dit apparaat.",
+        draftTransient: "Concept opgeslagen. Zodra de verbinding is hersteld, wordt het opnieuw geprobeerd.",
+        draftPermission: "Concept bewaard op dit apparaat. Bewerken vereist toestemming.",
+        draftStorageError: "Fout bij lokaal opslaan:",
+        draftExport: "Concept downloaden",
+        draftRetry: "Opnieuw proberen",
+        draftDiscard: "Concept verwijderen",
+        draftDismiss: "Sluiten",
         refreshPrompt: "Nieuwe versie van de kaart gedetecteerd. Vernieuwing nodig",
         deletePrompt: "Deze kaart is verwijderd",
         deletePromptSubtitle: "Je bent losgekoppeld van deze ruimte.",

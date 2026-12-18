@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "이 기기에 초안을 저장했습니다.",
+        draftTransient: "초안을 저장했습니다. 다시 연결되면 재시도합니다.",
+        draftPermission: "이 기기에 초안을 보관했습니다. 편집하려면 권한이 필요합니다.",
+        draftStorageError: "로컬 저장소 오류:",
+        draftExport: "초안 다운로드",
+        draftRetry: "다시 시도",
+        draftDiscard: "초안 삭제",
+        draftDismiss: "닫기",
         refreshPrompt: "새 버전의 지도가 감지되었습니다. 새로고침이 필요합니다",
         deletePrompt: "이 지도는 삭제되었습니다",
         deletePromptSubtitle: "이 방에서 연결이 끊어졌습니다.",

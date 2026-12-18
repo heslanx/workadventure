@@ -3,6 +3,14 @@ import type { Translation } from "../i18n-types";
 
 const mapEditor: DeepPartial<Translation["mapEditor"]> = {
     map: {
+        draftSaved: "Esborrany desat en aquest dispositiu.",
+        draftTransient: "Esborrany desat. Es tornarà a intentar quan es restableixi la connexió.",
+        draftPermission: "Esborrany desat en aquest dispositiu. Cal permís per editar.",
+        draftStorageError: "Error d’emmagatzematge local:",
+        draftExport: "Baixa l’esborrany",
+        draftRetry: "Torna-ho a provar",
+        draftDiscard: "Descarta l’esborrany",
+        draftDismiss: "Tanca",
         refreshPrompt: "S'ha detectat una nova versió del mapa. Cal actualitzar",
         deletePrompt: "Aquest mapa s'ha suprimit",
         deletePromptSubtitle: "Se t'ha desconnectat d'aquesta sala.",
