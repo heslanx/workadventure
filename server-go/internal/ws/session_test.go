@@ -68,16 +68,18 @@ func TestTheMeetingRoomTagModeratesTheMeeting(t *testing.T) {
 	chairID, bobID := chair.joinSpace(1, space), bob.joinSpace(1, space)
 	assertModeration(t, chair, bob, space, chairID, bobID)
 
-	// In another space, the tag is nobody's moderator.
-	chairID, bobID = chair.joinSpace(2, "elsewhere"), bob.joinSpace(2, "elsewhere")
-	chair.privateEvent("elsewhere", bobID, &pb.PrivateSpaceEvent{Event: &pb.PrivateSpaceEvent_MuteAudio{MuteAudio: &pb.MuteAudioPrivateMessage{Force: true}}})
-	bob.waitFor("the chair's request", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
-		m := s.GetPrivateEvent().GetSpaceEvent().GetMuteAudio()
-		if m != nil && m.GetForce() {
-			t.Fatal("the chair forced a mute outside its meeting room")
-		}
-		return m != nil && s.GetPrivateEvent().GetSender().GetSpaceUserId() == chairID
-	})
+	// Neither an unrelated space nor a dotted name ending in the meeting slug inherits the tag.
+	for i, other := range []string{"elsewhere", "other." + space} {
+		chairID, bobID = chair.joinSpace(int32(i+2), other), bob.joinSpace(int32(i+2), other)
+		chair.privateEvent(other, bobID, &pb.PrivateSpaceEvent{Event: &pb.PrivateSpaceEvent_MuteAudio{MuteAudio: &pb.MuteAudioPrivateMessage{Force: true}}})
+		bob.waitFor("the chair's request", func(_ *pb.ServerToClientMessage, s *pb.SubMessage) bool {
+			m := s.GetPrivateEvent().GetSpaceEvent().GetMuteAudio()
+			if m != nil && m.GetForce() {
+				t.Fatalf("the chair forced a mute outside its meeting room: %s", other)
+			}
+			return m != nil && s.GetPrivateEvent().GetSender().GetSpaceUserId() == chairID
+		})
+	}
 }
 
 // assertModeration checks that bob's kick off and mute of everybody are dropped and his mute is only a request,

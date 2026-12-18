@@ -237,6 +237,20 @@ func TestBroadcastModerationRequiresWAMRightsOrSpeakerAreaOccupancy(t *testing.T
 	host.waitFor("megaphone host accepted", func(m *pb.ServerToClientMessage, _ *pb.SubMessage) bool {
 		return m.GetAnswerMessage().GetId() == 13 && m.GetAnswerMessage().GetError() == nil
 	})
+
+	// Broadcast hosting permits floor control, not participant moderation.
+	host.privateEvent(roomMega, megaGuestID, &pb.PrivateSpaceEvent{Event: &pb.PrivateSpaceEvent_KickOffUser{KickOffUser: &pb.KickOffUserPrivateMessage{}}})
+	host.privateEvent(roomMega, megaGuestID, &pb.PrivateSpaceEvent{Event: &pb.PrivateSpaceEvent_MuteAudio{MuteAudio: &pb.MuteAudioPrivateMessage{Force: true}}})
+	guest.waitFor("host mute request", func(_ *pb.ServerToClientMessage, sub *pb.SubMessage) bool {
+		if sub.GetPrivateEvent().GetSpaceEvent().GetKickOffUser() != nil {
+			t.Fatal("broadcast hosting granted kick rights")
+		}
+		mute := sub.GetPrivateEvent().GetSpaceEvent().GetMuteAudio()
+		if mute != nil && mute.GetForce() {
+			t.Fatal("broadcast hosting granted forced mute rights")
+		}
+		return mute != nil
+	})
 }
 
 func moveClient(c *client, x, y int32) {

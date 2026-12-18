@@ -295,25 +295,32 @@ type wamModerationDoc struct {
 	} `json:"entities"`
 }
 
-// canModerate says whether the session moderates space local: admins moderate every space, meeting rooms can name
-// livekitRoomAdminTag, and broadcast hosts gain moderation from WAM megaphone rights or standing in a matching
-// speakerMegaphone area (verified against room coordinates, never client-reported megaphoneState).
+// canModerate permits admins and the configured meeting-room moderator to moderate participants.
 func (s *Session) canModerate(local string) bool {
 	if s.isAdmin() {
 		return true
 	}
-	spaceName := local[strings.LastIndex(local, ".")+1:]
 	doc, ok := s.readWAMModerationDoc()
 	if !ok {
 		return false
 	}
-	if tag := livekitAdminTagFromDoc(&doc, spaceName, s.info.roomID); tag != "" && slices.Contains(s.info.member.Tags, tag) {
+	tag := livekitAdminTagFromDoc(&doc, local, s.info.roomID)
+	return tag != "" && slices.Contains(s.info.member.Tags, tag)
+}
+
+// Broadcast hosts may manage the floor without gaining participant moderation rights.
+func (s *Session) canModerateState(local string) bool {
+	if s.canModerate(local) {
 		return true
 	}
-	if s.canHostRoomMegaphone(&doc, spaceName) {
+	doc, ok := s.readWAMModerationDoc()
+	if !ok {
+		return false
+	}
+	if s.canHostRoomMegaphone(&doc, local) {
 		return true
 	}
-	if speakerAreas := speakerMegaphoneAreaIDs(&doc, spaceName); len(speakerAreas) > 0 && s.room != nil {
+	if speakerAreas := speakerMegaphoneAreaIDs(&doc, local); len(speakerAreas) > 0 && s.room != nil {
 		inside, err := s.room.UserInAnyArea(s.ctx, s, speakerAreas)
 		return err == nil && inside
 	}

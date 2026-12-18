@@ -359,7 +359,7 @@ func (s *Session) spaceStateQuery(id int32, q *pb.SpaceStateQueryFrontToPusher) 
 			return
 		}
 	}
-	canModerate := core.NeedsModeration(query) && s.canModerate(q.GetSpaceName())
+	canModerate := core.NeedsModeration(query) && s.canModerateState(q.GetSpaceName())
 	metrics.Ignore("space.Query", space.Query(s.ctx, s.spaceUserID(), query, canModerate, func(err error) {
 		if err != nil {
 			s.answerError(id, err.Error())
