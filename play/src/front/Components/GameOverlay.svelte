@@ -21,6 +21,7 @@
     import SelectCompanionScene from "./SelectCompanion/SelectCompanionScene.svelte";
     import ErrorScreen from "./UI/ErrorScreen.svelte";
     import DuplicateUserConnectedModal from "./UI/DuplicateUserConnectedModal.svelte";
+    import MapEditorRecoveryAlert from "./MapEditor/MapEditorRecoveryAlert.svelte";
     import MapEditor from "./MapEditor/MapEditor.svelte";
     import RefreshPrompt from "./RefreshPrompt.svelte";
     import MapDeletedPrompt from "./MapDeletedPrompt.svelte";
@@ -82,6 +83,7 @@
 {:else if $mapDeletedPromptStore}
     <MapDeletedPrompt />
 {:else if $gameSceneIsLoadedStore && !$loaderVisibleStore}
+    <MapEditorRecoveryAlert />
     {#if $refreshPromptStore}
         <RefreshPrompt />
     {/if}

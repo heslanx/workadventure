@@ -1,8 +1,6 @@
 <script lang="ts">
     import { fly } from "svelte/transition";
     import { onMount } from "svelte";
-    import LL from "../../../i18n/i18n-svelte";
-    import { recoveryAlert } from "../../Phaser/Game/MapEditor/MapEditorRecovery";
     import { EditorToolName } from "../../Phaser/Game/MapEditor/MapEditorModeManager";
     import { mapEditorSelectedToolStore, mapEditorVisibilityStore } from "../../Stores/MapEditorStore";
     import Explorer from "../Exploration/Explorer.svelte";
@@ -26,16 +24,6 @@
             : 0,
     );
 
-    function downloadDraft() {
-        if (!$recoveryAlert) return;
-        const url = URL.createObjectURL($recoveryAlert.exportDraft());
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "map-editor-draft.json";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
     function onResize(width: number) {
         mapEditorSideBarWidthStore.set(width);
     }
@@ -49,43 +37,6 @@
         mapEditor.style.width = `${width}px`;
     });
 </script>
-
-{#if $recoveryAlert}
-    <aside
-        role="alert"
-        class="fixed top-4 end-4 z-[2500] max-h-[50vh] max-w-[90vw] overflow-auto rounded bg-contrast p-4 pointer-events-auto"
-    >
-        <p class="whitespace-pre-wrap break-words">{$recoveryAlert.reason}</p>
-        {#if $recoveryAlert.storageError}
-            <p>{$LL.mapEditor.map.draftStorageError()} {$recoveryAlert.storageError}</p>
-        {:else}
-            <p>
-                {$LL.mapEditor.map[
-                    $recoveryAlert.category === "permission"
-                        ? "draftPermission"
-                        : $recoveryAlert.autoRetry
-                          ? "draftTransient"
-                          : "draftSaved"
-                ]()}
-            </p>
-        {/if}
-        {#if $recoveryAlert.category === "permission" || $recoveryAlert.storageError}
-            <button onclick={downloadDraft}>{$LL.mapEditor.map.draftExport()}</button>
-            {#if $recoveryAlert.category === "permission"}
-                <button onclick={$recoveryAlert.dismiss}>{$LL.mapEditor.map.draftDismiss()}</button>
-            {:else}
-                <button onclick={$recoveryAlert.discard}>{$LL.mapEditor.map.draftDiscard()}</button>
-            {/if}
-        {:else}
-            <button disabled={$recoveryAlert.retrying} onclick={$recoveryAlert.retry}
-                >{$LL.mapEditor.map.draftRetry()}</button
-            >
-            <button disabled={$recoveryAlert.retrying} onclick={$recoveryAlert.discard}
-                >{$LL.mapEditor.map.draftDiscard()}</button
-            >
-        {/if}
-    </aside>
-{/if}
 
 {#if $mapEditorSelectedToolStore === EditorToolName.WAMSettingsEditor}
     <ConfigureMyRoom />
