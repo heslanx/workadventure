@@ -110,7 +110,61 @@ function createWorld(): Promise<GameRoom> {
     );
 }
 
+const { editMap } = vi.hoisted(() => ({ editMap: vi.fn() }));
+vi.mock("../src/Services/MapStorageClient", () => ({
+    getMapStorageClient: () => ({ handleEditMapCommandWithKeyMessage: editMap }),
+}));
+
 describe("GameRoom", () => {
+    it.each([
+        ["missing WAM", "WAM file url is undefined. Cannot edit map without WAM file."],
+        ["gRPC", "14 UNAVAILABLE: socket closed"],
+        ["timeout", "Map storage deadline exceeded"],
+    ])("returns a correlated refusal for %s", async (scenario, reason) => {
+        const abort = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(abort.signal);
+        editMap.mockImplementation((_request, _metadata, _options, callback: (error: Error) => void) => {
+            queueMicrotask(() => {
+                if (scenario === "timeout") abort.abort(new Error(reason));
+                else callback(new Error(reason));
+            });
+            return { cancel: vi.fn() };
+        });
+        const room = await createWorld();
+        Object.assign(room, {
+            mapStorageLock: Promise.resolve(),
+            _wamUrl: scenario === "missing WAM" ? undefined : "map.wam",
+        });
+        const user = Object.assign(createMockUser(1), { write: vi.fn(), socket: createMockUserSocket().socket });
+        room.forwardEditMapCommandMessage(user, { id: "edit-1", editMapMessage: undefined });
+        await room["mapStorageLock"];
+        timeout.mockRestore();
+        expect(user.write).toHaveBeenCalledWith({
+            $case: "batchMessage",
+            batchMessage: {
+                event: "",
+                payload: [
+                    {
+                        message: {
+                            $case: "editMapCommandMessage",
+                            editMapCommandMessage: {
+                                id: "edit-1",
+                                editMapMessage: {
+                                    message: {
+                                        $case: "errorCommandMessage",
+                                        errorCommandMessage: {
+                                            reason,
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                ],
+            },
+        });
+    });
+
     it("should connect user1 and user2", async () => {
         let connectCalledNumber = 0;
         const connect: ConnectCallback = (user: User, group: Group): void => {
