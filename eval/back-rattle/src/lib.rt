@@ -1,0 +1,78 @@
+// Experimental prototype of a core WorkAdventure `back` domain slice
+// (inspired by `back/src/Model/GameRoom.ts` capacity, tag-gating, and variable bounds).
+// Uncompiled locally: requires x86-64 Linux + AnTT toolchain.
+
+#[derive(Drop)]
+#[total]
+pub enum JoinOutcome {
+    Joined,
+    RoomFull,
+    MissingRequiredTag,
+}
+
+#[derive(Drop)]
+#[total]
+pub struct RoomState {
+    player_count: u32,
+    max_players: u32,
+    require_tag: bool,
+    variable_count: u32,
+    max_variables: u32,
+}
+
+impl RoomState {
+    #[total]
+    pub fn new(max_players: u32, require_tag: bool, max_variables: u32) -> RoomState
+        requires { max_players > 0 }
+        ensures {
+            result.player_count ≡ 0
+                × result.max_players ≡ max_players
+                × result.require_tag ≡ require_tag
+                × result.variable_count ≡ 0
+                × result.max_variables ≡ max_variables
+        }
+    {
+        RoomState {
+            player_count: 0,
+            max_players,
+            require_tag,
+            variable_count: 0,
+            max_variables,
+        }
+    }
+
+    #[total]
+    pub fn join_room(&mut self, has_required_tag: bool) -> JoinOutcome
+        requires { self.old.player_count ≤ self.old.max_players }
+        ensures { self.new.player_count ≤ self.new.max_players }
+    {
+        if self.require_tag && !has_required_tag {
+            return JoinOutcome::MissingRequiredTag;
+        }
+        if self.player_count >= self.max_players {
+            return JoinOutcome::RoomFull;
+        }
+        self.player_count += 1;
+        JoinOutcome::Joined
+    }
+
+    #[total]
+    pub fn leave_room(&mut self)
+        requires { self.old.player_count > 0 }
+        ensures { self.new.player_count + 1 ≡ self.old.player_count }
+    {
+        self.player_count -= 1;
+    }
+
+    #[total]
+    pub fn register_variable(&mut self) -> bool
+        requires { self.old.variable_count ≤ self.old.max_variables }
+        ensures { self.new.variable_count ≤ self.new.max_variables }
+    {
+        if self.variable_count >= self.max_variables {
+            return false;
+        }
+        self.variable_count += 1;
+        true
+    }
+}
