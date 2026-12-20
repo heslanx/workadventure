@@ -1,4 +1,6 @@
 import dnsPromises from "dns/promises";
+import http from "http";
+import https from "https";
 import path from "path";
 import ipaddr from "ipaddr.js";
 import axios, { type AxiosResponse } from "axios";
@@ -126,9 +128,16 @@ class MapFetcher {
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
             throw new LocalUrlError('URL for map "' + currentUrl + '" uses an unsupported protocol');
         }
-        if (await this.isLocalUrl(currentUrl)) {
-            throw new LocalUrlError('URL for map "' + currentUrl + '" targets a local map');
-        }
+        const pinned = await this.resolvePublicAddress(currentUrl);
+        const pinnedLookup: http.AgentOptions["lookup"] = pinned
+            ? (_hostname, options, callback) => {
+                  if (typeof options === "object" && options !== null && "all" in options && options.all) {
+                      callback(null, [{ address: pinned.address, family: pinned.family }]);
+                      return;
+                  }
+                  callback(null, pinned.address, pinned.family);
+              }
+            : undefined;
 
         const response = await axios.get<unknown>(currentUrl, {
             maxContentLength: 50 * 1024 * 1024, // Max content length: 50MB. Maps should not be bigger
@@ -136,6 +145,12 @@ class MapFetcher {
             headers,
             maxRedirects: 0,
             validateStatus: (status) => status >= 200 && status < 400,
+            ...(pinnedLookup
+                ? {
+                      httpAgent: new http.Agent({ lookup: pinnedLookup }),
+                      httpsAgent: new https.Agent({ lookup: pinnedLookup }),
+                  }
+                : {}),
         });
 
         if (response.status >= 300 && response.status < 400) {
@@ -153,13 +168,7 @@ class MapFetcher {
         return response;
     }
 
-    /**
-     * Returns true if the domain name is localhost of *.localhost
-     * Returns true if the domain name resolves to an IP address that is "private" (like 10.x.x.x or 192.168.x.x)
-     *
-     * @private
-     */
-    async isLocalUrl(url: string): Promise<boolean> {
+    private async resolvePublicAddress(url: string): Promise<{ address: string; family: 4 | 6 } | undefined> {
         if (
             [
                 "http://play.workadventure.localhost/_/global/maps.workadventure.localhost/tests/Variables/shared_variables.json",
@@ -167,17 +176,15 @@ class MapFetcher {
                 "http://play.workadventure.localhost/~/maps/areas.wam",
             ].includes(url)
         ) {
-            // This is an ugly exception case needed for the E2E test at "tests/tests/variables.spec.ts"
-            // Otherwise, we cannot test locally maps that are... not local.
-            return false;
+            return undefined;
         }
 
         const urlObj = new URL(url);
         if (urlObj.hostname === "localhost" || urlObj.hostname.endsWith(".localhost")) {
-            return true;
+            throw new LocalUrlError('URL for map "' + url + '" targets a local map');
         }
 
-        let addresses = [];
+        let addresses: string[] = [];
         if (urlObj.hostname.startsWith("[") && urlObj.hostname.endsWith("]")) {
             addresses = [urlObj.hostname.slice(1, -1)];
         } else if (!ipaddr.isValid(urlObj.hostname)) {
@@ -186,14 +193,47 @@ class MapFetcher {
             addresses = [urlObj.hostname];
         }
 
+        if (addresses.length === 0) {
+            throw new LocalUrlError('URL for map "' + url + '" could not be resolved');
+        }
+
+        let firstParsed: ipaddr.IPv4 | ipaddr.IPv6 | undefined;
         for (const address of addresses) {
             const addr = ipaddr.parse(address);
             if (addr.range() !== "unicast") {
-                return true;
+                throw new LocalUrlError('URL for map "' + url + '" targets a local map');
+            }
+            if (!firstParsed) {
+                firstParsed = addr;
             }
         }
 
-        return false;
+        if (!firstParsed) {
+            throw new LocalUrlError('URL for map "' + url + '" could not be resolved');
+        }
+
+        return {
+            address: firstParsed.toString(),
+            family: firstParsed.kind() === "ipv6" ? 6 : 4,
+        };
+    }
+
+    /**
+     * Returns true if the domain name is localhost of *.localhost
+     * Returns true if the domain name resolves to an IP address that is "private" (like 10.x.x.x or 192.168.x.x)
+     *
+     * @private
+     */
+    async isLocalUrl(url: string): Promise<boolean> {
+        try {
+            await this.resolvePublicAddress(url);
+            return false;
+        } catch (err) {
+            if (err instanceof LocalUrlError) {
+                return true;
+            }
+            throw err;
+        }
     }
 }
 
