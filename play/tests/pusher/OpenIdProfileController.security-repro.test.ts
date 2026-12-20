@@ -1,10 +1,16 @@
 import http from "http";
 import type { AddressInfo } from "net";
 import express from "express";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const envState = vi.hoisted(() => ({
+    issuer: "https://idp.example",
+}));
 
 vi.mock("../../src/pusher/enums/EnvironmentVariable", () => ({
-    OPID_CLIENT_ISSUER: "https://idp.example",
+    get OPID_CLIENT_ISSUER() {
+        return envState.issuer;
+    },
 }));
 
 const checkTokenAuth = vi.fn();
@@ -15,7 +21,7 @@ vi.mock("../../src/pusher/services/OpenIDClient", () => ({
 import { OpenIdProfileController } from "../../src/pusher/controllers/OpenIdProfileController";
 
 // Security repro (local only): real Express app + real controller. Only the identity provider call is stubbed: it
-// returns the profile an attacker-controlled account would have (markup in name/email, javascript: picture URL).
+// returns the profile an attacker-controlled account would have (markup in name/email, javascript:/data: picture URL).
 
 describe("OpenIdProfileController (security repro)", () => {
     let server: http.Server;
@@ -25,17 +31,26 @@ describe("OpenIdProfileController (security repro)", () => {
         const app = express();
         new OpenIdProfileController(app);
         server = http.createServer(app);
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
         port = (server.address() as AddressInfo).port;
     });
 
     afterAll(async () => {
-        await new Promise((resolve) => server.close(resolve));
+        await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+        });
     });
 
-    async function getProfileHtml(): Promise<string> {
-        const res = await fetch(`http://127.0.0.1:${port}/profile?accessToken=throwaway`);
-        return await res.text();
+    beforeEach(() => {
+        envState.issuer = "https://idp.example";
+        checkTokenAuth.mockReset();
+    });
+
+    async function getProfileResponse(query = "accessToken=throwaway"): Promise<{ status: number; body: string }> {
+        const res = await fetch(`http://127.0.0.1:${port}/profile?${query}`);
+        return { status: res.status, body: await res.text() };
     }
 
     it("escapes markup in name and email", async () => {
@@ -45,7 +60,7 @@ describe("OpenIdProfileController (security repro)", () => {
             profile: undefined,
             tags: undefined,
         });
-        const html = await getProfileHtml();
+        const { body: html } = await getProfileResponse();
         console.log(
             `[repro:C01-4a] rawImgTag=${html.includes("<img src=x onerror=alert(1)>")} rawScript=${html.includes("<script>alert(2)</script>")}`,
         );
@@ -61,26 +76,51 @@ describe("OpenIdProfileController (security repro)", () => {
             profile: undefined,
             tags: ["<b onmouseover=alert(3)>"],
         });
-        const html = await getProfileHtml();
+        const { body: html } = await getProfileResponse();
         expect(html).not.toContain("<b onmouseover=alert(3)>");
     });
 
-    it("refuses a javascript: picture URL", async () => {
-        checkTokenAuth.mockResolvedValue({ name: "n", email: "e", profile: "javascript:alert(4)", tags: undefined });
-        const html = await getProfileHtml();
-        console.log(`[repro:C01-4b] javascriptUrlInImgSrc=${html.includes('src="javascript:alert(4)"')}`);
-        expect(html).not.toContain("javascript:");
+    it.each([
+        ["lowercase javascript:", "javascript:alert(4)"],
+        ["uppercase JAVASCRIPT:", "JAVASCRIPT:alert(1)"],
+        ["leading whitespace+control chars", "\t\n javascript:alert(1)"],
+        ["embedded tab in scheme", "java\tscript:alert(1)"],
+        ["data:text/html", "data:text/html,<script>alert(1)</script>"],
+    ])("refuses unsafe picture URL (%s)", async (_label, profileUrl) => {
+        checkTokenAuth.mockResolvedValue({ name: "n", email: "e", profile: profileUrl, tags: undefined });
+        const { body: html } = await getProfileResponse();
+        const hasFallback = html.includes('src="/static/images/logo-WA-min.png"');
+        console.log(`[repro:C01-4b ${_label}] fallbackUsed=${hasFallback} hasJavascript=${/javascript:/i.test(html)} hasData=${/data:text\/html/i.test(html)}`);
+        expect(hasFallback).toBe(true);
+        expect(html).not.toMatch(/javascript:/i);
+        expect(html).not.toMatch(/data:text\/html/i);
     });
 
-    it("does not let a picture URL break out of the src attribute", async () => {
+    it.each([
+        ["double-quote", 'https://x.example/a.png" onerror="alert(5)'],
+        ["single-quote", "https://x.example/a.png' onerror='alert(5)"],
+        ["backtick", "/static/a.png` onerror=`alert(5)"],
+    ])("does not let a picture URL break out of the src attribute (%s)", async (_label, profileUrl) => {
         checkTokenAuth.mockResolvedValue({
             name: "n",
             email: "e",
-            profile: 'https://x.example/a.png" onerror="alert(5)',
+            profile: profileUrl,
             tags: undefined,
         });
-        const html = await getProfileHtml();
-        console.log(`[repro:C01-4c] attributeBreakout=${html.includes('" onerror="alert(5)')}`);
-        expect(html).not.toContain('" onerror="alert(5)');
+        const { body: html } = await getProfileResponse();
+        const rawBacktickAttr = html.includes("` onerror=`");
+        const rawQuoteAttr = html.includes('" onerror="') || html.includes("' onerror='");
+        console.log(`[repro:C01-4c ${_label}] rawQuoteAttr=${rawQuoteAttr} rawBacktickAttr=${rawBacktickAttr}`);
+        expect(rawQuoteAttr).toBe(false);
+        expect(rawBacktickAttr).toBe(false);
+    });
+
+    it("fails closed without invoking OpenIDClient when no OpenID provider is configured", async () => {
+        envState.issuer = "";
+        checkTokenAuth.mockRejectedValue(new TypeError("Invalid URL"));
+        const { status, body } = await getProfileResponse();
+        console.log(`[repro:C01-4 unconfigured] status=${status} checkTokenAuthCalls=${checkTokenAuth.mock.calls.length} body=${JSON.stringify(body)}`);
+        expect(checkTokenAuth).not.toHaveBeenCalled();
+        expect(status).toBe(404);
     });
 });

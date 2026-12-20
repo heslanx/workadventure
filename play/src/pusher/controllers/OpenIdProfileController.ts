@@ -13,7 +13,8 @@ function escapeHtml(value: string): string {
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+        .replace(/'/g, "&#39;")
+        .replace(/`/g, "&#96;");
 }
 
 function sanitizeImageUrl(url: string | undefined): string {
@@ -42,6 +43,10 @@ export class OpenIdProfileController extends BaseHttpController {
             debug(
                 `OpenIdProfileController => [${req.method}] ${req.originalUrl} — IP: ${req.ip} — Time: ${Date.now()}`,
             );
+            if (!OPID_CLIENT_ISSUER || OPID_CLIENT_ISSUER.trim() === "") {
+                res.status(404).send("OpenID Connect is not configured");
+                return;
+            }
             const query = validateQuery(
                 req,
                 res,
