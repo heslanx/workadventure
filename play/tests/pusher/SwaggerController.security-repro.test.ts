@@ -55,6 +55,11 @@ describe("SwaggerController static route (security repro)", () => {
         ["raw dot-dot", "/swagger-ui/../../package.json"],
         ["encoded dot-dot (%2e%2e)", "/swagger-ui/%2e%2e/%2e%2e/package.json"],
         ["encoded slash (..%2f)", "/swagger-ui/..%2f..%2fpackage.json"],
+        ["backslash (..\\)", "/swagger-ui/..\\..\\package.json"],
+        ["encoded backslash (%5c)", "/swagger-ui/..%5c..%5cpackage.json"],
+        ["double-encoded (%252e%252e)", "/swagger-ui/%252e%252e/%252e%252e/package.json"],
+        ["null byte (%00)", "/swagger-ui/swagger-ui.css%00.json"],
+        ["sibling-prefix confusion", "/swagger-ui/../swagger-ui-dist-evil/package.json"],
     ])("does not serve a file outside swagger-ui-dist: %s", async (_label, target) => {
         const res = await rawGet(port, target);
         const leaked = res.body.includes('"name": "workadventure"');
