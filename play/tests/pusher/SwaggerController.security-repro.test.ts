@@ -1,6 +1,9 @@
+import fs from "fs";
 import http from "http";
 import net from "net";
 import type { AddressInfo } from "net";
+import os from "os";
+import path from "path";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -18,13 +21,27 @@ function rawGet(port: number, target: string): Promise<{ status: number; body: s
             socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`);
         });
         let data = "";
-        socket.on("data", (chunk) => (data += chunk.toString("utf8")));
-        socket.on("end", () => {
+        const cleanup = () => {
+            socket.removeListener("data", onData);
+            socket.removeListener("end", onEnd);
+            socket.removeListener("error", onError);
+        };
+        const onData = (chunk: Buffer) => {
+            data += chunk.toString("utf8");
+        };
+        const onEnd = () => {
+            cleanup();
             const [head, ...rest] = data.split("\r\n\r\n");
             const status = Number(head.split(" ")[1]);
             resolve({ status, body: rest.join("\r\n\r\n") });
-        });
-        socket.on("error", reject);
+        };
+        const onError = (err: Error) => {
+            cleanup();
+            reject(err);
+        };
+        socket.on("data", onData);
+        socket.on("end", onEnd);
+        socket.on("error", onError);
     });
 }
 
@@ -36,12 +53,16 @@ describe("SwaggerController static route (security repro)", () => {
         const app = express();
         new SwaggerController(app);
         server = http.createServer(app);
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
         port = (server.address() as AddressInfo).port;
     });
 
     afterAll(async () => {
-        await new Promise((resolve) => server.close(resolve));
+        await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+        });
     });
 
     it("serves a legitimate swagger-ui-dist file (sanity)", async () => {
@@ -66,5 +87,29 @@ describe("SwaggerController static route (security repro)", () => {
         console.log(`[repro:C01-3] ${target} -> status=${res.status} leakedRootPackageJson=${leaked}`);
         expect(leaked).toBe(false);
         expect(res.status).not.toBe(200);
+    });
+
+    it("rejects symlink inside swagger-ui-dist pointing outside the package root", async () => {
+        const origCwd = process.cwd();
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "wa-swagger-symlink-"));
+        try {
+            const fakePlayDir = path.join(tmpRoot, "play");
+            const fakeDistDir = path.join(tmpRoot, "node_modules", "swagger-ui-dist");
+            fs.mkdirSync(fakePlayDir, { recursive: true });
+            fs.mkdirSync(fakeDistDir, { recursive: true });
+            const secretFile = path.join(tmpRoot, "secret.json");
+            fs.writeFileSync(secretFile, JSON.stringify({ secret: "outside-swagger-dist" }));
+            fs.symlinkSync(secretFile, path.join(fakeDistDir, "escape.json"));
+
+            process.chdir(fakePlayDir);
+            const res = await rawGet(port, "/swagger-ui/escape.json");
+            const leaked = res.body.includes("outside-swagger-dist");
+            console.log(`[repro:C01-3 symlink] /swagger-ui/escape.json -> status=${res.status} leaked=${leaked}`);
+            expect(leaked).toBe(false);
+            expect(res.status).toBe(404);
+        } finally {
+            process.chdir(origCwd);
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        }
     });
 });
