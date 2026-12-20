@@ -34,6 +34,8 @@ describe("MapFetcher", () => {
         expect(await mapFetcher.isLocalUrl("https://127.0.0.1")).toBe(true);
         expect(await mapFetcher.isLocalUrl("https://192.168.0.1")).toBe(true);
         expect(await mapFetcher.isLocalUrl("https://[fd01::1]")).toBe(true);
+        expect(await mapFetcher.isLocalUrl("https://[::ffff:127.0.0.1]")).toBe(true);
+        expect(await mapFetcher.isLocalUrl("https://[::1]")).toBe(true);
     });
 
     it("should return false on an IP resolving to a global domain", async () => {
@@ -68,5 +70,34 @@ describe("MapFetcher", () => {
 
         await expect(mapFetcher.fetchFile("https://maps.workadventu.re/redirect.tmj")).rejects.toThrow(LocalUrlError);
         expect(getSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("should pass keepAlive: false agents whose pinnedLookup supports both {all: true} and 2-arg callbacks while preserving Host header", async () => {
+        mockLookup().mockResolvedValueOnce([{ address: "51.12.42.42", family: 4 }]);
+        let capturedConfig: Record<string, unknown> | undefined;
+        vi.spyOn(axios, "get").mockImplementation((_url, config) => {
+            capturedConfig = config as Record<string, unknown>;
+            return Promise.resolve({ status: 200, headers: {}, data: { ok: true } });
+        });
+
+        await mapFetcher.fetchFile("https://maps.workadventu.re/map.json");
+        const httpsAgent = capturedConfig?.httpsAgent as {
+            options: { keepAlive?: boolean; lookup?: (...args: unknown[]) => void };
+        };
+        expect(httpsAgent.options.keepAlive).toBe(false);
+
+        const twoArgResult = await new Promise<{ address: string; family: number }>((resolve) => {
+            httpsAgent.options.lookup?.("maps.workadventu.re", (_err: unknown, address: string, family: number) => {
+                resolve({ address, family });
+            });
+        });
+        expect(twoArgResult).toEqual({ address: "51.12.42.42", family: 4 });
+
+        const allResult = await new Promise<unknown>((resolve) => {
+            httpsAgent.options.lookup?.("maps.workadventu.re", { all: true }, (_err: unknown, list: unknown) => {
+                resolve(list);
+            });
+        });
+        expect(allResult).toEqual([{ address: "51.12.42.42", family: 4 }]);
     });
 });

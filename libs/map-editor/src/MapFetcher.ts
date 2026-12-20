@@ -131,27 +131,39 @@ class MapFetcher {
         const pinned = await this.resolvePublicAddress(currentUrl);
         const pinnedLookup: http.AgentOptions["lookup"] = pinned
             ? (_hostname, options, callback) => {
-                  if (typeof options === "object" && options !== null && "all" in options && options.all) {
-                      callback(null, [{ address: pinned.address, family: pinned.family }]);
+                  const cb = typeof options === "function" ? options : callback;
+                  if (!cb) {
                       return;
                   }
-                  callback(null, pinned.address, pinned.family);
+                  if (typeof options === "object" && options !== null && "all" in options && options.all) {
+                      cb(null, [{ address: pinned.address, family: pinned.family }]);
+                      return;
+                  }
+                  (cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+                      null,
+                      pinned.address,
+                      pinned.family,
+                  );
               }
             : undefined;
 
-        const response = await axios.get<unknown>(currentUrl, {
-            maxContentLength: 50 * 1024 * 1024, // Max content length: 50MB. Maps should not be bigger
-            timeout: 10000, // Timeout after 10 seconds
-            headers,
-            maxRedirects: 0,
-            validateStatus: (status) => status >= 200 && status < 400,
-            ...(pinnedLookup
-                ? {
-                      httpAgent: new http.Agent({ lookup: pinnedLookup }),
-                      httpsAgent: new https.Agent({ lookup: pinnedLookup }),
-                  }
-                : {}),
-        });
+        const httpAgent = pinnedLookup ? new http.Agent({ lookup: pinnedLookup, keepAlive: false }) : undefined;
+        const httpsAgent = pinnedLookup ? new https.Agent({ lookup: pinnedLookup, keepAlive: false }) : undefined;
+
+        let response: AxiosResponse<unknown>;
+        try {
+            response = await axios.get<unknown>(currentUrl, {
+                maxContentLength: 50 * 1024 * 1024, // Max content length: 50MB. Maps should not be bigger
+                timeout: 10000, // Timeout after 10 seconds
+                headers,
+                maxRedirects: 0,
+                validateStatus: (status) => status >= 200 && status < 400,
+                ...(httpAgent && httpsAgent ? { httpAgent, httpsAgent } : {}),
+            });
+        } finally {
+            httpAgent?.destroy();
+            httpsAgent?.destroy();
+        }
 
         if (response.status >= 300 && response.status < 400) {
             if (remainingRedirects <= 0) {
