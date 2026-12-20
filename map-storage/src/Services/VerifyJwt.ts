@@ -25,7 +25,7 @@ export async function verifyJWT(req: Request, res: Response, next: NextFunction)
         return await sendHtmlError(res, "Forbidden", 403);
     }
 
-    if (!SECRET_KEY) {
+    if (!SECRET_KEY || SECRET_KEY.trim() === "") {
         console.error("SECRET_KEY is not configured for JWT verification");
         return await sendHtmlError(res, "Forbidden", 403);
     }
