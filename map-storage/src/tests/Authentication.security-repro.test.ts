@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import http from "http";
 import type { AddressInfo } from "net";
 import express from "express";
@@ -9,6 +10,9 @@ vi.hoisted(() => {
     process.env.PUSHER_URL = "http://play.test";
     process.env.ENABLE_BEARER_AUTHENTICATION = "true";
     process.env.AUTHENTICATION_TOKEN = "throwaway-valid-bearer-token-aaa111";
+    process.env.ENABLE_BASIC_AUTHENTICATION = "true";
+    process.env.AUTHENTICATION_USER = "admin-user";
+    process.env.AUTHENTICATION_PASSWORD = "throwaway-basic-password-xyz";
 });
 
 import passport from "passport";
@@ -48,11 +52,33 @@ describe("map-storage bearer authentication logging (security repro)", () => {
     it.each([
         ["valid", "throwaway-valid-bearer-token-aaa111", 200],
         ["invalid", "throwaway-WRONG-bearer-token-bbb222", 401],
-    ])("does not write a %s bearer token to console output", async (_label, token, expectedStatus) => {
+        ["unequal-length", "short", 401],
+    ])("does not write a %s bearer token to console output and uses timingSafeEqual", async (_label, token, expectedStatus) => {
+        const timingSpy = vi.spyOn(crypto, "timingSafeEqual");
         const res = await fetch(`http://127.0.0.1:${port}/ok`, { headers: { authorization: `Bearer ${token}` } });
-        expect(res.status).toBe(expectedStatus); // the request really went through the bearer branch
+        expect(res.status).toBe(expectedStatus);
+        expect(timingSpy).toHaveBeenCalled();
+        timingSpy.mockRestore();
         const leaked = captured.some((line) => line.includes(token));
         process.stdout.write(`[repro:C02a-6] ${_label} token attempt -> status=${res.status} tokenInLogs=${leaked}\n`);
+        expect(leaked).toBe(false);
+    });
+
+    it.each([
+        ["valid", "admin-user", "throwaway-basic-password-xyz", 200],
+        ["invalid-unequal", "admin-user", "wrong", 401],
+        ["empty-password", "admin-user", "", 401],
+    ])("handles %s basic auth with timingSafeEqual and zero log leakage", async (_label, user, pass, expectedStatus) => {
+        const timingSpy = vi.spyOn(crypto, "timingSafeEqual");
+        const encoded = Buffer.from(`${user}:${pass}`).toString("base64");
+        const res = await fetch(`http://127.0.0.1:${port}/ok`, { headers: { authorization: `Basic ${encoded}` } });
+        expect(res.status).toBe(expectedStatus);
+        if (pass.length > 0) {
+            expect(timingSpy).toHaveBeenCalled();
+        }
+        timingSpy.mockRestore();
+        const leaked = pass.length > 0 && captured.some((line) => line.includes(pass));
+        process.stdout.write(`[repro:C02a-6] basic ${_label} -> status=${res.status} passInLogs=${leaked}\n`);
         expect(leaked).toBe(false);
     });
 });
