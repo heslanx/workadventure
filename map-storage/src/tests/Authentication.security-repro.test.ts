@@ -40,13 +40,17 @@ describe("map-storage bearer authentication logging (security repro)", () => {
             res.send("ok");
         });
         server = http.createServer(app);
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
         port = (server.address() as AddressInfo).port;
     });
 
     afterAll(async () => {
         vi.restoreAllMocks();
-        await new Promise((resolve) => server.close(resolve));
+        await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+        });
     });
 
     it.each([
@@ -80,5 +84,44 @@ describe("map-storage bearer authentication logging (security repro)", () => {
         const leaked = pass.length > 0 && captured.some((line) => line.includes(pass));
         process.stdout.write(`[repro:C02a-6] basic ${_label} -> status=${res.status} passInLogs=${leaked}\n`);
         expect(leaked).toBe(false);
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["empty", ""],
+        ["whitespace-only", "   "],
+    ])("fails closed at startup when AUTHENTICATION_TOKEN is %s", async (_label, tokenValue) => {
+        vi.resetModules();
+        vi.doMock("axios-cache-interceptor", () => ({ setupCache: (x: unknown) => x }));
+        vi.stubEnv("AUTHENTICATION_TOKEN", tokenValue);
+        vi.stubEnv("AUTHENTICATION_VALIDATOR_URL", undefined);
+        vi.stubEnv("ENABLE_BASIC_AUTHENTICATION", "false");
+        try {
+            await expect(import("../Services/Authentication")).rejects.toThrow(
+                "Missing AUTHENTICATION_TOKEN or AUTHENTICATION_VALIDATOR_URL environment variables",
+            );
+        } finally {
+            vi.doUnmock("axios-cache-interceptor");
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        ["missing", undefined],
+        ["empty", ""],
+        ["whitespace-only", "   "],
+    ])("fails closed at startup when AUTHENTICATION_PASSWORD is %s", async (_label, passValue) => {
+        vi.resetModules();
+        vi.doMock("axios-cache-interceptor", () => ({ setupCache: (x: unknown) => x }));
+        vi.stubEnv("AUTHENTICATION_PASSWORD", passValue);
+        vi.stubEnv("ENABLE_BEARER_AUTHENTICATION", "false");
+        try {
+            await expect(import("../Services/Authentication")).rejects.toThrow(
+                "Missing AUTHENTICATION_PASSWORD environment variable",
+            );
+        } finally {
+            vi.doUnmock("axios-cache-interceptor");
+            vi.unstubAllEnvs();
+        }
     });
 });

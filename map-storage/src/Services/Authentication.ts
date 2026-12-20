@@ -46,10 +46,10 @@ function constantTimeEquals(a: string, b: string): boolean {
 }
 
 if (ENV_VARS.ENABLE_BEARER_AUTHENTICATION) {
-    if (!ENV_VARS.AUTHENTICATION_TOKEN && !ENV_VARS.AUTHENTICATION_VALIDATOR_URL) {
+    const authToken = ENV_VARS.AUTHENTICATION_TOKEN?.trim() ? ENV_VARS.AUTHENTICATION_TOKEN : undefined;
+    if (!authToken && !ENV_VARS.AUTHENTICATION_VALIDATOR_URL) {
         throw new Error("Missing AUTHENTICATION_TOKEN or AUTHENTICATION_VALIDATOR_URL environment variables");
     }
-    const authToken = ENV_VARS.AUTHENTICATION_TOKEN;
     const verify: VerifyFunctionWithRequest = (
         request,
         token: string,
@@ -94,7 +94,7 @@ if (ENV_VARS.ENABLE_BASIC_AUTHENTICATION) {
     if (!configuredUser) {
         throw new Error("Missing AUTHENTICATION_USER environment variable");
     }
-    if (!configuredPassword) {
+    if (!configuredPassword || configuredPassword.trim() === "") {
         throw new Error("Missing AUTHENTICATION_PASSWORD environment variable");
     }
     strategies.push(

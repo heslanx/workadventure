@@ -26,11 +26,15 @@ function b64url(input: Buffer | string): string {
     return Buffer.from(input).toString("base64url");
 }
 
-/** Forges a token the way an attacker would: plain HMAC-SHA256 over header.payload with a zero-length key. */
-function forgeEmptyKeyToken(payload: object): string {
+/** Forges a token using plain HMAC-SHA256 over header.payload with an arbitrary key (including zero-length or whitespace). */
+function forgeHmacToken(secretKey: string, payload: object): string {
     const signingInput = `${b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }))}.${b64url(JSON.stringify(payload))}`;
-    const signature = createHmac("sha256", Buffer.alloc(0)).update(signingInput).digest();
+    const signature = createHmac("sha256", Buffer.from(secretKey, "utf8")).update(signingInput).digest();
     return `${signingInput}.${b64url(signature)}`;
+}
+
+function forgeEmptyKeyToken(payload: object): string {
+    return forgeHmacToken("", payload);
 }
 
 describe("map-storage verifyJWT with SECRET_KEY unset (security repro)", () => {
@@ -49,12 +53,16 @@ describe("map-storage verifyJWT with SECRET_KEY unset (security repro)", () => {
             },
         );
         server = http.createServer(app);
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
         port = (server.address() as AddressInfo).port;
     });
 
     afterAll(async () => {
-        await new Promise((resolve) => server.close(resolve));
+        await new Promise<void>((resolve) => {
+            server.close(() => resolve());
+        });
     });
 
     it("diagnostic: does jose accept a zero-length HMAC key? (recorded, not asserted)", async () => {
@@ -134,7 +142,9 @@ describe("harness positive control (SECRET_KEY set, legitimately signed token)",
             },
         );
         const server = http.createServer(app);
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
         const port = (server.address() as AddressInfo).port;
         try {
             const fileUrl = `http://127.0.0.1:${port}/private/files/secret.txt`;
@@ -167,7 +177,89 @@ describe("harness positive control (SECRET_KEY set, legitimately signed token)",
             expect(res.status).toBe(200);
             expect(body).toContain("PROTECTED-FILE-CONTENT");
         } finally {
-            await new Promise((resolve) => server.close(resolve));
+            await new Promise<void>((resolve) => {
+                server.close(() => resolve());
+            });
         }
+    });
+});
+
+describe("verifyJWT SECRET_KEY edge cases (empty, whitespace-only, short keys)", () => {
+    async function runWithConfiguredSecret(configuredKey: string, tokenSigningKey: string) {
+        vi.resetModules();
+        vi.stubEnv("SECRET_KEY", configuredKey);
+        const { verifyJWT: verifyWithConfigured } = await import("../Services/VerifyJwt");
+        vi.unstubAllEnvs();
+
+        const app = express();
+        app.get(
+            "/private/files/{*splat}",
+            (req, res, next) => {
+                Promise.resolve(verifyWithConfigured(req, res, next)).catch(next);
+            },
+            (_req, res) => {
+                res.status(200).send("PROTECTED-FILE-CONTENT");
+            },
+        );
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => {
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = (server.address() as AddressInfo).port;
+        try {
+            const wamUrl = `http://127.0.0.1:${port}/maps/map.wam`;
+            const fileUrl = `http://127.0.0.1:${port}/private/files/secret.txt`;
+            wamState.wam = JSON.stringify({
+                version: "1.0.0",
+                mapUrl: "./map.tmj",
+                entities: {},
+                areas: [
+                    {
+                        id: "a1",
+                        name: "area",
+                        x: 0,
+                        y: 0,
+                        width: 10,
+                        height: 10,
+                        visible: true,
+                        properties: [{ id: "p1", type: "openFile", link: fileUrl, name: null }],
+                    },
+                ],
+                entityCollections: [],
+            });
+            const token = forgeHmacToken(tokenSigningKey, { wamUrl, tags: ["admin"] });
+            const res = await fetch(`${fileUrl}?token=${token}`);
+            const body = await res.text();
+            return { status: res.status, servedProtectedFile: body.includes("PROTECTED-FILE-CONTENT") };
+        } finally {
+            await new Promise<void>((resolve) => {
+                server.close(() => resolve());
+            });
+        }
+    }
+
+    it.each([
+        ["empty string", ""],
+        ["whitespace-only", "   "],
+    ])("rejects (403) when SECRET_KEY is %s even if token is signed with that exact value", async (_label, key) => {
+        const result = await runWithConfiguredSecret(key, key);
+        console.log(
+            `[repro:C02a-5 node=${process.version} configured=${JSON.stringify(key)} forgedWith=same] status=${result.status} servedProtectedFile=${result.servedProtectedFile}`,
+        );
+        expect(result.servedProtectedFile).toBe(false);
+        expect(result.status).toBe(403);
+    });
+
+    it.each([
+        ["1-char", "a"],
+        ["short", "short"],
+    ])("rejects forged empty-key token when SECRET_KEY is %s and records HMAC behavior", async (_label, key) => {
+        const emptyForge = await runWithConfiguredSecret(key, "");
+        const matchingKey = await runWithConfiguredSecret(key, key);
+        console.log(
+            `[repro:C02a-5 node=${process.version} configured=${JSON.stringify(key)}] emptyForgeStatus=${emptyForge.status} matchingKeyStatus=${matchingKey.status} matchingServed=${matchingKey.servedProtectedFile}`,
+        );
+        expect(emptyForge.servedProtectedFile).toBe(false);
+        expect(emptyForge.status).toBe(403);
     });
 });
