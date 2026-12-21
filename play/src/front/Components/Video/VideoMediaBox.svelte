@@ -671,19 +671,22 @@
             !!annotationTargetUserId &&
             (isLocalUser || ($screenAnnotationEnabledStore.get(annotationTargetUserId) ?? false))}
         <div
-            class="absolute top-0 bottom-0 right-0 left-0 m-auto h-14 w-fit z-20 flex items-center justify-center gap-2 opacity-0 group-hover/screenshare:opacity-100 has-[[data-onboarding-highlight]]:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-all"
+            class="absolute bottom-2 right-2 z-20 flex items-center gap-1.5 opacity-0 group-hover/screenshare:opacity-100 focus-within:opacity-100 has-[[data-onboarding-highlight]]:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-all"
         >
             <button
-                class="full-screen-button h-14 w-14 p-4 rounded-lg bg-contrast/50 backdrop-blur hover:bg-white/10 cursor-pointer"
+                type="button"
+                class="full-screen-button h-9 w-9 p-2 rounded-lg bg-contrast/50 backdrop-blur hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer flex items-center justify-center"
                 data-testid={isScreenShare ? "screenshare-fullscreen-button" : undefined}
+                aria-label="Expand video"
                 onclick={highlightPeer}
             >
-                <IconArrowsMaximize font-size="20" class="text-white" />
+                <IconArrowsMaximize font-size="18" class="text-white" />
             </button>
             {#if canAnnotate}
                 <button
                     {@attach onboarding("conversation.annotate")}
-                    class="h-14 w-14 p-4 rounded-lg bg-contrast/50 backdrop-blur hover:bg-white/10 cursor-pointer"
+                    type="button"
+                    class="h-9 w-9 p-2 rounded-lg bg-contrast/50 backdrop-blur hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer flex items-center justify-center"
                     data-testid="screenshare-annotate-button"
                     title={$LL.screenAnnotation.startAnnotating()}
                     aria-label={$LL.screenAnnotation.startAnnotating()}
