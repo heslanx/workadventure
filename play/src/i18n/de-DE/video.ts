@@ -6,6 +6,7 @@ const video: DeepPartial<Translation["video"]> = {
     no_video_stream_received: "Kein Videostream empfangen.",
     user_is_muted: "{name} ist stummgeschaltet.",
     reduce: "Reduzieren",
+    expand: "Video vergrößern",
     connecting: "Verbinden...",
     reconnecting: "Wiederverbinden...",
     persistent_connection_issue: "Wiederverbinden... Instabile Verbindung...",

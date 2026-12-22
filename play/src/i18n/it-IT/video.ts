@@ -6,6 +6,7 @@ const video: DeepPartial<Translation["video"]> = {
     no_video_stream_received: "Nessun flusso video ricevuto.",
     user_is_muted: "{name} è disattivato.",
     reduce: "Riduci",
+    expand: "Espandi video",
     connecting: "Connessione in corso...",
     reconnecting: "Riconnessione in corso...",
     persistent_connection_issue: "Riconnessione in corso... Connessione instabile...",

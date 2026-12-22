@@ -6,6 +6,7 @@ const video: DeepPartial<Translation["video"]> = {
     no_video_stream_received: "ไม่ได้รับสตรีมวิดีโอ",
     user_is_muted: "{name} ถูกปิดเสียงอยู่",
     reduce: "ย่อ",
+    expand: "ขยายวิดีโอ",
     connecting: "กำลังเชื่อมต่อ...",
     reconnecting: "กำลังเชื่อมต่อใหม่...",
     persistent_connection_issue: "กำลังเชื่อมต่อใหม่... การเชื่อมต่อไม่เสถียร...",

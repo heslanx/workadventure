@@ -677,7 +677,8 @@
                 type="button"
                 class="full-screen-button h-9 w-9 p-2 rounded-lg bg-contrast/50 backdrop-blur hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer flex items-center justify-center"
                 data-testid={isScreenShare ? "screenshare-fullscreen-button" : undefined}
-                aria-label="Expand video"
+                title={$LL.video.expand()}
+                aria-label={$LL.video.expand()}
                 onclick={highlightPeer}
             >
                 <IconArrowsMaximize font-size="18" class="text-white" />
