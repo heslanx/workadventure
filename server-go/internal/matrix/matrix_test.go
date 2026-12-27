@@ -191,7 +191,26 @@ func TestStaticAccessTokenSkipsLoginAndDoesNotRetryOn401(t *testing.T) {
 		t.Fatalf("authorizations %q, %d logins: want one call with the static token and no login", auths, sawLogin)
 	}
 	var me *Error
-	if !errors.As(err, &me) || me.Status != http.StatusUnauthorized || me.Code != "M_UNKNOWN_TOKEN" {
-		t.Fatalf("want the 401 M_UNKNOWN_TOKEN, got %v", err)
+	if !errors.Is(err, ErrTokenRejected) || !errors.As(err, &me) || me.Status != http.StatusUnauthorized || me.Code != "M_UNKNOWN_TOKEN" {
+		t.Fatalf("want ErrTokenRejected wrapping 401 M_UNKNOWN_TOKEN, got %v", err)
+	}
+}
+
+// With MATRIX_ADMIN_ACCESS_TOKEN (003064ecb1), the admin never logs in: Synapse behind MAS has no password login.
+// A rejected token cannot be renewed from here, so the call fails with a message for the operator.
+func TestAConfiguredAdminTokenIsUsedAsIsAndNeverRenewed(t *testing.T) {
+	s := &synapse{}
+	shared := &memShared{m: map[string]string{}}
+	c := s.start(t).ShareThrough(shared).WithAccessToken("tok0") // the token the fake accepts before any login
+	if err := c.Invite(context.Background(), "@u:d", "!r:d"); err != nil {
+		t.Fatal(err)
+	}
+	s.revoke = true
+	err := c.Invite(context.Background(), "@u:d", "!r:d")
+	if !errors.Is(err, ErrTokenRejected) {
+		t.Fatalf("a rejected token is reported as such, got %v", err)
+	}
+	if s.logins != 0 || len(shared.m) != 0 {
+		t.Fatalf("no login and nothing shared with a configured token: %d logins, %v", s.logins, shared.m)
 	}
 }

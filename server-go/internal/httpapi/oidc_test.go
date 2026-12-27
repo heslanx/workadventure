@@ -28,6 +28,9 @@ import (
 // idTokenMode makes the fake provider answer a valid id_token ("") or a bad one.
 var idTokenMode atomic.Value
 
+// matrixLocalPart is the matrix_local_part claim of the fake provider's id_token ("" for none).
+var matrixLocalPart atomic.Value
+
 // Of the fake provider: whether it now rejects the first access token, how many times it renewed one, and the last
 // token revoked.
 var (
@@ -44,6 +47,7 @@ func fakeProvider(t *testing.T, revoked *atomic.Int32) *httptest.Server {
 	var challenge, nonce atomic.Value
 	var srv *httptest.Server
 	idTokenMode.Store("")
+	matrixLocalPart.Store("")
 	firstAccessExpired.Store(false)
 	renewals.Store(0)
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +84,9 @@ func fakeProvider(t *testing.T, revoked *atomic.Int32) *httptest.Server {
 			mode := idTokenMode.Load().(string)
 			claims := jwt.MapClaims{"iss": srv.URL, "aud": "client", "sub": "u1", "nonce": nonce.Load(), "iat": time.Now().Unix(),
 				"exp": time.Now().Add(time.Minute).Unix()}
+			if lp := matrixLocalPart.Load().(string); lp != "" {
+				claims["matrix_local_part"] = lp
+			}
 			switch mode {
 			case "expired":
 				claims["exp"] = time.Now().Add(-time.Hour).Unix()
@@ -280,6 +287,127 @@ func TestOpenIDRenewsTheAccessTokenTheProviderRejects(t *testing.T) {
 	}
 }
 
+// 626f8b7e5d: a click on Login (manuallyTriggered) asks the provider again; a world that sends the user to sign in
+// keeps OPENID_PROMPT.
+func TestTheLoginButtonAsksTheProviderAgain(t *testing.T) {
+	var revoked atomic.Int32
+	provider := fakeProvider(t, &revoked)
+	cfg := &config.Config{PusherURL: "http://play.test/", OpidWokaNamePolicy: "user_input", StartRoomURL: "/_/global/start.json",
+		OpenID: config.OpenID{ClientID: "client", ClientSecret: "s3cret", Issuer: provider.URL, Scope: "openid email profile",
+			LoginButtonPrompt: "login"}}
+	local, err := admin.NewLocal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(cfg, auth.New("secret"), local, NewFrontAssets("http://unused", "", "v1"), http.NotFoundHandler(), "1.0.0")
+	prompt := func(extra string) string {
+		w := get(h, "GET", "/login-screen?playUri="+url.QueryEscape("http://play.test/_/global/maps.test/a.json")+extra, nil, nil)
+		loc, _ := url.Parse(w.Header().Get("Location"))
+		return loc.Query().Get("prompt")
+	}
+	if p := prompt("&manuallyTriggered=true"); p != "login" {
+		t.Errorf("Login button: prompt %q", p)
+	}
+	if p := prompt(""); p != "" {
+		t.Errorf("a sign-in the world asked for: prompt %q", p)
+	}
+}
+
+// db5dcf99be: a user who did not sign in ("Anonymous", or declined at the provider) goes back to the world.
+func TestASignInThatEndsWithoutAnAccountGoesBackToTheWorld(t *testing.T) {
+	var revoked atomic.Int32
+	h := newOpenIDAPI(t, fakeProvider(t, &revoked).URL, "")
+	const playURI = "http://play.test/_/global/maps.test/a.json"
+	for _, e := range []string{"login_required", "access_denied"} {
+		r := httptest.NewRequest("GET", "/openid-callback?error="+e+"&state=s", nil)
+		r.AddCookie(&http.Cookie{Name: "playUri", Value: url.QueryEscape(playURI)})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != playURI {
+			t.Errorf("%s: %d %s", e, w.Code, w.Header().Get("Location"))
+		}
+	}
+	r := httptest.NewRequest("GET", "/openid-callback?error=server_error", nil)
+	r.AddCookie(&http.Cookie{Name: "playUri", Value: url.QueryEscape(playURI)})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("another error of the provider stays an error: %d", w.Code)
+	}
+}
+
+// signOutPageAdmin names the world's own sign-out page, as the WorkAdventure administration does.
+type signOutPageAdmin struct{ admin.Admin }
+
+func (a signOutPageAdmin) MapDetails(ctx context.Context, q admin.MapQuery) (admin.MapDetails, error) {
+	d, err := a.Admin.MapDetails(ctx, q)
+	if d.Raw == nil {
+		d.Raw = map[string]any{}
+	}
+	d.Raw["opidLogoutRedirectUrl"] = "https://admin.test/logout"
+	return d, err
+}
+
+// e753139072: the sign-out goes through the world's own sign-out page and back; an expired token, or one without an
+// access token, still signs out.
+func TestTheSignOutGoesThroughTheWorldsSignOutPage(t *testing.T) {
+	var revoked atomic.Int32
+	provider := fakeProvider(t, &revoked)
+	cfg := &config.Config{PusherURL: "http://play.test/", OpidWokaNamePolicy: "user_input", StartRoomURL: "/_/global/start.json",
+		FrontURL: "http://front.test/", OpenID: config.OpenID{ClientID: "client", ClientSecret: "s3cret", Issuer: provider.URL, Scope: "openid email"}}
+	local, err := admin.NewLocal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(cfg, auth.New("secret"), signOutPageAdmin{local}, NewFrontAssets("http://unused", "", "v1"), http.NotFoundHandler(), "1.0.0")
+	const playURI = "http://play.test/_/global/maps.test/a.json"
+	expired, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"identifier": "john.doe@example.com", "accessToken": "at-1",
+		"exp": time.Now().Add(-time.Hour).Unix()}).SignedString([]byte("secret"))
+	anonymous, _ := auth.New("secret").Create(auth.Token{Identifier: "a-uuid"})
+	logout := func(token, redirect string) *httptest.ResponseRecorder {
+		return get(h, "GET", "/logout?playUri="+url.QueryEscape(playURI)+"&token="+token+"&redirect="+url.QueryEscape(redirect), nil, nil)
+	}
+	for name, token := range map[string]string{"expired": expired, "no access token": anonymous} {
+		if w := logout(token, ""); w.Code != http.StatusFound || w.Header().Get("Location") != playURI {
+			t.Errorf("%s: %d %s", name, w.Code, w.Header().Get("Location"))
+		}
+	}
+
+	w := logout(anonymous, "https://admin.test/logout?playUri=x&token=y")
+	loc, _ := url.Parse(w.Header().Get("Location"))
+	if w.Code != http.StatusFound || loc.Host != "admin.test" || loc.Query().Get("token") != "y" ||
+		loc.Query().Get("post_logout_redirect_uri") != "http://play.test/logout-callback" {
+		t.Fatalf("the world's sign-out page: %d %s", w.Code, loc)
+	}
+	var playCookie *http.Cookie
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "playUri" {
+			playCookie = c
+		}
+	}
+	if playCookie == nil {
+		t.Fatal("no playUri cookie for the way back")
+	}
+	if w := logout(anonymous, "https://evil.test/logout"); w.Header().Get("Location") != playURI {
+		t.Errorf("a page that is not the world's: %s", w.Header().Get("Location"))
+	}
+
+	r := httptest.NewRequest("GET", "/logout-callback", nil)
+	r.AddCookie(playCookie)
+	cb := httptest.NewRecorder()
+	h.ServeHTTP(cb, r)
+	if cb.Code != http.StatusFound || cb.Header().Get("Location") != playURI {
+		t.Errorf("logout-callback: %d %s", cb.Code, cb.Header().Get("Location"))
+	}
+	r = httptest.NewRequest("GET", "/logout-callback", nil)
+	r.AddCookie(&http.Cookie{Name: "playUri", Value: url.QueryEscape("http://evil.test/")})
+	cb = httptest.NewRecorder()
+	h.ServeHTTP(cb, r)
+	if cb.Header().Get("Location") != "http://front.test/" {
+		t.Errorf("logout-callback to another host: %s", cb.Header().Get("Location"))
+	}
+}
+
 func TestOpenIDRefusesOtherHosts(t *testing.T) {
 	var revoked atomic.Int32
 	h := newOpenIDAPI(t, fakeProvider(t, &revoked).URL, "")
@@ -303,6 +431,25 @@ func TestOpenIDGoesThroughMatrix(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if !strings.Contains(w.Body.String(), `new URL("http://play.test/_/global/a.json?matrixLoginToken=lt")`) {
+		t.Fatalf("matrix-callback: %s", w.Body)
+	}
+}
+
+// 857d2152bc: the Matrix SSO login comes back with the expected localpart (from the id_token), which the front gets.
+func TestTheMatrixLoginCarriesTheExpectedAccount(t *testing.T) {
+	var revoked atomic.Int32
+	provider := fakeProvider(t, &revoked)
+	matrixLocalPart.Store("john.doe")
+	h := newOpenIDAPI(t, provider.URL, "http://matrix.test/")
+	if body := login(t, h, provider.URL).Body.String(); !strings.Contains(body,
+		`redirectUrl=http%3A%2F%2Fplay.test%2Fmatrix-callback%3Flocalpart%3Djohn.doe"`) {
+		t.Fatalf("callback: %s", body)
+	}
+	r := httptest.NewRequest("GET", "/matrix-callback?loginToken=lt&localpart=john.doe", nil)
+	r.AddCookie(&http.Cookie{Name: "playUri", Value: url.QueryEscape("http://play.test/_/global/a.json")})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), `new URL("http://play.test/_/global/a.json?matrixLocalPart=john.doe\u0026matrixLoginToken=lt")`) {
 		t.Fatalf("matrix-callback: %s", w.Body)
 	}
 }

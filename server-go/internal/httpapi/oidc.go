@@ -21,6 +21,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/workadventure/workadventure/server-go/internal/admin"
 	"github.com/workadventure/workadventure/server-go/internal/auth"
 	"github.com/workadventure/workadventure/server-go/internal/config"
 )
@@ -247,6 +248,7 @@ func (api *API) registerOpenID(mux *http.ServeMux) {
 	mux.HandleFunc("GET /openid-callback", api.openIDCallback)
 	mux.HandleFunc("GET /matrix-callback", api.matrixCallback)
 	mux.HandleFunc("GET /logout", api.logout)
+	mux.HandleFunc("GET /logout-callback", api.logoutCallback)
 }
 
 // Cookies of the login flow. Values are query-escaped: a play URI may hold characters a cookie cannot.
@@ -310,8 +312,12 @@ func (api *API) loginScreen(w http.ResponseWriter, r *http.Request) {
 
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(login.Verifier), oidc.Nonce(login.Nonce),
 		oauth2.SetAuthURLParam("playUri", playURI)}
-	if o.cfg.Prompt != "" {
-		opts = append(opts, oauth2.SetAuthURLParam("prompt", o.cfg.Prompt))
+	prompt := o.cfg.Prompt
+	if q.Get("manuallyTriggered") == "true" { // the Login button: the provider asks again
+		prompt = o.cfg.LoginButtonPrompt
+	}
+	if prompt != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("prompt", prompt))
 	}
 	if o.cfg.AccessType != "" {
 		opts = append(opts, oauth2.SetAuthURLParam("access_type", o.cfg.AccessType))
@@ -331,6 +337,15 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 	playURI := cookie(r, "playUri")
 	if playURI == "" {
 		http.Error(w, "Missing playUri in cookies", http.StatusInternalServerError)
+		return
+	}
+	// The user did not sign in: "Anonymous" on the WorkAdventure administration's login page (login_required), or
+	// declined at the provider (access_denied). Back to the world, without a token.
+	if e := r.URL.Query().Get("error"); e == "login_required" || e == "access_denied" {
+		clearCookie(w, "playUri")
+		clearCookie(w, "code_verifier")
+		clearCookie(w, "oidc_state")
+		http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain at /login-screen before it went in the cookie
 		return
 	}
 	claims, tokens, err := api.oidc.exchange(r)
@@ -376,7 +391,13 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid Matrix URL", http.StatusInternalServerError)
 		return
 	}
-	m.Path, m.RawQuery = "/_matrix/client/v3/login/sso/redirect", url.Values{"redirectUrl": {api.oidc.pusherURL + "/matrix-callback"}}.Encode()
+	// With the expected localpart, a Matrix Authentication Service only skips its "Continue" page when its browser
+	// session is for this account, instead of silently opening someone else's chat.
+	callback := api.oidc.pusherURL + "/matrix-callback"
+	if lp := claimString(claims, "matrix_local_part"); lp != "" {
+		callback += "?" + url.Values{"localpart": {lp}}.Encode()
+	}
+	m.Path, m.RawQuery = "/_matrix/client/v3/login/sso/redirect", url.Values{"redirectUrl": {callback}}.Encode()
 	if idp := claimString(claims, "matrix_identity_provider"); idp != "" {
 		m.Path += "/" + idp
 	}
@@ -432,7 +453,20 @@ func (o *openID) exchange(r *http.Request) (map[string]any, *oauth2.Token, error
 		return nil, nil, errors.New("id_token: nonce mismatch")
 	}
 	claims, err := o.userinfo(r.Context(), tokens.AccessToken, url.Values{"playUri": {cookie(r, "playUri")}})
-	return claims, tokens, err
+	if err != nil {
+		return nil, nil, err
+	}
+	// The user's Matrix localpart is read from the id_token (OPID_SCOPE with "matrix", WorkAdventure admin), not from
+	// userinfo: it lets the chat login refuse a session of another account.
+	var id struct {
+		MatrixLocalPart string `json:"matrix_local_part"`
+	}
+	_ = idToken.Claims(&id) // a claim of another type is no localpart
+	delete(claims, "matrix_local_part")
+	if id.MatrixLocalPart != "" {
+		claims["matrix_local_part"] = id.MatrixLocalPart
+	}
+	return claims, tokens, nil
 }
 
 func (api *API) matrixCallback(w http.ResponseWriter, r *http.Request) {
@@ -455,6 +489,10 @@ func (api *API) matrixCallback(w http.ResponseWriter, r *http.Request) {
 	clearCookie(w, "authToken")
 	params := u.Query()
 	params.Add("matrixLoginToken", q.Get("loginToken"))
+	// The front checks that the login token opens this account, and refuses another one.
+	if q.Get("localpart") != "" {
+		params.Add("matrixLocalPart", q.Get("localpart"))
+	}
 	if q.Get("chatRoomId") != "" {
 		params.Add("chatRoomId", q.Get("chatRoomId"))
 	}
@@ -476,9 +514,9 @@ func redirectPage(w http.ResponseWriter, script string, values ...string) {
 	_, _ = fmt.Fprintf(w, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <script>\n        "+script+"\n    </script>\n</head>\n<body>\n</body>\n</html>", args...)
 }
 
-// logout revokes the access token and the refresh token, then goes back to the room, where the front logs in anonymously.
-// ponytail: the "redirect" parameter of the pusher (an open redirect, and /logout-callback behind it) is left out:
-// the front never sends it.
+// logout revokes the access token and the refresh token, then goes back to the room, where the front logs in
+// anonymously (or is sent to sign in, if the world requires it). With redirect, the world's own sign-out page (the
+// administration's) runs first, in the browser that signed in: it comes back to /logout-callback.
 func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	playURI := q.Get("playUri")
@@ -490,16 +528,13 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized domain in playUri", http.StatusForbidden)
 		return
 	}
-	tok, err := api.auth.Verify(q.Get("token"))
+	// An expired token still signs the user out; a token without an OpenID access token has nothing to revoke.
+	tok, err := api.auth.VerifyIgnoringExpiry(q.Get("token"))
 	if err != nil {
 		http.Error(w, "Invalid token", http.StatusUnauthorized)
 		return
 	}
-	if tok.AccessToken == "" {
-		http.Error(w, "Cannot log out, no access token found.", http.StatusInternalServerError)
-		return
-	}
-	if meta, err := api.oidc.metadata(r.Context()); err == nil && meta.RevocationEndpoint != "" {
+	if meta, err := api.oidc.metadata(r.Context()); err == nil && meta.RevocationEndpoint != "" && tok.AccessToken != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		if err := api.oidc.postForm(ctx, meta.RevocationEndpoint, url.Values{"token": {tok.AccessToken}}, nil); err != nil {
@@ -512,6 +547,59 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("cannot revoke the OpenID refresh token", "error", err)
 			}
 		}
+	}
+	signOut := api.worldSignOutPage(r.Context(), playURI, q.Get("redirect"))
+	if signOut == nil {
+		http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain above
+		return
+	}
+	setCookie(w, r, "playUri", playURI)
+	params := signOut.Query()
+	params.Set("post_logout_redirect_uri", api.oidc.pusherURL+"/logout-callback")
+	signOut.RawQuery = params.Encode()
+	http.Redirect(w, r, signOut.String(), http.StatusFound)
+}
+
+// worldSignOutPage is redirect when it is the world's own sign-out page (opidLogoutRedirectUrl of its map details,
+// the same scheme, host and path), else nil: the pusher redirects to any URL it is given, Go only to the page the
+// admin names.
+func (api *API) worldSignOutPage(ctx context.Context, playURI, redirect string) *url.URL {
+	if redirect == "" {
+		return nil
+	}
+	got, err := url.Parse(redirect)
+	if err != nil {
+		return nil
+	}
+	details, err := api.admin.MapDetails(ctx, admin.MapQuery{PlayURI: playURI})
+	if err != nil {
+		slog.Warn("cannot read the world's sign-out page", "error", err)
+		return nil
+	}
+	page, _ := details.Raw["opidLogoutRedirectUrl"].(string)
+	base, err := url.Parse(playURI)
+	if page == "" || err != nil {
+		return nil
+	}
+	want, err := base.Parse(page)
+	if err != nil || want.Scheme != got.Scheme || want.Host != got.Host || want.Path != got.Path {
+		return nil
+	}
+	return got
+}
+
+// logoutCallback is the end of the world's sign-out page: back to the world /logout kept in a cookie.
+func (api *API) logoutCallback(w http.ResponseWriter, r *http.Request) {
+	playURI := cookie(r, "playUri")
+	clearCookie(w, "playUri")
+	// Set by /logout, but the browser holds it: checked again.
+	if playURI == "" || !api.admin.VerifyDomain(r.Context(), playURI) {
+		front := api.cfg.FrontURL
+		if front == "" {
+			front = "/"
+		}
+		http.Redirect(w, r, front, http.StatusFound)
+		return
 	}
 	http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain above
 }

@@ -110,6 +110,7 @@ type Config struct {
 	SkipCameraPage                   bool
 	DefaultCameraPrivacySettings     bool
 	DefaultMicrophonePrivacySettings bool
+	// BypassApp: never offer to install an app, the desktop one or the web app (BYPASS_APP, formerly BYPASS_PWA).
 	BypassApp                        bool
 	ProvideDefaultWokaName           string
 	ProvideDefaultWokaTexture        string
@@ -122,6 +123,7 @@ type Config struct {
 	EnableIssueReport                bool
 	EnableTutorial                   bool
 	OnboardingStartDelay             int
+	// OnboardingURL is the world's onboarding JSON (ONBOARDING_URL), fetched by the browsers; empty without one.
 	OnboardingURL                    string
 	MatrixEnabled                    bool
 	GoogleDrivePickerClientID        string
@@ -156,8 +158,12 @@ type Config struct {
 // OpenID is the OpenID Connect client (OPENID_* variables, or the deprecated OPID_* ones). Login is enabled when
 // ClientID is set.
 type OpenID struct {
-	ClientID, ClientSecret, Issuer        string
-	Scope, Prompt                         string
+	ClientID, ClientSecret, Issuer string
+	Scope, Prompt                  string
+	// LoginButtonPrompt is the prompt of a sign-in the user asked for with the Login button (manuallyTriggered), not
+	// one a world sends them to: after a sign-out the provider's session is still alive, and would sign them straight
+	// back in. OPENID_LOGIN_BUTTON_PROMPT, added to Prompt.
+	LoginButtonPrompt                     string
 	UsernameClaim, LocaleClaim, TagsClaim string
 	// AccessType is the access_type sent on the authorization request ("" sends none). Google wants "offline" to
 	// hand out a refresh token, and ignores the offline_access scope other providers expect in the scope.
@@ -284,6 +290,7 @@ type vars struct {
 	OpenidLocaleClaim                string      `env:"OPENID_LOCALE_CLAIM"`
 	OpenidProfileScreenProvider      string      `env:"OPENID_PROFILE_SCREEN_PROVIDER"`
 	OpenidPrompt                     string      `env:"OPENID_PROMPT"`
+	OpenidLoginButtonPrompt          string      `env:"OPENID_LOGIN_BUTTON_PROMPT"`
 	OpenidScope                      string      `env:"OPENID_SCOPE"`
 	OpenidTagsClaim                  string      `env:"OPENID_TAGS_CLAIM"`
 	OpenidUsernameClaim              string      `env:"OPENID_USERNAME_CLAIM"`
@@ -547,7 +554,7 @@ func parse(environ map[string]string) (*Config, error) {
 		SkipCameraPage:                   v.SkipCameraPage,
 		DefaultCameraPrivacySettings:     v.DefaultCameraPrivacySettings,
 		DefaultMicrophonePrivacySettings: v.DefaultMicrophonePrivacySettings,
-		BypassApp:                        parseBypassApp(v, &errs),
+	BypassApp:                        parseBypassApp(v, &errs),
 		ProvideDefaultWokaName:           oneOf(&errs, "PROVIDE_DEFAULT_WOKA_NAME", v.ProvideDefaultWokaName, "no", "random", "fix", "fix-plus-random-numbers"),
 		ProvideDefaultWokaTexture:        oneOf(&errs, "PROVIDE_DEFAULT_WOKA_TEXTURE", v.ProvideDefaultWokaTexture, "no", "random", "fix"),
 		EnableChat:                       v.EnableChat,
@@ -630,6 +637,7 @@ func applyOpenID(c *Config, v *vars, errs *[]string) {
 	if c.OpenID.Prompt == "" && deprecated {
 		c.OpenID.Prompt = "login"
 	}
+	c.OpenID.LoginButtonPrompt = loginButtonPrompt(c.OpenID.Prompt, v.OpenidLoginButtonPrompt, c.OpenID.Issuer)
 	if c.OpenID.ClientID != "" && c.PusherURL == "" {
 		*errs = append(*errs, "PUSHER_URL: required with OPENID_CLIENT_ID")
 	}
@@ -674,7 +682,8 @@ type Analytics struct {
 	MaxQueue, MaxBatch     int
 }
 
-// Matrix is the Synapse admin of the pusher (MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_ADMIN_PASSWORD or MATRIX_ADMIN_ACCESS_TOKEN, MATRIX_DOMAIN).
+// Matrix is the Synapse admin of the pusher (MATRIX_API_URI, MATRIX_ADMIN_USER, MATRIX_DOMAIN, and
+// MATRIX_ADMIN_ACCESS_TOKEN or else MATRIX_ADMIN_PASSWORD).
 type Matrix struct{ APIURI, AdminUser, AdminPassword, AdminAccessToken, Domain string }
 
 func parseBoolFlag(name, raw string, errs *[]string) (bool, bool) {
@@ -714,4 +723,23 @@ func webHook(v *vars) mapstorage.WebHook {
 // Complete says whether the recording bucket is set (LIVEKIT_RECORDING_S3_*).
 func (r RecordingS3) Complete() bool {
 	return r.Endpoint != "" && r.Bucket != "" && r.AccessKey != "" && r.Secret != "" && r.Region != ""
+}
+
+// loginButtonPrompt is prompt plus the one of the Login button: OPENID_LOGIN_BUTTON_PROMPT, else "select_account" for
+// Google (which does not support "login") and Microsoft, "login" for the others. Each value once.
+// ponytail: guessed from the issuer, OPENID_LOGIN_BUTTON_PROMPT sets the value a provider supports.
+func loginButtonPrompt(prompt, button, issuer string) string {
+	if button == "" {
+		button = "login"
+		if strings.HasPrefix(issuer+"/", "https://accounts.google.com/") || strings.HasPrefix(issuer+"/", "https://login.microsoftonline.com/") {
+			button = "select_account"
+		}
+	}
+	var out []string
+	for _, p := range strings.Fields(prompt + " " + button) {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " ")
 }

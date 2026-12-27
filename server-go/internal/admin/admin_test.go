@@ -74,3 +74,49 @@ func TestTheRecordButtonFollowsTheRecordingSetup(t *testing.T) {
 		t.Fatalf("a logged user records once S3 and LiveKit are set: %v %v %v", d.Raw["recording"], anonymous.CanRecord, logged.CanRecord)
 	}
 }
+
+// Without an admin, the room details carry BYPASS_APP as bypassApp, the name the front reads first (90ad896006).
+func TestLocalRoomDetailsCarryBypassApp(t *testing.T) {
+	l, err := NewLocal(&config.Config{BypassApp: true, FrontEnv: config.FrontEnv{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := l.mapDetails(MapQuery{PlayURI: "http://play.test/_/global/maps.test/a.json"})
+	if err != nil || d["bypassApp"] != true {
+		t.Fatalf("got %v %v", d["bypassApp"], err)
+	}
+	if _, ok := d["bypassPwa"]; ok {
+		t.Fatal("bypassPwa is the former name: the admin may still send it, this server does not")
+	}
+}
+
+// ONBOARDING_URL gives a self-hosted world its own tips and announcements: the room details name the file, and
+// leave the key out without one, so that the front only shows the built-in ones (fc1c267bbe).
+func TestLocalRoomDetailsNameTheOnboardingFile(t *testing.T) {
+	q := MapQuery{PlayURI: "http://play.test/_/global/maps.test/a.json"}
+	for _, u := range []string{"", "https://maps.test/onboarding.json"} {
+		l, err := NewLocal(&config.Config{OnboardingURL: u, FrontEnv: config.FrontEnv{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := l.mapDetails(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := d["onboardingUrl"]; ok != (u != "") || (ok && got != u) {
+			t.Errorf("ONBOARDING_URL=%q: onboardingUrl is %v (present: %v)", u, got, ok)
+		}
+	}
+}
+
+// A world without an admin has no icon of its own: its room details carry no metatags, or the desktop app would
+// show the stock icon as the world's (468cf34f83). The page itself still gets the default tags.
+func TestLocalRoomDetailsCarryNoDefaultMetaTags(t *testing.T) {
+	d, err := local(t).mapDetails(MapQuery{PlayURI: "http://play.test/_/global/maps.test/a.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d["metatags"]; ok {
+		t.Fatalf("no metatags without an admin, got %v", d["metatags"])
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"net/netip"
 	"os"
 	"regexp"
@@ -164,6 +165,87 @@ func TestAnOnboardingURLIsAbsoluteOrFromTheRoot(t *testing.T) {
 	for _, v := range []string{"tips.json", "./tips.json", "cdn.test/o.json", "https://", "http:"} {
 		if _, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_URL": v}); err == nil || !strings.Contains(err.Error(), "ONBOARDING_URL") {
 			t.Errorf("%q: accepted (%v)", v, err)
+		}
+	}
+}
+
+// BYPASS_APP took over from BYPASS_PWA (90ad896006): the old name is read only when the new one is not set, and the
+// front only gets the new one.
+func TestBypassAppFallsBackToItsFormerName(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want bool
+	}{
+		{map[string]string{}, false},
+		{map[string]string{"BYPASS_PWA": "true"}, true},
+		{map[string]string{"BYPASS_APP": "true"}, true},
+		{map[string]string{"BYPASS_APP": "false", "BYPASS_PWA": "true"}, false},
+		{map[string]string{"BYPASS_APP": "", "BYPASS_PWA": "true"}, true},
+	} {
+		tc.env["SECRET_KEY"] = "s"
+		c, err := parse(tc.env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := envMap(t, c.FrontEnv)
+		if c.BypassApp != tc.want || env["BYPASS_APP"] != tc.want {
+			t.Errorf("%v: BypassApp %v, window.env %v, want %v", tc.env, c.BypassApp, env["BYPASS_APP"], tc.want)
+		}
+		if _, ok := env["BYPASS_PWA"]; ok {
+			t.Errorf("%v: the front no longer reads BYPASS_PWA", tc.env)
+		}
+	}
+}
+
+// The front waits ONBOARDING_START_DELAY seconds in a world before a tip starts by itself (40546607b4): 30 by
+// default, 0 on a test stack.
+func TestTheFrontGetsTheOnboardingStartDelay(t *testing.T) {
+	for value, want := range map[string]float64{"": 30, "0": 0, "45": 45} {
+		c, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_START_DELAY": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := envMap(t, c.FrontEnv)["ONBOARDING_START_DELAY"]; got != want {
+			t.Errorf("ONBOARDING_START_DELAY=%q: window.env has %v, want %v", value, got, want)
+		}
+	}
+	if _, err := parse(map[string]string{"SECRET_KEY": "s", "ONBOARDING_START_DELAY": "soon"}); err == nil {
+		t.Error("a delay that is not a number must be refused at startup")
+	}
+}
+
+// The Matrix chat is on with the admin's access token as well as with its password (003064ecb1).
+func TestMatrixIsEnabledByATokenOrAPassword(t *testing.T) {
+	base := map[string]string{"SECRET_KEY": "s", "MATRIX_PUBLIC_URI": "http://m", "MATRIX_API_URI": "http://m", "MATRIX_ADMIN_USER": "admin", "MATRIX_DOMAIN": "d"}
+	for secret, want := range map[string]bool{"": false, "MATRIX_ADMIN_PASSWORD": true, "MATRIX_ADMIN_ACCESS_TOKEN": true} {
+		env := maps.Clone(base)
+		if secret != "" {
+			env[secret] = "x"
+		}
+		c, err := parse(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.MatrixEnabled != want {
+			t.Errorf("with %q: MatrixEnabled is %v", secret, c.MatrixEnabled)
+		}
+	}
+}
+
+// 626f8b7e5d: the Login button asks the provider again, with the prompt it supports, added to OPENID_PROMPT.
+func TestTheLoginButtonPromptDependsOnTheProvider(t *testing.T) {
+	for _, c := range []struct{ prompt, button, issuer, want string }{
+		{"", "", "https://keycloak.test/realms/wa", "login"},
+		{"", "", "https://accounts.google.com", "select_account"},
+		{"", "", "https://login.microsoftonline.com/tenant/v2.0", "select_account"},
+		{"consent", "", "https://keycloak.test", "consent login"},
+		{"login", "", "https://keycloak.test", "login"},
+		{"", "none", "https://accounts.google.com", "none"},
+	} {
+		env := map[string]string{"SECRET_KEY": "s", "PUSHER_URL": "http://p", "OPENID_CLIENT_ID": "c", "OPENID_CLIENT_ISSUER": c.issuer,
+			"OPENID_PROMPT": c.prompt, "OPENID_LOGIN_BUTTON_PROMPT": c.button}
+		if cfg, err := parse(env); err != nil || cfg.OpenID.LoginButtonPrompt != c.want {
+			t.Errorf("%+v: %q %v", c, cfg.OpenID.LoginButtonPrompt, err)
 		}
 	}
 }
