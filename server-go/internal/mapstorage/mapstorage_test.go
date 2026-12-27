@@ -638,7 +638,7 @@ func TestNotFoundResponsesAreNotCached(t *testing.T) {
 	if missing.Code != http.StatusNotFound || missing.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing image: %d Cache-Control=%q", missing.Code, missing.Header().Get("Cache-Control"))
 	}
-	privateMissing := hs.do("GET", "/%70rivate/files/"+image, nil, "")
+	privateMissing := hs.do("GET", "/Private/files/"+image, nil, "")
 	if privateMissing.Code != http.StatusNotFound || privateMissing.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("unauthenticated private path: %d Cache-Control=%q", privateMissing.Code, privateMissing.Header().Get("Cache-Control"))
 	}
