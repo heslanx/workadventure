@@ -630,3 +630,22 @@ func TestPrivateFilesOnlyThroughTheTokenRouteOfTheirWorld(t *testing.T) {
 		t.Error(`the domain "." reached another world's folder`)
 	}
 }
+
+func TestNotFoundResponsesAreNotCached(t *testing.T) {
+	hs := newHarness(t)
+	const image = "0b8e3b9e-4f0a-4c1e-9d5b-2a6f1c7e8d90-chair.png"
+	missing := hs.do("GET", "/entities/"+image, nil, "")
+	if missing.Code != http.StatusNotFound || missing.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing image: %d Cache-Control=%q", missing.Code, missing.Header().Get("Cache-Control"))
+	}
+	privateMissing := hs.do("GET", "/%70rivate/files/"+image, nil, "")
+	if privateMissing.Code != http.StatusNotFound || privateMissing.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unauthenticated private path: %d Cache-Control=%q", privateMissing.Code, privateMissing.Header().Get("Cache-Control"))
+	}
+	_ = os.MkdirAll(filepath.Join(hs.dir, "entities"), 0o755)
+	_ = os.WriteFile(filepath.Join(hs.dir, "entities", image), []byte("png"), 0o644)
+	stored := hs.do("GET", "/entities/"+image, nil, "")
+	if stored.Code != http.StatusOK || stored.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("stored image: %d Cache-Control=%q", stored.Code, stored.Header().Get("Cache-Control"))
+	}
+}

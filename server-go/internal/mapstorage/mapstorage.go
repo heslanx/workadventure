@@ -431,6 +431,12 @@ var (
 	audioTypes = map[string]string{".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".flac": "audio/x-flac"}
 )
 
+// notFound answers 404 without letting browsers or CDNs cache a missing file that may be uploading.
+func notFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.NotFound(w, r)
+}
+
 // serve answers a stored file. The uploaded files of "private/" are only served when the caller's token was
 // checked (allowPrivate, privateFile).
 func (s *Store) serve(w http.ResponseWriter, r *http.Request, cacheControl string, allowPrivate bool) {
@@ -441,7 +447,7 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request, cacheControl strin
 		return
 	}
 	if !allowPrivate && isPrivate(key) {
-		http.NotFound(w, r)
+		notFound(w, r)
 		return
 	}
 	if key, err = s.scoped(r, key); err != nil {
@@ -450,18 +456,18 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request, cacheControl strin
 	}
 	f, err := s.file(key)
 	if err != nil {
-		http.NotFound(w, r)
+		notFound(w, r)
 		return
 	}
 	file, err := os.Open(f) //nolint:gosec // a key of the store: no "..", under its root
 	if err != nil {
-		http.NotFound(w, r)
+		notFound(w, r)
 		return
 	}
 	defer func() { _ = file.Close() }() // read only
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		http.NotFound(w, r)
+		notFound(w, r)
 		return
 	}
 	ext := strings.ToLower(path.Ext(key))
