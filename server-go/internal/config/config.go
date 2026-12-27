@@ -111,42 +111,42 @@ type Config struct {
 	DefaultCameraPrivacySettings     bool
 	DefaultMicrophonePrivacySettings bool
 	// BypassApp: never offer to install an app, the desktop one or the web app (BYPASS_APP, formerly BYPASS_PWA).
-	BypassApp                        bool
-	ProvideDefaultWokaName           string
-	ProvideDefaultWokaTexture        string
-	OpidWokaNamePolicy               string
-	EnableChat                       bool
-	EnableChatUpload                 bool
-	EnableChatOnlineList             bool
-	EnableChatDisconnectedList       bool
-	EnableSay                        bool
-	EnableIssueReport                bool
-	EnableTutorial                   bool
-	OnboardingStartDelay             int
+	BypassApp                  bool
+	ProvideDefaultWokaName     string
+	ProvideDefaultWokaTexture  string
+	OpidWokaNamePolicy         string
+	EnableChat                 bool
+	EnableChatUpload           bool
+	EnableChatOnlineList       bool
+	EnableChatDisconnectedList bool
+	EnableSay                  bool
+	EnableIssueReport          bool
+	EnableTutorial             bool
+	OnboardingStartDelay       int
 	// OnboardingURL is the world's onboarding JSON (ONBOARDING_URL), fetched by the browsers; empty without one.
-	OnboardingURL                    string
-	MatrixEnabled                    bool
-	GoogleDrivePickerClientID        string
-	RecordingConfigured              bool
-	RecordingS3                      RecordingS3
-	AllowedCORSOrigin                string
-	MatrixPublicURI                  string
-	Matrix                           Matrix   // the Synapse admin, when MatrixEnabled
-	Jitsi                            Jitsi    // JITSI_URL, JITSI_ISS, SECRET_JITSI_KEY: the server-wide Jitsi, unless the admin gives one
-	BBB                              BBB      // BBB_URL, BBB_SECRET
-	MapStorageAPIToken               string   // MAP_STORAGE_API_TOKEN: map-storage's calls to /roomArea and the resourceUrls
-	WhitelistedResourceURLs          []string // WHITELISTED_RESOURCE_URLS: the origins a resourceUrl may point to, PUSHER_URL's besides
-	ProfileScreenProvider            string   // OPENID_PROFILE_SCREEN_PROVIDER, else ADMIN_URL/profile: where /profile-callback sends the browser
-	AutologinURL                     string   // AUTOLOGIN_URL, else ADMIN_URL/workadventure/login: where ?access_key= goes
-	StunServer                       string
-	TurnServer                       string
-	TurnUser                         string
-	TurnPassword                     string
-	TurnStaticAuthSecret             string
-	ServerName                       string
-	ServerMotd                       string
-	ServerIcon                       string
-	NodeEnv                          string
+	OnboardingURL             string
+	MatrixEnabled             bool
+	GoogleDrivePickerClientID string
+	RecordingConfigured       bool
+	RecordingS3               RecordingS3
+	AllowedCORSOrigin         string
+	MatrixPublicURI           string
+	Matrix                    Matrix   // the Synapse admin, when MatrixEnabled
+	Jitsi                     Jitsi    // JITSI_URL, JITSI_ISS, SECRET_JITSI_KEY: the server-wide Jitsi, unless the admin gives one
+	BBB                       BBB      // BBB_URL, BBB_SECRET
+	MapStorageAPIToken        string   // MAP_STORAGE_API_TOKEN: map-storage's calls to /roomArea and the resourceUrls
+	WhitelistedResourceURLs   []string // WHITELISTED_RESOURCE_URLS: the origins a resourceUrl may point to, PUSHER_URL's besides
+	ProfileScreenProvider     string   // OPENID_PROFILE_SCREEN_PROVIDER, else ADMIN_URL/profile: where /profile-callback sends the browser
+	AutologinURL              string   // AUTOLOGIN_URL, else ADMIN_URL/workadventure/login: where ?access_key= goes
+	StunServer                string
+	TurnServer                string
+	TurnUser                  string
+	TurnPassword              string
+	TurnStaticAuthSecret      string
+	ServerName                string
+	ServerMotd                string
+	ServerIcon                string
+	NodeEnv                   string
 
 	// Sentry is where the server reports its errors. DSN is SENTRY_DSN_PUSHER, as on the play container this server
 	// replaces, else SENTRY_DSN, as on the back; empty: no reporting.
@@ -557,7 +557,7 @@ func parse(environ map[string]string) (*Config, error) {
 		SkipCameraPage:                   v.SkipCameraPage,
 		DefaultCameraPrivacySettings:     v.DefaultCameraPrivacySettings,
 		DefaultMicrophonePrivacySettings: v.DefaultMicrophonePrivacySettings,
-	BypassApp:                        parseBypassApp(v, &errs),
+		BypassApp:                        parseBypassApp(v, &errs),
 		ProvideDefaultWokaName:           oneOf(&errs, "PROVIDE_DEFAULT_WOKA_NAME", v.ProvideDefaultWokaName, "no", "random", "fix", "fix-plus-random-numbers"),
 		ProvideDefaultWokaTexture:        oneOf(&errs, "PROVIDE_DEFAULT_WOKA_TEXTURE", v.ProvideDefaultWokaTexture, "no", "random", "fix"),
 		EnableChat:                       v.EnableChat,
@@ -629,9 +629,9 @@ func applyOpenID(c *Config, v *vars, errs *[]string) {
 	c.OpenID = OpenID{
 		ClientID: firstNonEmpty(v.OpenidClientID, v.OPIDClientID), ClientSecret: firstNonEmpty(v.OpenidClientSecret, v.OPIDClientSecret),
 		Issuer: firstNonEmpty(v.OpenidClientIssuer, v.OPIDClientIssuer), Scope: firstNonEmpty(v.OpenidScope, v.OPIDScope, "openid email profile "),
-		UsernameClaim: firstNonEmpty(v.OpenidUsernameClaim, v.OPIDUsernameClaim, "username"),
-		LocaleClaim:   firstNonEmpty(v.OpenidLocaleClaim, v.OPIDLocaleClaim, "locale"),
-		TagsClaim:     firstNonEmpty(v.OpenidTagsClaim, v.OPIDTagsClaim, "tags"),
+		UsernameClaim:     firstNonEmpty(v.OpenidUsernameClaim, v.OPIDUsernameClaim, "username"),
+		LocaleClaim:       firstNonEmpty(v.OpenidLocaleClaim, v.OPIDLocaleClaim, "locale"),
+		TagsClaim:         firstNonEmpty(v.OpenidTagsClaim, v.OPIDTagsClaim, "tags"),
 		Prompt:            firstNonEmpty(v.OpenidPrompt, v.OPIDPrompt),
 		AccessType:        v.OpenidAccessType,
 		RPInitiatedLogout: v.OpenidRPInitiatedLogout,

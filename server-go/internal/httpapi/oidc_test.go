@@ -57,7 +57,7 @@ func fakeProvider(t *testing.T, revoked *atomic.Int32) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/authorize",
 				"token_endpoint": srv.URL + "/token", "userinfo_endpoint": srv.URL + "/userinfo", "revocation_endpoint": srv.URL + "/revoke",
 				"end_session_endpoint": srv.URL + "/end-session",
-				"jwks_uri": srv.URL + "/jwks", "id_token_signing_alg_values_supported": []string{"RS256"}})
+				"jwks_uri":             srv.URL + "/jwks", "id_token_signing_alg_values_supported": []string{"RS256"}})
 		case "/jwks":
 			b64 := base64.RawURLEncoding.EncodeToString
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "kid": "k1", "alg": "RS256", "use": "sig",
