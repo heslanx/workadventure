@@ -168,6 +168,8 @@ type OpenID struct {
 	// AccessType is the access_type sent on the authorization request ("" sends none). Google wants "offline" to
 	// hand out a refresh token, and ignores the offline_access scope other providers expect in the scope.
 	AccessType string
+	// RPInitiatedLogout makes /logout also sign the user out of the OpenID provider (end_session_endpoint).
+	RPInitiatedLogout bool
 }
 
 // Load reads the configuration from the process environment.
@@ -291,6 +293,7 @@ type vars struct {
 	OpenidProfileScreenProvider      string      `env:"OPENID_PROFILE_SCREEN_PROVIDER"`
 	OpenidPrompt                     string      `env:"OPENID_PROMPT"`
 	OpenidLoginButtonPrompt          string      `env:"OPENID_LOGIN_BUTTON_PROMPT"`
+	OpenidRPInitiatedLogout          bool        `env:"OPENID_RP_INITIATED_LOGOUT"`
 	OpenidScope                      string      `env:"OPENID_SCOPE"`
 	OpenidTagsClaim                  string      `env:"OPENID_TAGS_CLAIM"`
 	OpenidUsernameClaim              string      `env:"OPENID_USERNAME_CLAIM"`
@@ -629,8 +632,9 @@ func applyOpenID(c *Config, v *vars, errs *[]string) {
 		UsernameClaim: firstNonEmpty(v.OpenidUsernameClaim, v.OPIDUsernameClaim, "username"),
 		LocaleClaim:   firstNonEmpty(v.OpenidLocaleClaim, v.OPIDLocaleClaim, "locale"),
 		TagsClaim:     firstNonEmpty(v.OpenidTagsClaim, v.OPIDTagsClaim, "tags"),
-		Prompt:        firstNonEmpty(v.OpenidPrompt, v.OPIDPrompt),
-		AccessType:    v.OpenidAccessType,
+		Prompt:            firstNonEmpty(v.OpenidPrompt, v.OPIDPrompt),
+		AccessType:        v.OpenidAccessType,
+		RPInitiatedLogout: v.OpenidRPInitiatedLogout,
 	}
 	deprecated := firstNonEmpty(v.OPIDClientID, v.OPIDClientSecret, v.OPIDClientIssuer, v.OPIDProfileScreenProvider, v.OPIDScope,
 		v.OPIDPrompt, v.OPIDUsernameClaim, v.OPIDLocaleClaim, v.OPIDWokaNamePolicy, v.OPIDTagsClaim) != ""

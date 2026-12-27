@@ -249,3 +249,14 @@ func TestTheLoginButtonPromptDependsOnTheProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenIDRPInitiatedLogoutDefaultsFalse(t *testing.T) {
+	c, err := parse(map[string]string{"SECRET_KEY": "s"})
+	if err != nil || c.OpenID.RPInitiatedLogout {
+		t.Fatalf("default: %+v %v", c.OpenID, err)
+	}
+	c, err = parse(map[string]string{"SECRET_KEY": "s", "OPENID_RP_INITIATED_LOGOUT": "true"})
+	if err != nil || !c.OpenID.RPInitiatedLogout {
+		t.Fatalf("enabled: %+v %v", c.OpenID, err)
+	}
+}

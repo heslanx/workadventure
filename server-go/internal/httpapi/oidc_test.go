@@ -56,6 +56,7 @@ func fakeProvider(t *testing.T, revoked *atomic.Int32) *httptest.Server {
 		case "/.well-known/openid-configuration":
 			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": srv.URL, "authorization_endpoint": srv.URL + "/authorize",
 				"token_endpoint": srv.URL + "/token", "userinfo_endpoint": srv.URL + "/userinfo", "revocation_endpoint": srv.URL + "/revoke",
+				"end_session_endpoint": srv.URL + "/end-session",
 				"jwks_uri": srv.URL + "/jwks", "id_token_signing_alg_values_supported": []string{"RS256"}})
 		case "/jwks":
 			b64 := base64.RawURLEncoding.EncodeToString
@@ -475,5 +476,86 @@ func TestOpenIDRefusesAnIDTokenItCannotTrust(t *testing.T) {
 	}
 	if cb := loginWith(t, h, provider.URL, func(v string) string { return v }); cb.Code != http.StatusFound {
 		t.Fatalf("the untouched flow still works: %d %s", cb.Code, cb.Body)
+	}
+}
+
+func TestOpenIDRPInitiatedLogout(t *testing.T) {
+	var revoked atomic.Int32
+	provider := fakeProvider(t, &revoked)
+	cfg := &config.Config{PusherURL: "http://play.test/", OpidWokaNamePolicy: "user_input", StartRoomURL: "/_/global/start.json",
+		FrontURL: "http://front.test/", OpenID: config.OpenID{ClientID: "client", ClientSecret: "s3cret", Issuer: provider.URL,
+			Scope: "openid email profile tags-scope", RPInitiatedLogout: true}}
+	local, err := admin.NewLocal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := New(cfg, auth.New("secret"), signOutPageAdmin{local}, NewFrontAssets("http://unused", "", "v1"), http.NotFoundHandler(), "1.0.0")
+	const playURI = "http://play.test/_/global/maps.test/a.json"
+
+	cb := login(t, h, provider.URL)
+	var idTokCookie *http.Cookie
+	for _, c := range cb.Result().Cookies() {
+		if c.Name == "oidc_id_token" {
+			idTokCookie = c
+		}
+	}
+	if idTokCookie == nil || !idTokCookie.HttpOnly || idTokCookie.Path != "/logout" || idTokCookie.Value == "" {
+		t.Fatalf("expected httpOnly oidc_id_token cookie scoped to /logout, got %+v", idTokCookie)
+	}
+
+	loc, _ := url.Parse(cb.Header().Get("Location"))
+	token := loc.Query().Get("token")
+	req := httptest.NewRequest("GET", "/logout?playUri="+url.QueryEscape(playURI)+"&token="+token, nil)
+	req.AddCookie(idTokCookie)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusFound {
+		t.Fatalf("logout: %d %s", w.Code, w.Body)
+	}
+	endLoc, _ := url.Parse(w.Header().Get("Location"))
+	if !strings.HasPrefix(endLoc.String(), provider.URL+"/end-session?") {
+		t.Fatalf("expected redirect to end_session_endpoint, got %s", endLoc)
+	}
+	if endLoc.Query().Get("client_id") != "client" ||
+		endLoc.Query().Get("post_logout_redirect_uri") != "http://play.test/logout-callback" ||
+		endLoc.Query().Get("id_token_hint") == "" ||
+		endLoc.Query().Get("state") == "" {
+		t.Fatalf("missing end_session params: %s", endLoc)
+	}
+
+	var playCookie, stateCookie *http.Cookie
+	var clearedIDTok bool
+	for _, c := range w.Result().Cookies() {
+		switch c.Name {
+		case "playUri":
+			playCookie = c
+		case "logoutState":
+			stateCookie = c
+		case "oidc_id_token":
+			clearedIDTok = c.MaxAge < 0 && c.Path == "/logout"
+		}
+	}
+	if playCookie == nil || stateCookie == nil || !clearedIDTok {
+		t.Fatalf("cookies after logout: play=%v state=%v clearedIDTok=%v", playCookie, stateCookie, clearedIDTok)
+	}
+
+	// Mismatched state sends back to FRONT_URL.
+	badReq := httptest.NewRequest("GET", "/logout-callback?state=wrong", nil)
+	badReq.AddCookie(playCookie)
+	badReq.AddCookie(stateCookie)
+	badCB := httptest.NewRecorder()
+	h.ServeHTTP(badCB, badReq)
+	if badCB.Code != http.StatusFound || badCB.Header().Get("Location") != "http://front.test/" {
+		t.Fatalf("bad state callback: %d %s", badCB.Code, badCB.Header().Get("Location"))
+	}
+
+	// Matching state follows admin opidLogoutRedirectUrl when it is not the provider's origin.
+	goodReq := httptest.NewRequest("GET", "/logout-callback?state="+endLoc.Query().Get("state"), nil)
+	goodReq.AddCookie(playCookie)
+	goodReq.AddCookie(stateCookie)
+	goodCB := httptest.NewRecorder()
+	h.ServeHTTP(goodCB, goodReq)
+	if goodCB.Code != http.StatusFound || goodCB.Header().Get("Location") != "https://admin.test/logout" {
+		t.Fatalf("good state callback: %d %s", goodCB.Code, goodCB.Header().Get("Location"))
 	}
 }

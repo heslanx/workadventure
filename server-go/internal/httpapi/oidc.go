@@ -49,6 +49,7 @@ type oidcMetadata struct {
 	TokenEndpoint         string   `json:"token_endpoint"`
 	UserinfoEndpoint      string   `json:"userinfo_endpoint"`
 	RevocationEndpoint    string   `json:"revocation_endpoint"`
+	EndSessionEndpoint    string   `json:"end_session_endpoint"`
 	JWKSURI               string   `json:"jwks_uri"`
 	Algorithms            []string `json:"id_token_signing_alg_values_supported"`
 }
@@ -257,6 +258,52 @@ func setCookie(w http.ResponseWriter, r *http.Request, name, value string) {
 		SameSite: http.SameSiteLaxMode}) // Lax: sent back on the provider's redirect, a top-level navigation
 }
 
+const (
+	idTokenCookie       = "oidc_id_token"
+	idTokenCookieMaxLen = 3000
+	idTokenCookieMaxAge = 30 * 24 * 60 * 60
+)
+
+func idTokenCookiePath(pusherURL string) string {
+	base, _ := url.Parse("http://localhost")
+	target := strings.TrimRight(pusherURL, "/") + "/logout"
+	u, err := base.Parse(target)
+	if err != nil {
+		return "/logout"
+	}
+	return u.Path
+}
+
+func setIDTokenCookie(w http.ResponseWriter, r *http.Request, pusherURL, idToken string) {
+	http.SetCookie(w, &http.Cookie{Name: idTokenCookie, Value: url.QueryEscape(idToken), Path: idTokenCookiePath(pusherURL),
+		MaxAge: idTokenCookieMaxAge, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only
+}
+
+func clearIDTokenCookie(w http.ResponseWriter, pusherURL string) {
+	http.SetCookie(w, &http.Cookie{Name: idTokenCookie, Value: "", Path: idTokenCookiePath(pusherURL),
+		MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
+}
+
+func (o *openID) endSessionURL(ctx context.Context, idTokenHint, state string) string {
+	meta, err := o.metadata(ctx)
+	if err != nil || meta.EndSessionEndpoint == "" {
+		return ""
+	}
+	u, err := url.Parse(meta.EndSessionEndpoint)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	q.Set("client_id", o.cfg.ClientID)
+	q.Set("post_logout_redirect_uri", o.pusherURL+"/logout-callback")
+	q.Set("state", state)
+	if idTokenHint != "" {
+		q.Set("id_token_hint", idTokenHint)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func clearCookie(w http.ResponseWriter, name string) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
 }
@@ -356,6 +403,11 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	clearCookie(w, "code_verifier")
 	clearCookie(w, "oidc_state")
+	if api.oidc.cfg.RPInitiatedLogout {
+		if rawIDToken, _ := tokens.Extra("id_token").(string); rawIDToken != "" && len(rawIDToken) <= idTokenCookieMaxLen {
+			setIDTokenCookie(w, r, api.oidc.pusherURL, rawIDToken)
+		}
+	}
 	email := claimString(claims, "email")
 	if email == "" {
 		email = claimString(claims, "sub")
@@ -548,6 +600,18 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	logoutState := newUUID()
+	var endSessionURL string
+	if api.oidc.cfg.RPInitiatedLogout {
+		endSessionURL = api.oidc.endSessionURL(r.Context(), cookie(r, idTokenCookie), logoutState)
+	}
+	if endSessionURL != "" {
+		clearIDTokenCookie(w, api.oidc.pusherURL)
+		setCookie(w, r, "logoutState", logoutState)
+		setCookie(w, r, "playUri", playURI)
+		http.Redirect(w, r, endSessionURL, http.StatusFound) //nolint:gosec // the provider's end_session_endpoint from discovery
+		return
+	}
 	signOut := api.worldSignOutPage(r.Context(), playURI, q.Get("redirect"))
 	if signOut == nil {
 		http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain above
@@ -558,6 +622,31 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 	params.Set("post_logout_redirect_uri", api.oidc.pusherURL+"/logout-callback")
 	signOut.RawQuery = params.Encode()
 	http.Redirect(w, r, signOut.String(), http.StatusFound)
+}
+
+func (api *API) afterLogoutURL(ctx context.Context, playURI string) string {
+	details, err := api.admin.MapDetails(ctx, admin.MapQuery{PlayURI: playURI})
+	if err != nil {
+		slog.Warn("cannot read the page to show after the sign-out", "error", err)
+		return ""
+	}
+	page, _ := details.Raw["opidLogoutRedirectUrl"].(string)
+	if page == "" {
+		return ""
+	}
+	base, err := url.Parse(playURI)
+	if err != nil {
+		return ""
+	}
+	target, err := base.Parse(page)
+	if err != nil {
+		return ""
+	}
+	issuer, err := url.Parse(api.oidc.cfg.Issuer)
+	if err == nil && target.Scheme == issuer.Scheme && target.Host == issuer.Host {
+		return ""
+	}
+	return target.String()
 }
 
 // worldSignOutPage is redirect when it is the world's own sign-out page (opidLogoutRedirectUrl of its map details,
@@ -588,18 +677,34 @@ func (api *API) worldSignOutPage(ctx context.Context, playURI, redirect string) 
 	return got
 }
 
-// logoutCallback is the end of the world's sign-out page: back to the world /logout kept in a cookie.
+// logoutCallback is the end of the provider's or the world's sign-out page: back to the world /logout kept in a cookie.
 func (api *API) logoutCallback(w http.ResponseWriter, r *http.Request) {
 	playURI := cookie(r, "playUri")
+	stateCookie, stateErr := r.Cookie("logoutState")
+	hasLogoutState := stateErr == nil
 	clearCookie(w, "playUri")
+	clearCookie(w, "logoutState")
+	front := api.cfg.FrontURL
+	if front == "" {
+		front = "/"
+	}
+	if hasLogoutState {
+		stateVal, err := url.QueryUnescape(stateCookie.Value)
+		if err != nil || stateVal != r.URL.Query().Get("state") {
+			http.Redirect(w, r, front, http.StatusFound)
+			return
+		}
+	}
 	// Set by /logout, but the browser holds it: checked again.
 	if playURI == "" || !api.admin.VerifyDomain(r.Context(), playURI) {
-		front := api.cfg.FrontURL
-		if front == "" {
-			front = "/"
-		}
 		http.Redirect(w, r, front, http.StatusFound)
 		return
+	}
+	if hasLogoutState {
+		if after := api.afterLogoutURL(r.Context(), playURI); after != "" {
+			http.Redirect(w, r, after, http.StatusFound) //nolint:gosec // from admin opidLogoutRedirectUrl
+			return
+		}
 	}
 	http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain above
 }
