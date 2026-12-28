@@ -559,3 +559,74 @@ func TestOpenIDRPInitiatedLogout(t *testing.T) {
 		t.Fatalf("good state callback: %d %s", goodCB.Code, goodCB.Header().Get("Location"))
 	}
 }
+
+type logoutRedirectAdmin struct {
+	admin.Admin
+	url string
+}
+
+func (a logoutRedirectAdmin) MapDetails(context.Context, admin.MapQuery) (admin.MapDetails, error) {
+	return admin.MapDetails{Raw: map[string]any{"opidLogoutRedirectUrl": a.url}}, nil
+}
+
+func TestAfterLogoutURLSkipsEndSessionOrigin(t *testing.T) {
+	endSessionSrv := httptest.NewServer(http.NotFoundHandler())
+	defer endSessionSrv.Close()
+
+	var issuerSrv *httptest.Server
+	issuerSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                 issuerSrv.URL,
+			"authorization_endpoint": issuerSrv.URL + "/authorize",
+			"token_endpoint":         issuerSrv.URL + "/token",
+			"userinfo_endpoint":      issuerSrv.URL + "/userinfo",
+			"jwks_uri":               issuerSrv.URL + "/jwks",
+			"end_session_endpoint":   endSessionSrv.URL + "/end-session",
+		})
+	}))
+	defer issuerSrv.Close()
+
+	cfg := &config.Config{PusherURL: "https://play.test"}
+	cfg.OpenID.Issuer = issuerSrv.URL
+	cfg.OpenID.ClientID = "client"
+	cfg.OpenID.ClientSecret = "secret"
+	cfg.OpenID.RPInitiatedLogout = true
+	api := &API{
+		admin: logoutRedirectAdmin{url: endSessionSrv.URL + "/after"},
+		oidc:  newOpenID(cfg),
+	}
+	if got := api.afterLogoutURL(context.Background(), "https://play.test/world"); got != "" {
+		t.Fatalf("expected empty afterLogoutURL when matching end_session_endpoint origin, got %q", got)
+	}
+}
+
+func TestAdminLogoutRedirectURLRejectsNonHTTP(t *testing.T) {
+	api := &API{
+		admin: logoutRedirectAdmin{url: "javascript:alert(1)"},
+	}
+	if got := api.adminLogoutRedirectURL(context.Background(), "https://play.test/world"); got != nil {
+		t.Fatalf("expected nil for non-HTTP scheme, got %v", got)
+	}
+}
+
+func TestClearCookiesSetSecureOnHTTPS(t *testing.T) {
+	req := httptest.NewRequest("GET", "/logout", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	w := httptest.NewRecorder()
+	clearCookie(w, req, "playUri")
+	clearIDTokenCookie(w, req, "https://play.test")
+
+	cookies := w.Result().Cookies()
+	if len(cookies) != 2 {
+		t.Fatalf("expected 2 cookies, got %d", len(cookies))
+	}
+	for _, c := range cookies {
+		if !c.Secure || c.MaxAge >= 0 {
+			t.Fatalf("cookie %s: expected Secure=true and MaxAge<0, got Secure=%v MaxAge=%d", c.Name, c.Secure, c.MaxAge)
+		}
+	}
+}

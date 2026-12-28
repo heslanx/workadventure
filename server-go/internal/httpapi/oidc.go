@@ -279,9 +279,9 @@ func setIDTokenCookie(w http.ResponseWriter, r *http.Request, pusherURL, idToken
 		MaxAge: idTokenCookieMaxAge, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only
 }
 
-func clearIDTokenCookie(w http.ResponseWriter, pusherURL string) {
+func clearIDTokenCookie(w http.ResponseWriter, r *http.Request, pusherURL string) {
 	http.SetCookie(w, &http.Cookie{Name: idTokenCookie, Value: "", Path: idTokenCookiePath(pusherURL),
-		MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
+		MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
 }
 
 func (o *openID) endSessionURL(ctx context.Context, idTokenHint, state string) string {
@@ -304,8 +304,8 @@ func (o *openID) endSessionURL(ctx context.Context, idTokenHint, state string) s
 	return u.String()
 }
 
-func clearCookie(w http.ResponseWriter, name string) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
+func clearCookie(w http.ResponseWriter, r *http.Request, name string) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteLaxMode}) //nolint:gosec // Secure on HTTPS only, as the cookie it clears
 }
 
 func cookie(r *http.Request, name string) string {
@@ -389,9 +389,9 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 	// The user did not sign in: "Anonymous" on the WorkAdventure administration's login page (login_required), or
 	// declined at the provider (access_denied). Back to the world, without a token.
 	if e := r.URL.Query().Get("error"); e == "login_required" || e == "access_denied" {
-		clearCookie(w, "playUri")
-		clearCookie(w, "code_verifier")
-		clearCookie(w, "oidc_state")
+		clearCookie(w, r, "playUri")
+		clearCookie(w, r, "code_verifier")
+		clearCookie(w, r, "oidc_state")
 		http.Redirect(w, r, playURI, http.StatusFound) //nolint:gosec // playUri passed VerifyDomain at /login-screen before it went in the cookie
 		return
 	}
@@ -401,8 +401,8 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "An error occurred while connecting to OpenID Provider", http.StatusInternalServerError)
 		return
 	}
-	clearCookie(w, "code_verifier")
-	clearCookie(w, "oidc_state")
+	clearCookie(w, r, "code_verifier")
+	clearCookie(w, r, "oidc_state")
 	if api.oidc.cfg.RPInitiatedLogout {
 		if rawIDToken, _ := tokens.Extra("id_token").(string); rawIDToken != "" && len(rawIDToken) <= idTokenCookieMaxLen {
 			setIDTokenCookie(w, r, api.oidc.pusherURL, rawIDToken)
@@ -432,7 +432,7 @@ func (api *API) openIDCallback(w http.ResponseWriter, r *http.Request) {
 		matrixURI = api.oidc.matrixURI
 	}
 	if matrixURI == "" {
-		clearCookie(w, "playUri")
+		clearCookie(w, r, "playUri")
 		http.Redirect(w, r, playURI+"?token="+url.QueryEscape(token), http.StatusFound) //nolint:gosec // playUri passed VerifyDomain at /login-screen before it went in the cookie
 		return
 	}
@@ -537,8 +537,8 @@ func (api *API) matrixCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid playUri", http.StatusBadRequest)
 		return
 	}
-	clearCookie(w, "playUri")
-	clearCookie(w, "authToken")
+	clearCookie(w, r, "playUri")
+	clearCookie(w, r, "authToken")
 	params := u.Query()
 	params.Add("matrixLoginToken", q.Get("loginToken"))
 	// The front checks that the login token opens this account, and refuses another one.
@@ -600,13 +600,13 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	logoutState := newUUID()
-	var endSessionURL string
+	var logoutState, endSessionURL string
 	if api.oidc.cfg.RPInitiatedLogout {
+		logoutState = newUUID()
 		endSessionURL = api.oidc.endSessionURL(r.Context(), cookie(r, idTokenCookie), logoutState)
 	}
 	if endSessionURL != "" {
-		clearIDTokenCookie(w, api.oidc.pusherURL)
+		clearIDTokenCookie(w, r, api.oidc.pusherURL)
 		setCookie(w, r, "logoutState", logoutState)
 		setCookie(w, r, "playUri", playURI)
 		http.Redirect(w, r, endSessionURL, http.StatusFound) //nolint:gosec // the provider's end_session_endpoint from discovery
@@ -624,27 +624,43 @@ func (api *API) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, signOut.String(), http.StatusFound)
 }
 
-func (api *API) afterLogoutURL(ctx context.Context, playURI string) string {
+func (api *API) adminLogoutRedirectURL(ctx context.Context, playURI string) *url.URL {
 	details, err := api.admin.MapDetails(ctx, admin.MapQuery{PlayURI: playURI})
 	if err != nil {
 		slog.Warn("cannot read the page to show after the sign-out", "error", err)
-		return ""
+		return nil
 	}
 	page, _ := details.Raw["opidLogoutRedirectUrl"].(string)
 	if page == "" {
-		return ""
+		return nil
 	}
 	base, err := url.Parse(playURI)
 	if err != nil {
-		return ""
+		return nil
 	}
 	target, err := base.Parse(page)
-	if err != nil {
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") {
+		return nil
+	}
+	return target
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return a != nil && b != nil && a.Scheme == b.Scheme && a.Host == b.Host
+}
+
+func (api *API) afterLogoutURL(ctx context.Context, playURI string) string {
+	target := api.adminLogoutRedirectURL(ctx, playURI)
+	if target == nil {
 		return ""
 	}
-	issuer, err := url.Parse(api.oidc.cfg.Issuer)
-	if err == nil && target.Scheme == issuer.Scheme && target.Host == issuer.Host {
+	if issuer, err := url.Parse(api.oidc.cfg.Issuer); err == nil && sameOrigin(target, issuer) {
 		return ""
+	}
+	if meta, err := api.oidc.metadata(ctx); err == nil && meta.EndSessionEndpoint != "" {
+		if endSession, err := url.Parse(meta.EndSessionEndpoint); err == nil && sameOrigin(target, endSession) {
+			return ""
+		}
 	}
 	return target.String()
 }
@@ -660,18 +676,8 @@ func (api *API) worldSignOutPage(ctx context.Context, playURI, redirect string) 
 	if err != nil {
 		return nil
 	}
-	details, err := api.admin.MapDetails(ctx, admin.MapQuery{PlayURI: playURI})
-	if err != nil {
-		slog.Warn("cannot read the world's sign-out page", "error", err)
-		return nil
-	}
-	page, _ := details.Raw["opidLogoutRedirectUrl"].(string)
-	base, err := url.Parse(playURI)
-	if page == "" || err != nil {
-		return nil
-	}
-	want, err := base.Parse(page)
-	if err != nil || want.Scheme != got.Scheme || want.Host != got.Host || want.Path != got.Path {
+	want := api.adminLogoutRedirectURL(ctx, playURI)
+	if want == nil || want.Scheme != got.Scheme || want.Host != got.Host || want.Path != got.Path {
 		return nil
 	}
 	return got
@@ -682,8 +688,8 @@ func (api *API) logoutCallback(w http.ResponseWriter, r *http.Request) {
 	playURI := cookie(r, "playUri")
 	stateCookie, stateErr := r.Cookie("logoutState")
 	hasLogoutState := stateErr == nil
-	clearCookie(w, "playUri")
-	clearCookie(w, "logoutState")
+	clearCookie(w, r, "playUri")
+	clearCookie(w, r, "logoutState")
 	front := api.cfg.FrontURL
 	if front == "" {
 		front = "/"
