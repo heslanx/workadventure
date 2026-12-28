@@ -1,3 +1,4 @@
+import { asError } from "catch-unknown";
 import Debug from "debug";
 import { SignJWT } from "jose";
 import type {
@@ -415,7 +416,6 @@ export class SocketManager implements ZoneEventListener {
 
         const streamToBack = socketData.backConnection;
         if (!streamToBack) {
-            Sentry.captureException("Client has no back connection");
             throw new Error("Client has no back connection");
         }
 
@@ -657,20 +657,24 @@ export class SocketManager implements ZoneEventListener {
             const room = this.rooms.get(socketData.roomId);
             if (!room) {
                 console.error("In SET_VIEWPORT, could not find world with id '", socketData.roomId, "'");
-                Sentry.captureException("In SET_VIEWPORT, could not find world with id ' " + socketData.roomId);
+                Sentry.captureException(
+                    new Error(`In SET_VIEWPORT, could not find world with id '${socketData.roomId}'`)
+                );
                 return;
             }
             room.setViewport(client, socketData.viewport);
         } catch (e) {
-            Sentry.captureException(`An error occurred on "SET_VIEWPORT" event ${e}`);
-            console.error(`An error occurred on "SET_VIEWPORT" event ${e}`);
+            const error = asError(e);
+            Sentry.captureException(
+                new Error(`An error occurred on "SET_VIEWPORT" event: ${error.message}`, { cause: error })
+            );
+            console.error('An error occurred on "SET_VIEWPORT" event', error);
         }
     }
 
     handleUserMovesMessage(client: PusherWebSocket, userMovesMessage: UserMovesMessage): void {
         const socketData = client.getUserData();
         if (!socketData.backConnection) {
-            Sentry.captureException("Client has no back connection");
             throw new Error("Client has no back connection");
         }
 
