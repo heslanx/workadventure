@@ -1530,7 +1530,14 @@ export class SocketManager {
     ) {
         const space = this.spaces.get(updateSpaceMetadataMessage.spaceName);
 
-        const isMetadata = z.record(z.string(), z.unknown()).safeParse(JSON.parse(updateSpaceMetadataMessage.metadata));
+        let parsedMetadata: unknown;
+        try {
+            parsedMetadata = JSON.parse(updateSpaceMetadataMessage.metadata);
+        } catch {
+            console.error("Metadata is not a valid json object");
+            return;
+        }
+        const isMetadata = z.record(z.string(), z.unknown()).safeParse(parsedMetadata);
         if (!isMetadata.success) {
             console.error("Metadata is not a valid json object");
             return;
