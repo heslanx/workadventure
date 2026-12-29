@@ -42,6 +42,7 @@
                 ></div>
                 {#if $bannerStore.closable}
                     <button
+                        type="button"
                         class="btn btn-ghost relative z-10 ml-4 !py-1"
                         style={`color: ${$bannerStore.bgColor};background:${$bannerStore.textColor};`}
                         onclick={(event) => {
