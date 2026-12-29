@@ -211,6 +211,8 @@
             {#if tabsOverflowing && tabsScrollX > 0}
                 <div class="flex-0 w-10">
                     <button
+                        type="button"
+                        aria-label="Scroll left to see more tabs"
                         class="w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
                         onclick={scrollTabsLeft}
                     >
@@ -245,6 +247,8 @@
             {#if tabsOverflowing && tabsScrollX < tabsContainer?.scrollWidth - tabsContainer?.clientWidth}
                 <div class="flex-0 w-10">
                     <button
+                        type="button"
+                        aria-label="Scroll right to see more tabs"
                         class="w-10 h-10 rounded flex items-center justify-center hover:bg-white/10 me-2"
                         onclick={scrollTabsRight}
                     >
