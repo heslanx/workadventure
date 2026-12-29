@@ -63,12 +63,25 @@ export class ProtobufUtils {
         };
     }
 
+    private static parseJsonField(raw: string, fieldName: string, itemId: number): unknown {
+        try {
+            return JSON.parse(raw);
+        } catch (err: unknown) {
+            console.warn(`Invalid JSON in ItemEventMessage.${fieldName} for itemId ${itemId}:`, err);
+            return undefined;
+        }
+    }
+
     public static toItemEvent(itemEventMessage: ItemEventMessage): ItemEventMessageInterface {
         return {
             itemId: itemEventMessage.itemId,
             event: itemEventMessage.event,
-            parameters: JSON.parse(itemEventMessage.parametersJson),
-            state: JSON.parse(itemEventMessage.stateJson),
+            parameters: ProtobufUtils.parseJsonField(
+                itemEventMessage.parametersJson,
+                "parametersJson",
+                itemEventMessage.itemId,
+            ),
+            state: ProtobufUtils.parseJsonField(itemEventMessage.stateJson, "stateJson", itemEventMessage.itemId),
         };
     }
 
