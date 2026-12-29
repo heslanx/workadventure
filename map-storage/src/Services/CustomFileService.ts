@@ -55,7 +55,12 @@ export class CustomFileService {
             return undefined;
         }
         const { name, ext } = path.parse(file.name);
-        const url = new URL(link);
+        let url: URL;
+        try {
+            url = new URL(link);
+        } catch {
+            return undefined;
+        }
         const linkedFileName = decodeURIComponent(path.posix.basename(url.pathname));
         if (!linkedFileName.startsWith(`${name}-`) || !linkedFileName.endsWith(ext)) {
             return undefined;
