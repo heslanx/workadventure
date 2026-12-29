@@ -65,4 +65,24 @@ describe("PlayerVariables", () => {
             expect(await getSavedTtl(scope, -1, undefined)).toBeUndefined();
         });
     });
+
+    it("warns once and falls back to room scope when worldUrl is undefined", async () => {
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const saveVariable = vi.fn<PlayersVariablesRepositoryInterface["saveVariable"]>().mockResolvedValue();
+        const repository: PlayersVariablesRepositoryInterface = {
+            loadVariables: () => Promise.resolve({ maxExpire: 0, variables: new Map() }),
+            saveVariable,
+        };
+        const variables = new PlayerVariables("user", "http://play.test/~/room.wam", undefined, repository, true);
+        await variables.load();
+
+        await variables.saveWorldVariable("theme", "dark", false, undefined, true);
+        await variables.saveWorldVariable("lang", "en", false, undefined, true);
+
+        expect(warnSpy).toHaveBeenCalledOnce();
+        expect(warnSpy.mock.calls[0][0]).toContain("falling back to room scope");
+        expect(saveVariable).toHaveBeenCalledTimes(2);
+        expect(saveVariable.mock.calls[0][0]).toBe("pr_user_|@|_http://play.test/~/room.wam");
+        warnSpy.mockRestore();
+    });
 });

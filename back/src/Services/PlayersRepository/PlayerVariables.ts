@@ -18,6 +18,7 @@ export class PlayerVariables {
     private maxExpireRoom: number | undefined;
     private readonly roomKey: string;
     private readonly worldKey: string | undefined;
+    private hasWarnedWorldFallback = false;
 
     constructor(
         private subject: string,
@@ -116,6 +117,12 @@ export class PlayerVariables {
         persist: boolean,
     ): Promise<void> {
         if (this.worldKey === undefined || this.worldVariables === undefined) {
+            if (!this.hasWarnedWorldFallback) {
+                this.hasWarnedWorldFallback = true;
+                console.warn(
+                    `Player variable "${key}" requested world scope, but no worldUrl is configured for room "${this.roomUrl}"; falling back to room scope.`,
+                );
+            }
             // We are not part of a world. We shall fallback to the room.
             return this.saveRoomVariable(key, value, isPublic, ttl, persist);
         }
