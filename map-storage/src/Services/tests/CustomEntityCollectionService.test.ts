@@ -88,4 +88,50 @@ describe("CustomEntityCollectionService", () => {
         expect(() => EntityCollectionRaw.parse(JSON.parse(content))).not.toThrow();
         expect((await readCollection(service))?.ownerId).toBeUndefined();
     });
+
+    it("throws a contextual error with cause and does not overwrite corrupt JSON", async () => {
+        const service = new CustomEntityCollectionService("play.workadventure.localhost");
+        await service.getEntity("entity-1");
+        const [collectionPath] = [...files.keys()];
+        const corruptContent = "{corrupt json";
+        files.set(collectionPath, corruptContent);
+
+        let caught: unknown;
+        try {
+            await service.getEntity("entity-1");
+        } catch (error: unknown) {
+            caught = error;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).toContain(collectionPath);
+        expect((caught as Error).cause).toBeInstanceOf(SyntaxError);
+        expect(files.get(collectionPath)).toBe(corruptContent);
+    });
+
+    it("throws a contextual error with cause and does not overwrite invalid schema JSON", async () => {
+        const service = new CustomEntityCollectionService("play.workadventure.localhost");
+        await service.getEntity("entity-1");
+        const [collectionPath] = [...files.keys()];
+        const invalidSchemaContent = JSON.stringify({ version: "1.0" });
+        files.set(collectionPath, invalidSchemaContent);
+
+        let caught: unknown;
+        try {
+            await service.modifyEntity({
+                id: "entity-1",
+                name: "Renamed",
+                tags: [],
+                collisionGrid: undefined,
+                depthOffset: undefined,
+            });
+        } catch (error: unknown) {
+            caught = error;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).toContain(collectionPath);
+        expect((caught as Error).cause).toBeInstanceOf(Error);
+        expect(files.get(collectionPath)).toBe(invalidSchemaContent);
+    });
 });

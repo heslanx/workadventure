@@ -114,7 +114,15 @@ export class CustomEntityCollectionService {
     }
 
     private async getCollection(): Promise<EntityCollectionRaw> {
-        return EntityCollectionRaw.parse(JSON.parse(await this.readOrCreateEntitiesCollectionFile()));
+        const entityCollectionFileVirtualPath = this.getEntityCollectionFileVirtualPath();
+        const content = await this.readOrCreateEntitiesCollectionFile();
+        try {
+            return EntityCollectionRaw.parse(JSON.parse(content));
+        } catch (error: unknown) {
+            throw new Error(`Failed to parse custom entity collection file "${entityCollectionFileVirtualPath}"`, {
+                cause: error,
+            });
+        }
     }
 
     private mapEntityFromUploadEntityMessageToEntityRawPrefab(
