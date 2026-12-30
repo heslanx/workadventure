@@ -60,11 +60,21 @@
         isTodoListVisibleStore.set(false);
     }
 
+    function handleKeydown(event: KeyboardEvent) {
+        if (event.defaultPrevented || event.isComposing) return;
+        if (event.key === "Escape") {
+            event.preventDefault();
+            closeTodoList();
+        }
+    }
+
     function goToLoginPage() {
         analyticsClient.trackAdminEvent("auth.login_clicked");
         window.location.href = "/login";
     }
 </script>
+
+<svelte:window onkeydown={handleKeydown} />
 
 <div class="todolist select-text flex">
     <div
@@ -220,6 +230,8 @@
                     </div>
                 {/if}
             </div>
+        {:else if $userIsConnected}
+            <p class="m-0 py-4 text-center text-sm text-contrast-200">{$LL.externalModule.todoList.noTasks()}</p>
         {/if}
     </div>
 </div>
