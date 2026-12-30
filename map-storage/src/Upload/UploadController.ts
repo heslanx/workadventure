@@ -44,6 +44,19 @@ const upload = multer({
     },
 });
 
+/** Deletes the temporary file Multer stored the upload in. */
+function removeUploadedFile(file: Request["file"]): void {
+    if (file === undefined) {
+        return;
+    }
+    fs.unlink(file.path, (err) => {
+        if (err && err.code !== "ENOENT") {
+            console.error(`[${new Date().toISOString()}] Error deleting file:`, err);
+            Sentry.captureException(`Error deleting file: ${JSON.stringify(err)}`);
+        }
+    });
+}
+
 export class UploadController {
     /**
      * A map containing a limiter. For a given directory, one cannot upload if another upload is in process.
@@ -254,13 +267,6 @@ export class UploadController {
                     await Promise.all(promises);
 
                     // No need to close the directory with unzipper
-                    // Delete the uploaded ZIP file from the disk
-                    fs.unlink(zipFile.path, (err) => {
-                        if (err) {
-                            console.error(`[${new Date().toISOString()}] Error deleting file:`, err);
-                            Sentry.captureException(`Error deleting file: ${JSON.stringify(err)}`);
-                        }
-                    });
                     for (const wamUrl of wamToPurge) {
                         uploadDetector.refresh(wamUrl).catch((err) => {
                             console.error(`[${new Date().toISOString()}]`, err);
@@ -275,7 +281,9 @@ export class UploadController {
                 if (limiter.activeCount === 0 && limiter.pendingCount === 0) {
                     this.uploadLimiter.delete(virtualDirectory);
                 }
-            })().catch((e) => next(e));
+            })()
+                .finally(() => removeUploadedFile(req.file))
+                .catch((e) => next(e));
         });
     }
 
@@ -406,16 +414,6 @@ export class UploadController {
                         // TODO: create a "stream" version of this method to avoid loading the whole file in memory
                         await this.fileSystem.writeStringAsFile(virtualPath, content);
 
-                        // Delete the uploaded file from the disk
-                        if (file) {
-                            fs.unlink(file.path, (err) => {
-                                if (err) {
-                                    console.error(`[${new Date().toISOString()}] Error deleting file:`, err);
-                                    Sentry.captureException(`Error deleting file: ${JSON.stringify(err)}`);
-                                }
-                            });
-                        }
-
                         if (extension === ".wam" && wamFile) {
                             uploadDetector.refresh(this.getFullUrlFromRequest(req)).catch((err) => {
                                 console.error(`[${new Date().toISOString()}]`, err);
@@ -430,11 +428,13 @@ export class UploadController {
                     if (limiter.activeCount === 0 && limiter.pendingCount === 0) {
                         this.uploadLimiter.delete(virtualPath);
                     }
-                })().catch((e) => {
-                    console.error(`[${new Date().toISOString()}]`, e);
-                    Sentry.captureException(e);
-                    next(e);
-                });
+                })()
+                    .finally(() => removeUploadedFile(req.file))
+                    .catch((e) => {
+                        console.error(`[${new Date().toISOString()}]`, e);
+                        Sentry.captureException(e);
+                        next(e);
+                    });
             },
         );
     }
