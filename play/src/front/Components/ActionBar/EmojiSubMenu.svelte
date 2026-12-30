@@ -171,6 +171,7 @@
                                 clickEmoji(key);
                             }}
                             id={`button-${$emoteDataStore.get(key)?.name}`}
+                            aria-label={`${$emoteDataStore.get(key)?.name ?? ""} (${key})`}
                             class="group emoji py-2 px-2 m-0 flex items-center transition-all rounded {$emoteMenuStore &&
                             $emoteMenuSubCurrentEmojiSelectedStore === key
                                 ? 'bg-secondary'
@@ -261,6 +262,8 @@
                 <div class="flex flex-row justify-between gap-2 items-center w-full">
                     <button
                         class="text-white/80 text-md p-2 bg-white/10 rounded-sm w-full text-nowrap flex items-center justify-center cursor-pointer"
+                        onfocus={() => (showSayBubbleTooltip = true)}
+                        onblur={() => (showSayBubbleTooltip = false)}
                         onmouseenter={() => (showSayBubbleTooltip = true)}
                         onmouseleave={() => (showSayBubbleTooltip = false)}
                         onclick={() => {
@@ -285,6 +288,8 @@
                     {/if}
                     <button
                         class="text-white/80 text-md p-2 bg-white/10 rounded-sm w-full text-nowrap flex items-center justify-center cursor-pointer"
+                        onfocus={() => (showThinkBubbleTooltip = true)}
+                        onblur={() => (showThinkBubbleTooltip = false)}
                         onmouseenter={() => (showThinkBubbleTooltip = true)}
                         onmouseleave={() => (showThinkBubbleTooltip = false)}
                         onclick={() => {
