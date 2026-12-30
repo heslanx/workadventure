@@ -27,7 +27,7 @@
     import { getMatrixSecurity } from "../../Connection/Matrix/getMatrixSecurity";
     import { localUserStore } from "../../../Connection/LocalUserStore";
     import { ProximityChatRoom } from "../../Connection/Proximity/ProximityChatRoom";
-    import LL from "../../../../i18n/i18n-svelte";
+    import LL, { locale } from "../../../../i18n/i18n-svelte";
     import { createUnreadElsewhereStore, getUnreadConversationsElsewhere } from "../../Stores/UnreadMessagesCountStore";
     import { showFloatingUi } from "../../../Utils/svelte-floatingui-show";
     import UnreadConversationsPopover from "../UnreadConversationsPopover.svelte";
@@ -277,7 +277,7 @@
         if (isSameLocalDay(d, today)) return labels.chat.timeLine.today();
         if (isSameLocalDay(d, yesterday)) return labels.chat.timeLine.yesterday();
 
-        return new Intl.DateTimeFormat(undefined, {
+        return new Intl.DateTimeFormat($locale, {
             weekday: "short",
             day: "numeric",
             month: "short",
